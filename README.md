@@ -65,3 +65,6 @@ Los alias LID y número telefónico se unifican únicamente cuando WhatsApp prop
 
 ## Diagnóstico de respuestas
 Las respuestas de texto se disparan únicamente desde el evento entrante nuevo persistido del socket, no desde el flujo WELCOME. Los logs indican recepción, modo humano, regla, fallback o gateway, generación y envío. Los errores HTTP de IA se muestran por código, sin claves ni contenido del cliente. Probar gateway funciona también con configuración de entorno sin habilitar edición. No se responde automáticamente al historial importado.
+
+## Frontend guidelines
+The frontend applies GoogleChrome Modern Web Guidance (https://github.com/GoogleChrome/modern-web-guidance): semantic landmarks and native modal dialog, container queries with stacked fallback, dynamic viewport units, rem/clamp typography, keyboard focus, native validation, reduced-motion support, and visibility-aware inbox polling. The mobile navigation uses a simple native dialog rather than the optional swipe interaction. CSS and shell are separate assets, no external frontend framework. Theme follows OS by default and can be overridden locally. Authenticated pages remain no-store; only static public assets are cached. See https://github.com/GoogleChrome/modern-web-guidance/tree/main/skills/modern-web-guidance/guides for the source guidance. No experimental API opt-ins.
