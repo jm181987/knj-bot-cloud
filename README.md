@@ -26,3 +26,6 @@ En Configuration > Domains, asignar al servicio `bot` el dominio `https://bots.k
 
 ## Certificados PostgreSQL
 Por defecto `DATABASE_TLS_MODE=verify-full` verifica el certificado y el nombre del servidor. Para una CA privada, configurar `DATABASE_CA_BASE64` con el certificado CA PEM codificado en base64 y usar un hostname que coincida con el certificado. Como diagnóstico temporal y únicamente en redes de confianza, `DATABASE_TLS_MODE=require` conserva el cifrado pero no verifica la identidad del servidor; no es seguro frente a intermediarios activos y no se recomienda para producción ni redes públicas. Volver a verify-full al instalar la CA correcta. No desactivar globalmente TLS de Node.js.
+
+## Acceso web y diagnóstico
+La raíz sirve el login directamente. Si faltan las credenciales de administración, muestra una pantalla de configuración sin habilitar el acceso. PostgreSQL no bloquea esta pantalla. El dominio previsto es https://bots.knjpro.site y el puerto interno 3000; confirmar la asignación en Coolify. Si el certificado PostgreSQL no es verificable, solicitar su CA al proveedor y configurar DATABASE_CA_BASE64; no deshabilitar la verificación en Internet.

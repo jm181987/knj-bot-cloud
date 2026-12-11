@@ -11,8 +11,8 @@ const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&pro
 const server=createServer(async(req,res)=>{
  try{
   const path=new URL(req.url,'http://localhost').pathname;
-  if(req.method==='GET'&&path==='/'){res.writeHead(303,{Location:'/login','Cache-Control':'no-store'});return res.end()}
-  if(req.method==='GET'&&path==='/health'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:'ok',service:'KNJ BOT CLOUD'}))}
+  if(req.method==='GET'&&path==='/'){req.url='/login';return void await admin(req,res)}
+  if(['GET','HEAD'].includes(req.method)&&path==='/health'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:'ok',service:'KNJ BOT CLOUD'}))}
   if(req.method==='GET'&&path==='/ready'){
    let ready=false;try{if(state.database==='ok'){await database.health();ready=true}}catch{}
    res.writeHead(ready?200:503,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:ready?'ready':'unavailable'}))

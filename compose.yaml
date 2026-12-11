@@ -6,7 +6,7 @@ services:
       - '3000'
     environment:
       PORT: '3000'
-      SERVICE_URL_BOT: ${SERVICE_URL_BOT_3000}
+      SERVICE_URL_BOT_3000: ${SERVICE_URL_BOT_3000:-https://bots.knjpro.site:3000}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       DATABASE_URL: ${DATABASE_URL:-}

@@ -17,7 +17,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
  return async function admin(req,res){
   const path=new URL(req.url,'http://localhost').pathname;
   if(!['/login','/dashboard','/logout'].includes(path))return false;
-  if(!enabled){html(res,503,page('Configuración','<h1>Administración no habilitada</h1><p>Configura las credenciales de administrador en el servidor.</p>'));return true}
+  if(!enabled){html(res,req.method==='GET'?200:503,page('Configuración','<form class="login"><h1>Bienvenido a KNJ BOT CLOUD</h1><p>El servidor web está disponible. El acceso administrativo todavía no está habilitado.</p><p>Configura ADMIN_EMAIL y ADMIN_PASSWORD (mínimo 16 caracteres) en Coolify y vuelve a desplegar.</p><label>Correo<input type="email" disabled></label><label>Contraseña<input type="password" disabled></label><button type="button" disabled>Ingresar</button></form>'));return true}
   const {id,data}=session(req);
   if(path==='/login'&&req.method==='GET'){if(data)redirect(res,'/dashboard');else login(res);return true}
   if(path==='/login'&&req.method==='POST'){
