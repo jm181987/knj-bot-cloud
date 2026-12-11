@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {authorized,createIntegration} from '../src/integrations.js';
+test('API requires a long correct token',()=>{const key='a'.repeat(32);assert.equal(authorized('Bearer '+key,key),true);assert.equal(authorized('Bearer wrong',key),false);assert.equal(authorized('Bearer x','x'),false)});
+test('webhook contains no contact payload',async()=>{const i=createIntegration({env:{WEBHOOK_URL:'https://example.com/hook',WEBHOOK_SECRET:'s'.repeat(32)},request:async(u,o)=>{assert.equal(JSON.parse(o.body).type,'message.received');assert.equal(Object.keys(JSON.parse(o.body)).length,3);assert.match(o.headers['X-KNJ-Signature'],/^sha256=[a-f0-9]{64}$/);return {ok:true}}});await i.event('message.received')});

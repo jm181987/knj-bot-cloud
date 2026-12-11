@@ -1,3 +1,4 @@
+import {createIntegration} from './integrations.js';
 import {conversationTurns,createContactQueue} from './conversation.js';
 import {mediaInfo,downloadBounded,interpret,hasMedia} from './media.js';
 import {createServer} from 'node:http';
@@ -24,6 +25,7 @@ const db={
  async contacts(){if(state.database!=='ok')throw Error('Database unavailable');return database.contacts()}
 };
 const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media,commercial});
+const integration=createIntegration({ready:()=>commercialReady,db:{contacts:()=>database.crmList(),crmReport:()=>database.crmReport(),products:()=>database.products(),stats:()=>database.stats()}});
 const server=createServer(async(req,res)=>{
  try{
   const path=new URL(req.url,'http://localhost').pathname;
@@ -33,6 +35,7 @@ const server=createServer(async(req,res)=>{
    let ready=false;try{if(state.database==='ok'){await database.health();ready=true}}catch{}
    res.writeHead(ready?200:503,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:ready?'ready':'unavailable'}))
   }
+  if(await integration.handle(req,res,path))return;
   if(await admin(req,res))return;
   res.writeHead(404);res.end('Página no encontrada');
  }catch{console.error('HTTP request failed');if(!res.headersSent)res.writeHead(500,{'Content-Type':'text/plain; charset=utf-8'});res.end('Error interno')}
@@ -79,7 +82,7 @@ async function initialize(){
     if(await database.chatMode(contact)||connection.snapshot().status!=='connected'){console.log('Reply skipped: human mode or disconnected');return}
     const sent=await whatsapp.sendMessage(contact,answer,{});
     await database.chatEvent(contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
-    console.log('WhatsApp reply sent');
+    console.log('WhatsApp reply sent');void integration.event('reply.sent');
    }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Automatic reply failed:',/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}
    finally{active--}
   }
@@ -87,6 +90,7 @@ async function initialize(){
   whatsapp=provider;
   attachConnection(provider,connection);
   attachHistory(provider,(m,source)=>inboxReady?database.chatEvent(m.contact,m.direction,m.body,source,m.id,m.date):false,async(m,raw)=>{
+   if(m.direction==='in')void integration.event('message.received');
    if(!hasMedia(raw)){if(m.direction==='in'&&!replies.push(m.contact,()=>replyText(m)))console.warn('Reply queue full');return}
    const info=mediaInfo(raw);if(!mediaReady||!info){console.warn('Media skipped: unsupported format, size or storage');return;}
    console.log('Media received:',info.kind);enqueueMedia(async()=>{let stage='download';try{const bytes=await downloadBounded(info);stage='storage';await database.saveMedia(m.id,info,bytes);console.log('Media stored:',info.kind,bytes.length);

@@ -98,3 +98,6 @@ Import up to 500 international phone contacts through /crm-tools using semicolon
 
 ## Advanced CRM and knowledge library
 / crm-advanced (without space) supports multiple-product quotes in one currency, PDF download, status updates and text/number/date custom contact fields. /knowledge-docs stores extracted text, not original binary files; the saved library is searched together with business knowledge. Existing single-product quotes are retained. PDF quotes are not fiscal invoices.
+
+## Integrations
+Optional read-only REST API enabled by API_TOKEN (minimum 32 characters), bearer authentication. Endpoints /api/v1/contacts, /pipeline, /products, /stats. Contacts currently use the 200-contact CRM list. Optional HTTPS webhook configured by WEBHOOK_URL and WEBHOOK_SECRET (minimum 32 characters), HMAC-SHA256 signed, emits metadata-only message.received and reply.sent events; best effort, no retry or durable delivery. The target is configured only by the infrastructure operator. Knowledge library can import TXT/CSV/MD text through the browser, maximum 12000 characters per document. No PDF/DOCX binary import yet.
