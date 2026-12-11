@@ -29,3 +29,6 @@ Por defecto `DATABASE_TLS_MODE=verify-full` verifica el certificado y el nombre 
 
 ## Acceso web y diagnóstico
 La raíz sirve el login directamente. Si faltan las credenciales de administración, muestra una pantalla de configuración sin habilitar el acceso. PostgreSQL no bloquea esta pantalla. El dominio previsto es https://bots.knjpro.site y el puerto interno 3000; confirmar la asignación en Coolify. Si el certificado PostgreSQL no es verificable, solicitar su CA al proveedor y configurar DATABASE_CA_BASE64; no deshabilitar la verificación en Internet.
+
+## PostgreSQL en la red privada de Coolify
+El servicio bot se conecta a la red de proyecto y a la red externa `coolify`, donde reside PostgreSQL. En la configuración de runtime, sustituir únicamente el host de DATABASE_URL por `d9amqu1x7hi30mzfpomc4zry` y conservar las credenciales existentes. El modo predeterminado sigue siendo verify-full; instalar la CA privada correcta para producción. Si no se dispone de la CA, el modo explícito require permite diagnosticar temporalmente la conexión cifrada en la red privada, sin autenticar el certificado del servidor. No usar ese modo sobre Internet. No modificar el contenedor PostgreSQL ni sus certificados compartidos. La red externa debe existir en el servidor.
