@@ -104,3 +104,6 @@ Optional read-only REST API enabled by API_TOKEN (minimum 32 characters), bearer
 
 ## Conditional flows and document extraction
 /flows provides exact-message trigger and CRM-stage condition with two branches, enabled manually (new flows default paused). Empty branches fall back to ordinary rules and Claude. Text messages only. This is not a general graph editor or multi-step state machine. Knowledge documents can extract PDF with selectable text, DOCX and XLSX up to 2 MiB via existing bounded extractors; max 12,000 extracted characters, PDF first 20 pages. No OCR.
+
+## SaaS administrative registry
+Set SAAS_ADMIN_ENABLED=true ONLY on the central operator instance. /companies records independent company deployments, domains, plan labels, subscription states, monthly fees and manual payments. Tenant instances must leave this disabled. It does not provision resources, enforce plan limits, suspend remote bots, charge cards or issue fiscal invoices. Each company still requires an independently configured Coolify deployment and database. Multiple WhatsApp sessions in one runtime are not supported.

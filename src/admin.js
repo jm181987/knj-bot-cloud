@@ -1,3 +1,4 @@
+import {companyInput,paymentInput,companyView} from './saas.js';
 import {flowInput,flowsView} from './flows.js';
 import {quoteInput,fieldInput,fieldValue,advancedView} from './advanced-crm.js';
 import {pdfText,officeText} from './media.js';
@@ -33,7 +34,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
  async function handle(req,res){
   const path=new URL(req.url,'http://localhost').pathname;
   if(assets.has(path)&&['GET','HEAD'].includes(req.method)){const [type,body]=assets.get(path);res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff'});res.end(req.method==='HEAD'?undefined:body);return true}
-  if(!['/login','/dashboard','/logout','/connections','/ai-studio','/contacts','/inbox','/inbox-data','/assets/inbox.js','/crm','/automation','/knowledge','/read-chat','/team','/audit','/media','/sales','/crm-export','/crm-tools','/crm-advanced','/quote-pdf','/knowledge-docs','/integrations','/flows','/knowledge-extract'].includes(path))return false;
+  if(!['/login','/dashboard','/logout','/connections','/ai-studio','/contacts','/inbox','/inbox-data','/assets/inbox.js','/crm','/automation','/knowledge','/read-chat','/team','/audit','/media','/sales','/crm-export','/crm-tools','/crm-advanced','/quote-pdf','/knowledge-docs','/integrations','/flows','/knowledge-extract','/companies'].includes(path))return false;
   if(!enabled){html(res,req.method==='GET'?200:503,page('Configuración','<form class="login"><h1>Bienvenido a KNJ BOT CLOUD</h1><p>El servidor web está disponible. El acceso administrativo todavía no está habilitado.</p><p>Configura ADMIN_EMAIL y ADMIN_PASSWORD (mínimo 16 caracteres) en Coolify y vuelve a desplegar.</p><label>Correo<input type="email" disabled></label><label>Contraseña<input type="password" disabled></label><button type="button" disabled>Ingresar</button></form>'));return true}
   const {id,data}=session(req);
   if(path==='/login'&&req.method==='GET'){if(data)redirect(res,'/dashboard');else login(res);return true}
@@ -91,6 +92,13 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
    if(req.method!=='GET'){html(res,405,page('Error','Método no permitido'));return true}
    if(path==='/audit'){const rows=await team.auditList();html(res,200,page('Auditoría',`<h1>Auditoría</h1><p>Últimos 200 cambios de cuentas del equipo.</p><section class="card scroll" tabindex="0" role="region" aria-label="Tabla de datos"><table><thead><tr><th>Fecha</th><th>Actor</th><th>Acción</th><th>Cuenta</th></tr></thead><tbody>${rows.map(r=>'<tr>'+[new Date(r.created_at).toISOString(),r.actor,r.action,r.target].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')}</tbody></table></section>`));return true}
    const rows=await team.list();html(res,200,page('Equipo',`<h1>Equipo y permisos</h1><p>Los miembros comparten la instancia y los contactos actuales. Agente: atención y CRM. Consulta: lectura de conversaciones y CRM.</p><section class="card"><h2>Crear o actualizar miembro</h2><form method="post">${hidden}<label>Correo<input type="email" name="email" required></label><label>Contraseña nueva<input type="password" name="password" minlength="16" maxlength="256" required autocomplete="new-password"></label><label>Rol<select name="role"><option value="agent">Agente</option><option value="viewer">Consulta</option></select></label><p><button name="action" value="save">Guardar miembro</button></p></form></section><section class="card scroll" tabindex="0" role="region" aria-label="Tabla de datos"><table><thead><tr><th>Correo</th><th>Rol</th><th>Estado</th><th>Acción</th></tr></thead><tbody><tr><td>${esc(email)}</td><td>Propietario</td><td>Activo</td><td>Protegido</td></tr>${rows.map(r=>'<tr><td>'+esc(r.email)+'</td><td>'+esc(r.role)+'</td><td>'+(r.enabled?'Activo':'Desactivado')+'</td><td>'+(r.enabled?'<form method="post">'+hidden+'<input type="hidden" name="email" value="'+esc(r.email)+'"><button name="action" value="disable">Desactivar</button></form>':'')+'</td></tr>').join('')}</tbody></table></section>`));return true
+  }
+  if(path==='/companies'){
+   if(data.role!=='owner'||env.SAAS_ADMIN_ENABLED!=='true'){html(res,403,page('Empresas','Administración central desactivada.'));return true}
+   if(!commercial?.ready()){html(res,503,page('Empresas','Módulo no disponible.'));return true}
+   if(req.method==='POST'){try{const form=await readForm(req);if(form.get('csrf')!==data.csrf)throw Error();const action=form.get('action');if(action==='create')await commercial.companyAdd(companyInput(form));else if(action==='update'){const id=form.get('id');if(!/^\d{1,18}$/.test(id||''))throw Error();await commercial.companyUpdate(id,companyInput(form))}else if(action==='payment')await commercial.companyPayment(paymentInput(form));else throw Error();redirect(res,'/companies');return true}catch{html(res,400,page('Empresas','No se pudo guardar. Verifica los datos y que dominio, identificador y referencia no estén repetidos.'));return true}}
+   if(req.method!=='GET'){html(res,405,page('Error','Método no permitido'));return true}
+   html(res,200,page('Empresas',companyView({companies:await commercial.companies(),payments:await commercial.companyPayments(),csrf:data.csrf})));return true
   }
   if(path==='/flows'){
    if(!commercial?.ready()){html(res,503,page('Flujos','No disponible'));return true}

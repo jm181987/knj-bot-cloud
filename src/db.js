@@ -80,6 +80,8 @@ export function createDatabase(url=process.env.DATABASE_URL){
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_chat_reads (contact_id text PRIMARY KEY,last_id bigint NOT NULL)");
     },
     async initAdvanced(){
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_companies (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,name text NOT NULL,slug text NOT NULL UNIQUE,domain text NOT NULL UNIQUE,plan text NOT NULL,status text NOT NULL,currency text NOT NULL,fee_cents bigint NOT NULL)");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_company_payments (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,company_id bigint NOT NULL REFERENCES public.knj_companies(id),reference text NOT NULL,currency text NOT NULL,value_cents bigint NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),UNIQUE(company_id,reference))");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_flows (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,title text NOT NULL,keyword text NOT NULL,stage text NOT NULL,yes_reply text NOT NULL,no_reply text NOT NULL,enabled boolean NOT NULL DEFAULT false)");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_quote_headers (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,contact_id text NOT NULL,currency text NOT NULL,status text NOT NULL DEFAULT 'borrador',created_at timestamptz NOT NULL DEFAULT now())");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_quote_lines (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,quote_id bigint NOT NULL REFERENCES public.knj_quote_headers(id),product_name text NOT NULL,quantity integer NOT NULL,unit_cents bigint NOT NULL)");
@@ -87,6 +89,11 @@ export function createDatabase(url=process.env.DATABASE_URL){
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_custom_values (contact_id text NOT NULL,field_id bigint REFERENCES public.knj_custom_fields(id),value text NOT NULL,PRIMARY KEY(contact_id,field_id))");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_knowledge_docs (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,title text NOT NULL,body text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())");
     },
+    async companies(){return (await pool.query("SELECT * FROM public.knj_companies ORDER BY id LIMIT 500")).rows},
+    async companyAdd(v){await pool.query("INSERT INTO public.knj_companies(name,slug,domain,plan,status,currency,fee_cents) VALUES($1,$2,$3,$4,$5,$6,$7)",[v.name,v.slug,v.domain,v.plan,v.status,v.currency,v.fee])},
+    async companyUpdate(id,v){await pool.query("UPDATE public.knj_companies SET name=$2,slug=$3,domain=$4,plan=$5,status=$6,currency=$7,fee_cents=$8 WHERE id=$1",[id,v.name,v.slug,v.domain,v.plan,v.status,v.currency,v.fee])},
+    async companyPayment(v){await pool.query("INSERT INTO public.knj_company_payments(company_id,reference,currency,value_cents) VALUES($1,$2,$3,$4)",[v.company,v.reference,v.currency,v.value])},
+    async companyPayments(){return (await pool.query("SELECT p.*,c.name AS company_name FROM public.knj_company_payments p JOIN public.knj_companies c ON c.id=p.company_id ORDER BY p.id DESC LIMIT 500")).rows},
     async flows(){return (await pool.query("SELECT * FROM public.knj_flows ORDER BY id LIMIT 100")).rows},
     async flowAdd(v){await pool.query("INSERT INTO public.knj_flows(title,keyword,stage,yes_reply,no_reply) SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM public.knj_flows)<100",[v.title,v.keyword,v.stage,v.yes,v.no])},
     async flowToggle(id,enabled){await pool.query("UPDATE public.knj_flows SET enabled=$2 WHERE id=$1",[id,enabled])},
