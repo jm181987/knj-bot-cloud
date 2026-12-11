@@ -34,6 +34,21 @@ export function createDatabase(url=process.env.DATABASE_URL){
     async chatHistory(contact){const {rows}=await pool.query("SELECT * FROM public.knj_chat_events WHERE contact_id=$1 ORDER BY created_at DESC,id DESC LIMIT 200",[contact]);return rows.reverse()},
     async chatMode(contact){const {rows}=await pool.query("SELECT manual FROM public.knj_chat_modes WHERE contact_id=$1",[contact]);return rows[0]?.manual===true},
     async setChatMode(contact,manual){await pool.query("INSERT INTO public.knj_chat_modes(contact_id,manual) VALUES($1,$2) ON CONFLICT(contact_id) DO UPDATE SET manual=excluded.manual",[contact,manual])},
+    async initWorkspace(){
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_crm (contact_id text PRIMARY KEY,name text NOT NULL DEFAULT '',tags jsonb NOT NULL DEFAULT '[]',notes text NOT NULL DEFAULT '',stage text NOT NULL DEFAULT 'nuevo')");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_rules (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,keyword text NOT NULL,answer text NOT NULL)");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_workspace (id integer PRIMARY KEY CHECK(id=1),knowledge text NOT NULL DEFAULT '')");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_chat_reads (contact_id text PRIMARY KEY,last_id bigint NOT NULL)");
+    },
+    async crmList(){const {rows}=await pool.query("SELECT e.contact_id,max(e.created_at) AS last_seen,coalesce(c.name,'') AS name,coalesce(c.tags,'[]'::jsonb) AS tags,coalesce(c.notes,'') AS notes,coalesce(c.stage,'nuevo') AS stage FROM public.knj_chat_events e LEFT JOIN public.knj_crm c USING(contact_id) GROUP BY e.contact_id,c.name,c.tags,c.notes,c.stage ORDER BY last_seen DESC LIMIT 200");return rows},
+    async crmSave(contact,c){await pool.query("INSERT INTO public.knj_crm(contact_id,name,tags,notes,stage) VALUES($1,$2,$3,$4,$5) ON CONFLICT(contact_id) DO UPDATE SET name=excluded.name,tags=excluded.tags,notes=excluded.notes,stage=excluded.stage",[contact,c.name,JSON.stringify(c.tags),c.notes,c.stage])},
+    async rules(){const {rows}=await pool.query("SELECT * FROM public.knj_rules ORDER BY id LIMIT 100");return rows},
+    async ruleAdd(r){await pool.query("INSERT INTO public.knj_rules(keyword,answer) SELECT $1,$2 WHERE (SELECT count(*) FROM public.knj_rules)<100",[r.keyword,r.answer])},
+    async ruleDelete(id){await pool.query("DELETE FROM public.knj_rules WHERE id=$1",[id])},
+    async knowledge(){const {rows}=await pool.query("SELECT knowledge FROM public.knj_workspace WHERE id=1");return rows[0]?.knowledge||''},
+    async setKnowledge(value){await pool.query("INSERT INTO public.knj_workspace(id,knowledge) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET knowledge=excluded.knowledge",[value])},
+    async unread(){const {rows}=await pool.query("SELECT e.contact_id,count(*)::int AS unread FROM public.knj_chat_events e LEFT JOIN public.knj_chat_reads r USING(contact_id) WHERE e.direction='in' AND e.id>coalesce(r.last_id,0) GROUP BY e.contact_id");return rows},
+    async markRead(contact,id){await pool.query("INSERT INTO public.knj_chat_reads(contact_id,last_id) VALUES($1,$2) ON CONFLICT(contact_id) DO UPDATE SET last_id=greatest(knj_chat_reads.last_id,excluded.last_id)",[contact,id])},
     async save(contact,incoming,outgoing){
       await pool.query('INSERT INTO public.knj_bot_messages (contact_id,incoming,outgoing) VALUES ($1,$2,$3)',[String(contact),String(incoming).slice(0,8000),String(outgoing).slice(0,4000)]);
     },
@@ -42,7 +57,7 @@ export function createDatabase(url=process.env.DATABASE_URL){
       return rows[0];
     },
     async recent(){
-      const {rows}=await pool.query("SELECT contact_id, incoming, outgoing, created_at FROM public.knj_bot_messages ORDER BY id DESC LIMIT 30");
+      const {rows}=await pool.query("SELECT contact_id,CASE WHEN direction='in' THEN body ELSE '' END AS incoming,CASE WHEN direction='out' THEN body ELSE '' END AS outgoing,created_at FROM public.knj_chat_events ORDER BY created_at DESC,id DESC LIMIT 30");
       return rows;
     },
     async initStudio(){await pool.query("CREATE TABLE IF NOT EXISTS public.knj_ai_settings (id integer PRIMARY KEY CHECK(id=1), config jsonb NOT NULL, secret text NOT NULL)")},

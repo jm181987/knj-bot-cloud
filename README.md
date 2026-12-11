@@ -47,3 +47,6 @@ La ruta administrativa /inbox muestra conversaciones de texto registradas desde 
 
 ## Inbox actualizado
 Actualización autenticada cada 3 segundos sin recargar el formulario; historial entrante/saliente desde eventos del socket, incluidos mensajes históricos que WhatsApp entregue. No garantiza recuperar historial anterior de una sesión ya vinculada; WhatsApp controla qué entrega. Multimedia se registra como texto/caption o marcador, no se descarga. Navegación lateral y buscador. No borrar la sesión para forzar sincronización.
+
+## Workspace
+CRM editable (nombre, etiquetas, notas, etapas), reglas de coincidencia de texto, conocimiento de referencia y contexto reciente, contadores de mensajes sin leer. Migraciones automáticas y una sola instancia administrativa. No es un constructor gráfico ni aislamiento multiempresa. No envía campañas masivas. Los conocimientos se comparten con el gateway al responder.
