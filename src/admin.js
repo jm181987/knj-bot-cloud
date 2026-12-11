@@ -1,4 +1,4 @@
-import {accessModule,workspaceView,contactInput,taskInput,textField,entityId,ruleInput} from './tenant-workspace.js';
+import {accessModule,workspaceView,contactInput,taskInput,textField,entityId} from './tenant-workspace.js';
 import {inboxView,canSend,validContact} from './customer-inbox.js';
 import {runtimeView} from './runtime-view.js';
 import {customerLogin,portalView,validTicket} from './customer-portal.js';
