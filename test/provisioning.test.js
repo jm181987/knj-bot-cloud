@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {approvalInput,deploymentReceipt} from '../src/provisioning.js';
+test('approval validates domains, dates and limits',()=>{const form=new URLSearchParams({slug:'demo',domain:'demo.example.com',botName:'Bot',currency:'USD',fee:'25',limit:'1000',users:'2',expires:'2099-12-31'});assert.equal(approvalInput(form).fee,2500);form.set('expires','2099-02-31');assert.throws(()=>approvalInput(form));form.set('expires','2099-12-31');form.set('domain','https://demo.example.com');assert.throws(()=>approvalInput(form))});
+test('receipt escapes secrets and text',()=>{assert.match(deploymentReceipt({company:1,bot:2},'<secret>','https://example.com'),/&lt;secret&gt;/)});

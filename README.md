@@ -116,3 +116,6 @@ On the operator deployment enable SAAS_ADMIN_ENABLED=true. Register companies th
 
 ## Public contracting requests
 Enable SAAS_PUBLIC_SIGNUP=true on the central operator deployment only. /plans accepts bounded, rate-limited requests; /applications is owner-only and records review status. No payment or account is created automatically. The central panel allows editing per-bot limits and expiry. Explicit token rejection immediately invalidates cached entitlement; local limits remain a ceiling. Rate limiting uses socket address (behind a proxy it may be shared). Automated infrastructure creation and recurring billing remain separate integrations.
+
+## Assisted onboarding
+Set SAAS_PUBLIC_URL to the exact HTTPS origin of the central instance. From /applications approve a request and atomically create a trial company plus first managed bot with explicit expiry, price and limits. Duplicate conversion is blocked by a row lock and company link. The response includes a one-time token and deployment settings. Actual Coolify resource creation and email delivery remain manual. Public request insertion now serializes daily limit checks.
