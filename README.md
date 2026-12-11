@@ -86,3 +86,6 @@ Contact updates, history contacts and incoming push names populate a separate na
 
 ## Bot settings workspace
 WhatsApp, assistant, knowledge and automation screens share a four-step navigation. The assistant simulator uses the saved model, continuity policy and saved knowledge, without sending WhatsApp messages or executing keyword rules. Technical credentials remain in a native disclosure. Knowledge UI explicitly shows the current 2000-character text-context limit. Status labels indicate configuration, not verified media provider availability.
+
+## Assistant workspace
+The assistant page now has a draft editor and asynchronous test conversation with up to 16 turns stored only in the authenticated session. Reset starts a fresh preview. Draft prompt tests use the saved gateway/model/key without persisting the draft or sending WhatsApp messages. Saved knowledge is included; keyword automations are not executed. Preview is text-only, and the existing enabled assistant requirement still applies.
