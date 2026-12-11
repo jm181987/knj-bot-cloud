@@ -1,3 +1,4 @@
+import {selectFlow} from './flows.js';
 import {createIntegration} from './integrations.js';
 import {conversationTurns,createContactQueue} from './conversation.js';
 import {mediaInfo,downloadBounded,interpret,hasMedia} from './media.js';
@@ -12,7 +13,7 @@ const connection=createConnectionState();
 const state={database:'starting',bot:'starting',ai:'disabled'};
 let database,whatsapp,inboxReady=false,workspaceReady=false,teamReady=false,mediaReady=false;
 let commercialReady=false;
-const commercial={ready:()=>commercialReady,quoteMulti:(...v)=>database.multiQuoteAdd(...v),quoteMultiList:()=>database.multiQuotes(),quoteMultiGet:i=>database.multiQuote(i),quoteMultiStatus:(...v)=>database.multiQuoteStatus(...v),fields:()=>database.customFields(),fieldAdd:(...v)=>database.customFieldAdd(...v),values:c=>database.customValues(c),valuesSave:(...v)=>database.customSave(...v),list:()=>database.commercialList(),save:(...v)=>database.commercialSave(...v),products:()=>database.products(),productAdd:(...v)=>database.productAdd(...v),productArchive:i=>database.productArchive(i),quotes:()=>database.quotes(),quoteAdd:(...v)=>database.quoteAdd(...v),quoteStatus:(...v)=>database.quoteStatus(...v),activity:(...v)=>database.activity(...v),activities:c=>database.activities(c)};
+const commercial={ready:()=>commercialReady,flows:()=>database.flows(),flowAdd:v=>database.flowAdd(v),flowToggle:(...v)=>database.flowToggle(...v),flowDelete:i=>database.flowDelete(i),quoteMulti:(...v)=>database.multiQuoteAdd(...v),quoteMultiList:()=>database.multiQuotes(),quoteMultiGet:i=>database.multiQuote(i),quoteMultiStatus:(...v)=>database.multiQuoteStatus(...v),fields:()=>database.customFields(),fieldAdd:(...v)=>database.customFieldAdd(...v),values:c=>database.customValues(c),valuesSave:(...v)=>database.customSave(...v),list:()=>database.commercialList(),save:(...v)=>database.commercialSave(...v),products:()=>database.products(),productAdd:(...v)=>database.productAdd(...v),productArchive:i=>database.productArchive(i),quotes:()=>database.quotes(),quoteAdd:(...v)=>database.quoteAdd(...v),quoteStatus:(...v)=>database.quoteStatus(...v),activity:(...v)=>database.activity(...v),activities:c=>database.activities(c)};
 let mediaActive=0;const mediaQueue=[];function enqueueMedia(fn){if(mediaQueue.length>=12){console.warn('Media queue full');return}mediaQueue.push(fn);drainMedia()}function drainMedia(){while(mediaActive<2&&mediaQueue.length){mediaActive++;Promise.resolve().then(mediaQueue.shift()).catch(()=>console.error('Media job failed')).finally(()=>{mediaActive--;drainMedia()})}}
 const media={ready:()=>mediaReady,get:id=>database.mediaGet(id)};
 const team={ready:()=>teamReady,list:()=>database.teamList(),get:e=>database.teamGet(e),save:(e,h,r)=>database.teamSave(e,h,r),disable:e=>database.teamDisable(e),audit:(a,b,c)=>database.audit(a,b,c),auditList:()=>database.auditList()};
@@ -70,7 +71,7 @@ async function initialize(){
    active++;
    try{
     let answer;
-    if(workspaceReady)answer=matchRule(await database.rules(),m.body);
+    if(commercialReady)answer=selectFlow(await database.flows(),m.body,await database.contactStage(contact));if(!answer&&workspaceReady)answer=matchRule(await database.rules(),m.body);
     if(answer)console.log('Reply source: automation rule');
     else{
      console.log('Reply source:',studio.view().enabled?'AI gateway':'configured fallback');

@@ -80,12 +80,18 @@ export function createDatabase(url=process.env.DATABASE_URL){
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_chat_reads (contact_id text PRIMARY KEY,last_id bigint NOT NULL)");
     },
     async initAdvanced(){
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_flows (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,title text NOT NULL,keyword text NOT NULL,stage text NOT NULL,yes_reply text NOT NULL,no_reply text NOT NULL,enabled boolean NOT NULL DEFAULT false)");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_quote_headers (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,contact_id text NOT NULL,currency text NOT NULL,status text NOT NULL DEFAULT 'borrador',created_at timestamptz NOT NULL DEFAULT now())");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_quote_lines (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,quote_id bigint NOT NULL REFERENCES public.knj_quote_headers(id),product_name text NOT NULL,quantity integer NOT NULL,unit_cents bigint NOT NULL)");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_custom_fields (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,name text NOT NULL UNIQUE,type text NOT NULL)");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_custom_values (contact_id text NOT NULL,field_id bigint REFERENCES public.knj_custom_fields(id),value text NOT NULL,PRIMARY KEY(contact_id,field_id))");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_knowledge_docs (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,title text NOT NULL,body text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())");
     },
+    async flows(){return (await pool.query("SELECT * FROM public.knj_flows ORDER BY id LIMIT 100")).rows},
+    async flowAdd(v){await pool.query("INSERT INTO public.knj_flows(title,keyword,stage,yes_reply,no_reply) SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM public.knj_flows)<100",[v.title,v.keyword,v.stage,v.yes,v.no])},
+    async flowToggle(id,enabled){await pool.query("UPDATE public.knj_flows SET enabled=$2 WHERE id=$1",[id,enabled])},
+    async flowDelete(id){await pool.query("DELETE FROM public.knj_flows WHERE id=$1",[id])},
+    async contactStage(c){const {rows}=await pool.query("SELECT stage FROM public.knj_crm WHERE contact_id=$1",[c]);return rows[0]?.stage||'nuevo'},
     async multiQuoteAdd(contact,lines){const c=await pool.connect();try{await c.query('BEGIN');const products=(await c.query("SELECT * FROM public.knj_products WHERE id=ANY($1::bigint[]) AND active",[lines.map(l=>l.product)])).rows;if(products.length!==lines.length||new Set(products.map(p=>p.currency)).size!==1)throw Error('Invalid products');const {rows}=await c.query("INSERT INTO public.knj_quote_headers(contact_id,currency) VALUES($1,$2) RETURNING id",[contact,products[0].currency]);for(const l of lines){const p=products.find(p=>String(p.id)===l.product);await c.query("INSERT INTO public.knj_quote_lines(quote_id,product_name,quantity,unit_cents) VALUES($1,$2,$3,$4)",[rows[0].id,p.name,l.qty,p.price_cents])}await c.query('COMMIT');return rows[0].id}catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}},
     async multiQuotes(){return (await pool.query("SELECT * FROM public.knj_quote_headers ORDER BY id DESC LIMIT 500")).rows},
     async multiQuote(id){const {rows}=await pool.query("SELECT q.*,coalesce(c.name,'') AS name FROM public.knj_quote_headers q LEFT JOIN public.knj_crm c USING(contact_id) WHERE q.id=$1",[id]);return rows[0]?{quote:rows[0],lines:(await pool.query("SELECT * FROM public.knj_quote_lines WHERE quote_id=$1 ORDER BY id",[id])).rows}:null},
