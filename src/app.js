@@ -9,7 +9,7 @@ const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
 let database,whatsapp,inboxReady=false,workspaceReady=false,teamReady=false,mediaReady=false;
-let mediaActive=0;
+let mediaActive=0;const mediaQueue=[];function enqueueMedia(fn){if(mediaQueue.length>=12){console.warn('Media queue full');return}mediaQueue.push(fn);drainMedia()}function drainMedia(){while(mediaActive<2&&mediaQueue.length){mediaActive++;Promise.resolve().then(mediaQueue.shift()).catch(()=>console.error('Media job failed')).finally(()=>{mediaActive--;drainMedia()})}}
 const media={ready:()=>mediaReady,get:id=>database.mediaGet(id)};
 const team={ready:()=>teamReady,list:()=>database.teamList(),get:e=>database.teamGet(e),save:(e,h,r)=>database.teamSave(e,h,r),disable:e=>database.teamDisable(e),audit:(a,b,c)=>database.audit(a,b,c),auditList:()=>database.auditList()};
 const workspace={ready:()=>workspaceReady,crmList:()=>database.crmList(),crmSave:(c,v)=>database.crmSave(c,v),rules:()=>database.rules(),ruleAdd:r=>database.ruleAdd(r),ruleDelete:id=>database.ruleDelete(id),knowledge:()=>database.knowledge(),setKnowledge:v=>database.setKnowledge(v),unread:()=>database.unread(),markRead:(c,id)=>database.markRead(c,id)};
@@ -83,15 +83,15 @@ async function initialize(){
   attachConnection(provider,connection);
   attachHistory(provider,(m,source)=>inboxReady?database.chatEvent(m.contact,m.direction,m.body,source,m.id,m.date):false,async(m,raw)=>{
    if(!hasMedia(raw))return replyText(m);
-   const info=mediaInfo(raw);if(!mediaReady||!info||mediaActive>=2){console.warn('Media skipped: unsupported format or unavailable capacity');return;}mediaActive++;
-   try{const bytes=await downloadBounded(info);await database.saveMedia(m.id,info,bytes);
-    if(m.direction!=='in'||process.env.AI_MEDIA_ENABLED!=='true'||!studio.view().enabled||await database.chatMode(m.contact))return;
+   const info=mediaInfo(raw);if(!mediaReady||!info){console.warn('Media skipped: unsupported format, size or storage');return;}
+   console.log('Media received:',info.kind);enqueueMedia(async()=>{let stage='download';try{const bytes=await downloadBounded(info);stage='storage';await database.saveMedia(m.id,info,bytes);console.log('Media stored:',info.kind,bytes.length);
+    if(m.direction!=='in')return;if(process.env.AI_MEDIA_ENABLED!=='true'||!studio.view().enabled){console.log('Media AI disabled: check AI_MEDIA_ENABLED and gateway');return}if(await database.chatMode(m.contact)){console.log('Media reply skipped: human mode');return}stage='interpretation';
     const context=workspaceReady?buildContext(await database.chatHistory(m.contact),await database.knowledge(),m.body):m.body;
-    const result=await interpret(info,bytes,studio,context);await database.mediaInterpretation(m.id,result);
+    const result=await interpret(info,bytes,studio,context);console.log('Media interpreted:',info.kind);await database.mediaInterpretation(m.id,result);
     const answer=info.kind==='audio'?await studio.reply('Transcripción de nota de voz: '+result):result;
     if(await database.chatMode(m.contact)||connection.snapshot().status!=='connected')return;
     const sent=await provider.sendMessage(m.contact,answer,{});await database.chatEvent(m.contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
-   }catch{console.error('Media processing failed or unsupported by gateway')}finally{mediaActive--}
+   }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Media processing failed:',stage,/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}});
   },pair=>database.linkContact(pair),c=>database.resolveContact(c));
   await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()},{logs:{notices:false}});
   await startWhatsAppProvider(provider);

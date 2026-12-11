@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {mediaInfo} from '../src/media.js';
+test('accepts ordinary WhatsApp audio mime parameters and unknown image size',()=>{assert.equal(mediaInfo({message:{audioMessage:{mimetype:'audio/ogg; codecs=opus'}}}).kind,'audio');assert.equal(mediaInfo({message:{imageMessage:{}}}).mime,'image/jpeg')});
+test('recognizes video and rejects known oversized video',()=>{assert.equal(mediaInfo({message:{videoMessage:{mimetype:'video/mp4',fileLength:1000}}}).kind,'video');assert.equal(mediaInfo({message:{videoMessage:{mimetype:'video/mp4',fileLength:20000000}}}),null)});
