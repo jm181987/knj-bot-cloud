@@ -56,3 +56,6 @@ El propietario definido por ADMIN_EMAIL/ADMIN_PASSWORD puede gestionar miembros 
 
 ## Multimedia
 New live direct chats: JPEG/PNG/WebP, common audio formats, PDF with selectable text, TXT/CSV/JSON, up to 10 MiB. Media stored privately in PostgreSQL; no retroactive download. AI_MEDIA_ENABLED=true explicitly opts into sending files to the configured AI gateway; AI_VISION_MODEL optional, AI_TRANSCRIPTION_MODEL required for compatible /audio/transcriptions. PDF text extraction first 20 pages, no OCR. Unsupported media or busy downloads may only show placeholders. Two concurrent media jobs. Only one shared workspace; no tenant isolation. No automatic deletion yet; configure backups and retention before production.
+
+## Office documents and regression checks
+DOCX and XLSX extraction uses bounded ZIP/XML parsing with Python standard library; no macros or formula execution, no external links. XLSX reads cached cell values (up to ten sheets, 200 rows per sheet, 30 cells per row); DOCX extracts paragraph text. Legacy DOC/XLS and OCR remain unsupported. Media initialization is isolated from the text inbox. View-once content is excluded. GitHub Actions checks syntax and runs unit tests on push; integration tests with real WhatsApp and gateway remain required.

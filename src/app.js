@@ -1,4 +1,4 @@
-import {mediaInfo,downloadBounded,interpret} from './media.js';
+import {mediaInfo,downloadBounded,interpret,hasMedia} from './media.js';
 import {createServer} from 'node:http';
 import {matchRule,buildContext} from './workspace.js';
 import {createAdmin} from './admin.js';
@@ -13,7 +13,7 @@ let mediaActive=0;
 const media={ready:()=>mediaReady,get:id=>database.mediaGet(id)};
 const team={ready:()=>teamReady,list:()=>database.teamList(),get:e=>database.teamGet(e),save:(e,h,r)=>database.teamSave(e,h,r),disable:e=>database.teamDisable(e),audit:(a,b,c)=>database.audit(a,b,c),auditList:()=>database.auditList()};
 const workspace={ready:()=>workspaceReady,crmList:()=>database.crmList(),crmSave:(c,v)=>database.crmSave(c,v),rules:()=>database.rules(),ruleAdd:r=>database.ruleAdd(r),ruleDelete:id=>database.ruleDelete(id),knowledge:()=>database.knowledge(),setKnowledge:v=>database.setKnowledge(v),unread:()=>database.unread(),markRead:(c,id)=>database.markRead(c,id)};
-const inbox={list:()=>database.chatList(),history:c=>database.chatHistory(c),mode:c=>database.chatMode(c),setMode:(c,m)=>database.setChatMode(c,m),ready:()=>inboxReady,async send(c,body){if(!inboxReady||connection.snapshot().status!=='connected'||!whatsapp)throw Error('WhatsApp unavailable');if(!(await database.chatHistory(c)).length)throw Error('Unknown contact');await database.setChatMode(c,true);const sent=await whatsapp.sendMessage(c,body,{});const m=normalizeMessage(sent);await database.chatEvent(c,'out',body,'manual',m?.id||null)}};
+const inbox={list:()=>database.chatList(),history:c=>database.chatHistory(c,mediaReady),mode:c=>database.chatMode(c),setMode:(c,m)=>database.setChatMode(c,m),ready:()=>inboxReady,async send(c,body){if(!inboxReady||connection.snapshot().status!=='connected'||!whatsapp)throw Error('WhatsApp unavailable');if(!(await database.chatHistory(c,mediaReady)).length)throw Error('Unknown contact');await database.setChatMode(c,true);const sent=await whatsapp.sendMessage(c,body,{});const m=normalizeMessage(sent);await database.chatEvent(c,'out',body,'manual',m?.id||null)}};
 const studio=createStudio({store:{load:()=>database.loadStudio(),save:(c,s)=>database.saveStudio(c,s)},onChange:value=>{state.ai=value}});
 const db={
  async stats(){if(state.database!=='ok')throw Error('Database unavailable');return database.stats()},
@@ -41,7 +41,8 @@ async function initialize(){
   catch(e){state.database='unavailable';console.error('Database initialization failed:',e?.code||e?.name||'unknown');try{await database?.close()}catch{}database=undefined;await new Promise(resolve=>setTimeout(resolve,30000))}
  }
  try{if(process.env.AI_SETTINGS_KEY){await database.initStudio();await studio.init()}}catch(e){console.error('AI Studio initialization failed:',e?.code||e?.name||'unknown')}
- try{await database.initInbox();await database.initMedia();mediaReady=true;inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
+ try{await database.initInbox();inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
+ try{if(inboxReady){await database.initMedia();mediaReady=true;console.log('Media storage ready')}}catch(e){console.error('Media initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initWorkspace();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
@@ -51,12 +52,12 @@ async function initialize(){
   let active=0;
   const flow=addKeyword(EVENTS.WELCOME).addAction(async(ctx,{flowDynamic})=>{
    if(typeof ctx.body!=='string'||!ctx.body.trim())return;
-   if(ctx.fromMe||ctx.key?.fromMe||mediaInfo(ctx.raw||ctx))return;
+   if(ctx.fromMe||ctx.key?.fromMe||hasMedia(ctx.raw||ctx))return;
    const contact=String(ctx.from||'');if(!contact)return;
    if(inboxReady){try{if(await database.chatMode(contact))return}catch{console.error('Inbox receive failed');return}}
    if(active>=4)return;
    active++;
-   try{let answer;if(workspaceReady){answer=matchRule(await database.rules(),ctx.body);if(!answer){const history=await database.chatHistory(contact);answer=await studio.reply(buildContext(history,await database.knowledge(),ctx.body))}}else answer=await studio.reply(ctx.body);if(inboxReady&&await database.chatMode(contact))return;const sent=await whatsapp.sendMessage(contact,answer,{});try{if(inboxReady)await database.chatEvent(contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);else await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
+   try{let answer;if(workspaceReady){answer=matchRule(await database.rules(),ctx.body);if(!answer){const history=await database.chatHistory(contact,mediaReady);answer=await studio.reply(buildContext(history,await database.knowledge(),ctx.body))}}else answer=await studio.reply(ctx.body);if(inboxReady&&await database.chatMode(contact))return;const sent=await whatsapp.sendMessage(contact,answer,{});try{if(inboxReady)await database.chatEvent(contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);else await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
    catch{console.error('Automatic reply failed')}
    finally{active--}
   });

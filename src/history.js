@@ -1,7 +1,8 @@
 export function normalizeMessage(raw){
  const k=raw?.key||{},jid=k.remoteJid?.endsWith('@lid')&&k.remoteJidAlt?k.remoteJidAlt:k.remoteJid;
  if(typeof jid!=='string'||!/^\d+@(s\.whatsapp\.net|lid)$/.test(jid)||!k.id)return null;
- const m=raw.message?.ephemeralMessage?.message||raw.message?.viewOnceMessage?.message||raw.message||{};
+ const m=raw.message?.ephemeralMessage?.message||raw.message||{};
+ if(m.viewOnceMessage||m.viewOnceMessageV2||m.viewOnceMessageV2Extension)return null;
  const text=m.conversation||m.extendedTextMessage?.text||m.imageMessage?.caption||m.videoMessage?.caption||m.documentMessage?.caption;
  const body=typeof text==='string'&&text.trim()?text:m.imageMessage?'[Imagen]':m.videoMessage?'[Video]':m.audioMessage?'[Audio]':m.documentMessage?'[Documento]':m.stickerMessage?'[Sticker]':null;
  if(!body)return null;
