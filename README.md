@@ -62,3 +62,6 @@ DOCX and XLSX extraction uses bounded ZIP/XML parsing with Python standard libra
 
 ## Identidad de contactos WhatsApp
 Los alias LID y número telefónico se unifican únicamente cuando WhatsApp proporciona una relación explícita o su repositorio LID la confirma. Se conserva el historial y el identificador original de cada mensaje; los perfiles CRM previos no se eliminan. Los alias sin relación comprobada permanecen separados. Los mensajes nuevos se deduplican por ID dentro del contacto canónico.
+
+## Diagnóstico de respuestas
+Las respuestas de texto se disparan únicamente desde el evento entrante nuevo persistido del socket, no desde el flujo WELCOME. Los logs indican recepción, modo humano, regla, fallback o gateway, generación y envío. Los errores HTTP de IA se muestran por código, sin claves ni contenido del cliente. Probar gateway funciona también con configuración de entorno sin habilitar edición. No se responde automáticamente al historial importado.

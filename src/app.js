@@ -46,26 +46,44 @@ async function initialize(){
  try{if(inboxReady){await database.initWorkspace();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
+ console.log('AI gateway configuration:',state.ai, 'API key present:',studio.view().hasKey);
  try{
   const {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS}=await import('@builderbot/bot');
   const {BaileysProvider}=await import('@builderbot/provider-baileys');
   let active=0;
-  const flow=addKeyword(EVENTS.WELCOME).addAction(async(ctx,{flowDynamic})=>{
-   if(typeof ctx.body!=='string'||!ctx.body.trim())return;
-   if(ctx.fromMe||ctx.key?.fromMe||hasMedia(ctx.raw||ctx))return;
-   const contact=await database.resolveContact(normalizeMessage(ctx.raw||ctx)?.contact||String(ctx.from||''));if(!contact)return;
-   if(inboxReady){try{if(await database.chatMode(contact))return}catch{console.error('Inbox receive failed');return}}
-   if(active>=4)return;
+  // The persisted live socket event is the only automatic reply trigger.
+  const flow=addKeyword(EVENTS.WELCOME).addAction(async()=>{});
+  async function replyText(m){
+   if(m.direction!=='in')return;
+   const contact=m.contact;
+   console.log('WhatsApp incoming text persisted');
+   if(await database.chatMode(contact)){console.log('Reply skipped: human mode');return}
+   if(active>=4){console.warn('Reply skipped: concurrency limit');return}
    active++;
-   try{let answer;if(workspaceReady){answer=matchRule(await database.rules(),ctx.body);if(!answer){const history=await database.chatHistory(contact,mediaReady);answer=await studio.reply(buildContext(history,await database.knowledge(),ctx.body))}}else answer=await studio.reply(ctx.body);if(inboxReady&&await database.chatMode(contact))return;const sent=await whatsapp.sendMessage(contact,answer,{});try{if(inboxReady)await database.chatEvent(contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);else await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
-   catch{console.error('Automatic reply failed')}
+   try{
+    let answer;
+    if(workspaceReady)answer=matchRule(await database.rules(),m.body);
+    if(answer)console.log('Reply source: automation rule');
+    else{
+     console.log('Reply source:',studio.view().enabled?'AI gateway':'configured fallback');
+     const history=workspaceReady?await database.chatHistory(contact,mediaReady):[];
+     const context=workspaceReady?buildContext(history.filter(r=>r.external_id!==m.id),await database.knowledge(),m.body):m.body;
+     answer=await studio.reply(context);
+     console.log('Reply generated successfully');
+    }
+    if(await database.chatMode(contact)||connection.snapshot().status!=='connected'){console.log('Reply skipped: human mode or disconnected');return}
+    const sent=await whatsapp.sendMessage(contact,answer,{});
+    await database.chatEvent(contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
+    console.log('WhatsApp reply sent');
+   }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Automatic reply failed:',/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}
    finally{active--}
-  });
+  }
   const provider=createProvider(BaileysProvider,{name:'bot',usePairingCode:false,syncFullHistory:true,shouldSyncHistoryMessage:()=>true});
   whatsapp=provider;
   attachConnection(provider,connection);
   attachHistory(provider,(m,source)=>inboxReady?database.chatEvent(m.contact,m.direction,m.body,source,m.id,m.date):false,async(m,raw)=>{
-   const info=mediaInfo(raw);if(!mediaReady||!info||mediaActive>=2)return;mediaActive++;
+   if(!hasMedia(raw))return replyText(m);
+   const info=mediaInfo(raw);if(!mediaReady||!info||mediaActive>=2){console.warn('Media skipped: unsupported format or unavailable capacity');return;}mediaActive++;
    try{const bytes=await downloadBounded(info);await database.saveMedia(m.id,info,bytes);
     if(m.direction!=='in'||process.env.AI_MEDIA_ENABLED!=='true'||!studio.view().enabled||await database.chatMode(m.contact))return;
     const context=workspaceReady?buildContext(await database.chatHistory(m.contact),await database.knowledge(),m.body):m.body;

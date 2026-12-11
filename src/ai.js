@@ -9,10 +9,10 @@ export function createAI({url,key,model,prompt,request=fetch}) {
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
       body:JSON.stringify({model,messages:[{role:'system',content:prompt},{role:'user',content:Array.isArray(message)?message:String(message).slice(0,8000)}],max_tokens:500})
     });
-    if (!response.ok) throw new Error('Gateway HTTP '+response.status);
+    if (!response.ok) throw Object.assign(new Error('Gateway HTTP '+response.status),{code:'AI_HTTP_'+response.status});
     const data=await response.json();
     const answer=data.choices?.[0]?.message?.content;
-    if(typeof answer!=='string'||!answer.trim()) throw new Error('Empty gateway response');
+    if(typeof answer!=='string'||!answer.trim()) throw Object.assign(new Error('Empty gateway response'),{code:'AI_EMPTY_RESPONSE'});
     return answer.trim().slice(0,4000);
   };
 }
