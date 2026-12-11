@@ -95,3 +95,6 @@ Rules support exact, contains and starts-with matching, priority, editing and pa
 
 ## CRM import and reporting
 Import up to 500 international phone contacts through /crm-tools using semicolon-delimited text with header telefono;nombre;etiquetas. Existing profiles are not overwritten, and no WhatsApp messages are sent. Imported contacts appear in the CRM even without chat history. Reports aggregate contact stages and estimated opportunity values separately by currency; conversion is won/(won+lost). The board and current export still use the bounded 200-contact list. See docs/tenant-deployment.md for a phased isolated-company deployment pattern (not shared multi-tenancy).
+
+## Advanced CRM and knowledge library
+/ crm-advanced (without space) supports multiple-product quotes in one currency, PDF download, status updates and text/number/date custom contact fields. /knowledge-docs stores extracted text, not original binary files; the saved library is searched together with business knowledge. Existing single-product quotes are retained. PDF quotes are not fiscal invoices.

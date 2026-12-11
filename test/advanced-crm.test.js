@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {quoteInput,quoteTotal,fieldValue} from '../src/advanced-crm.js';
+test('quote input and totals',()=>{const f=new URLSearchParams('contact=598123%40s.whatsapp.net&product=1&qty=2&product=2&qty=3');assert.equal(quoteInput(f).lines.length,2);assert.equal(quoteTotal([{unit_cents:'120',quantity:2}]),240n);assert.throws(()=>fieldValue('number','bad'))});

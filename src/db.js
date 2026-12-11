@@ -79,6 +79,25 @@ export function createDatabase(url=process.env.DATABASE_URL){
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_workspace (id integer PRIMARY KEY CHECK(id=1),knowledge text NOT NULL DEFAULT '')");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_chat_reads (contact_id text PRIMARY KEY,last_id bigint NOT NULL)");
     },
+    async initAdvanced(){
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_quote_headers (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,contact_id text NOT NULL,currency text NOT NULL,status text NOT NULL DEFAULT 'borrador',created_at timestamptz NOT NULL DEFAULT now())");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_quote_lines (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,quote_id bigint NOT NULL REFERENCES public.knj_quote_headers(id),product_name text NOT NULL,quantity integer NOT NULL,unit_cents bigint NOT NULL)");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_custom_fields (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,name text NOT NULL UNIQUE,type text NOT NULL)");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_custom_values (contact_id text NOT NULL,field_id bigint REFERENCES public.knj_custom_fields(id),value text NOT NULL,PRIMARY KEY(contact_id,field_id))");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_knowledge_docs (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,title text NOT NULL,body text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())");
+    },
+    async multiQuoteAdd(contact,lines){const c=await pool.connect();try{await c.query('BEGIN');const products=(await c.query("SELECT * FROM public.knj_products WHERE id=ANY($1::bigint[]) AND active",[lines.map(l=>l.product)])).rows;if(products.length!==lines.length||new Set(products.map(p=>p.currency)).size!==1)throw Error('Invalid products');const {rows}=await c.query("INSERT INTO public.knj_quote_headers(contact_id,currency) VALUES($1,$2) RETURNING id",[contact,products[0].currency]);for(const l of lines){const p=products.find(p=>String(p.id)===l.product);await c.query("INSERT INTO public.knj_quote_lines(quote_id,product_name,quantity,unit_cents) VALUES($1,$2,$3,$4)",[rows[0].id,p.name,l.qty,p.price_cents])}await c.query('COMMIT');return rows[0].id}catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}},
+    async multiQuotes(){return (await pool.query("SELECT * FROM public.knj_quote_headers ORDER BY id DESC LIMIT 500")).rows},
+    async multiQuote(id){const {rows}=await pool.query("SELECT q.*,coalesce(c.name,'') AS name FROM public.knj_quote_headers q LEFT JOIN public.knj_crm c USING(contact_id) WHERE q.id=$1",[id]);return rows[0]?{quote:rows[0],lines:(await pool.query("SELECT * FROM public.knj_quote_lines WHERE quote_id=$1 ORDER BY id",[id])).rows}:null},
+    async multiQuoteStatus(id,status){await pool.query("UPDATE public.knj_quote_headers SET status=$2 WHERE id=$1",[id,status])},
+    async customFields(){return (await pool.query("SELECT * FROM public.knj_custom_fields ORDER BY id LIMIT 50")).rows},
+    async customFieldAdd(name,type){await pool.query("INSERT INTO public.knj_custom_fields(name,type) SELECT $1,$2 WHERE (SELECT count(*) FROM public.knj_custom_fields)<50",[name,type])},
+    async customValues(contact){return (await pool.query("SELECT * FROM public.knj_custom_values WHERE contact_id=$1",[contact])).rows},
+    async customSave(contact,values){const c=await pool.connect();try{await c.query('BEGIN');for(const v of values)await c.query("INSERT INTO public.knj_custom_values(contact_id,field_id,value) VALUES($1,$2,$3) ON CONFLICT(contact_id,field_id) DO UPDATE SET value=excluded.value",[contact,v.id,v.value]);await c.query('COMMIT')}catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}},
+    async knowledgeDocs(){return (await pool.query("SELECT id,title,body,created_at FROM public.knj_knowledge_docs ORDER BY id LIMIT 50")).rows},
+    async knowledgeDocAdd(title,body){await pool.query("INSERT INTO public.knj_knowledge_docs(title,body) SELECT $1,$2 WHERE (SELECT count(*) FROM public.knj_knowledge_docs)<50",[title,body])},
+    async knowledgeDocDelete(id){await pool.query("DELETE FROM public.knj_knowledge_docs WHERE id=$1",[id])},
+    async knowledgeContext(){const main=await this.knowledge();const docs=await this.knowledgeDocs();return [main,...docs.map(d=>d.title+'\n'+d.body)].join('\n\n').slice(0,612000)},
     async initCommercial(){
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_crm_owners (contact_id text PRIMARY KEY,owner_email text NOT NULL DEFAULT '',value_cents bigint NOT NULL DEFAULT 0,currency text NOT NULL DEFAULT 'UYU')");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_products (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,name text NOT NULL,price_cents bigint NOT NULL CHECK(price_cents>=0),currency text NOT NULL,active boolean NOT NULL DEFAULT true)");
