@@ -41,3 +41,6 @@ Configura AI_SETTINGS_KEY como secreto de runtime (64 caracteres hexadecimales g
 
 ## WhatsApp lifecycle and contacts
 The application explicitly starts the Baileys vendor and wires its event listeners without starting the provider HTTP server. `/connections` refreshes every five seconds until linked. Logs report socket startup, QR receipt and connection without exposing QR secrets. `/contacts` lists up to 200 contacts derived from persisted bot conversations. This is a read-only single-instance directory, not yet a multi-tenant CRM. No new SQL migration or environment variables required for these changes.
+
+## Inbox
+La ruta administrativa /inbox muestra conversaciones de texto registradas desde la aplicación, con envío manual a contactos existentes y modo humano/automático por contacto. Las tablas se crean automáticamente. No importa el historial anterior del teléfono. Actualización manual del panel. Una instancia solamente.

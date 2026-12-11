@@ -23,6 +23,17 @@ export function createDatabase(url=process.env.DATABASE_URL){
       )`);
       await pool.query('CREATE INDEX IF NOT EXISTS knj_bot_messages_contact_idx ON public.knj_bot_messages (contact_id, id DESC)');
     },
+    async initInbox(){
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_chat_events (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, contact_id text NOT NULL, direction text NOT NULL CHECK(direction IN ('in','out')), body text NOT NULL, source text NOT NULL, external_id text UNIQUE, created_at timestamptz NOT NULL DEFAULT now())");
+      await pool.query("CREATE INDEX IF NOT EXISTS knj_chat_events_contact_idx ON public.knj_chat_events(contact_id,id DESC)");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_chat_modes (contact_id text PRIMARY KEY, manual boolean NOT NULL DEFAULT false)");
+      await pool.query("INSERT INTO public.knj_chat_events(contact_id,direction,body,source,external_id,created_at) SELECT contact_id,'in',incoming,'legacy','legacy-in-'||id,created_at FROM public.knj_bot_messages WHERE incoming<>'' UNION ALL SELECT contact_id,'out',outgoing,'legacy','legacy-out-'||id,created_at FROM public.knj_bot_messages WHERE outgoing<>'' ON CONFLICT(external_id) DO NOTHING");
+    },
+    async chatEvent(contact,direction,body,source,externalId=null){const r=await pool.query("INSERT INTO public.knj_chat_events(contact_id,direction,body,source,external_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(external_id) DO NOTHING RETURNING id",[contact,direction,body.slice(0,8000),source,externalId]);return r.rowCount>0},
+    async chatList(){const {rows}=await pool.query("SELECT DISTINCT ON (contact_id) contact_id,body,direction,created_at FROM public.knj_chat_events ORDER BY contact_id,id DESC");return rows.sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)).slice(0,200)},
+    async chatHistory(contact){const {rows}=await pool.query("SELECT * FROM public.knj_chat_events WHERE contact_id=$1 ORDER BY id DESC LIMIT 200",[contact]);return rows.reverse()},
+    async chatMode(contact){const {rows}=await pool.query("SELECT manual FROM public.knj_chat_modes WHERE contact_id=$1",[contact]);return rows[0]?.manual===true},
+    async setChatMode(contact,manual){await pool.query("INSERT INTO public.knj_chat_modes(contact_id,manual) VALUES($1,$2) ON CONFLICT(contact_id) DO UPDATE SET manual=excluded.manual",[contact,manual])},
     async save(contact,incoming,outgoing){
       await pool.query('INSERT INTO public.knj_bot_messages (contact_id,incoming,outgoing) VALUES ($1,$2,$3)',[String(contact),String(incoming).slice(0,8000),String(outgoing).slice(0,4000)]);
     },

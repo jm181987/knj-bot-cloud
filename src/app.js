@@ -5,14 +5,15 @@ import {createConnectionState,attachConnection,startWhatsAppProvider} from './co
 const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
-let database;
+let database,whatsapp,inboxReady=false;
+const inbox={list:()=>database.chatList(),history:c=>database.chatHistory(c),mode:c=>database.chatMode(c),setMode:(c,m)=>database.setChatMode(c,m),ready:()=>inboxReady,async send(c,body){if(!inboxReady||connection.snapshot().status!=='connected'||!whatsapp)throw Error('WhatsApp unavailable');if(!(await database.chatHistory(c)).length)throw Error('Unknown contact');await database.setChatMode(c,true);await whatsapp.sendMessage(c,body,{});await database.chatEvent(c,'out',body,'manual')}};
 const studio=createStudio({store:{load:()=>database.loadStudio(),save:(c,s)=>database.saveStudio(c,s)},onChange:value=>{state.ai=value}});
 const db={
  async stats(){if(state.database!=='ok')throw Error('Database unavailable');return database.stats()},
  async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()},
  async contacts(){if(state.database!=='ok')throw Error('Database unavailable');return database.contacts()}
 };
-const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio});
+const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox});
 const server=createServer(async(req,res)=>{
  try{
   const path=new URL(req.url,'http://localhost').pathname;
@@ -33,6 +34,7 @@ async function initialize(){
   catch(e){state.database='unavailable';console.error('Database initialization failed:',e?.code||e?.name||'unknown');try{await database?.close()}catch{}database=undefined;await new Promise(resolve=>setTimeout(resolve,30000))}
  }
  try{if(process.env.AI_SETTINGS_KEY){await database.initStudio();await studio.init()}}catch(e){console.error('AI Studio initialization failed:',e?.code||e?.name||'unknown')}
+ try{await database.initInbox();inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
  try{
   const {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS}=await import('@builderbot/bot');
@@ -40,13 +42,16 @@ async function initialize(){
   let active=0;
   const flow=addKeyword(EVENTS.WELCOME).addAction(async(ctx,{flowDynamic})=>{
    if(typeof ctx.body!=='string'||!ctx.body.trim())return;
-   if(active>=4)return flowDynamic('Estamos atendiendo otras consultas. Intenta nuevamente en un momento.');
+   const contact=String(ctx.from||'');if(!contact)return;
+   if(inboxReady){try{const fresh=await database.chatEvent(contact,'in',ctx.body,'whatsapp',typeof ctx.key?.id==='string'?'wa:'+contact+':'+ctx.key.id:null);if(!fresh||await database.chatMode(contact))return}catch{console.error('Inbox receive failed');return}}
+   if(active>=4)return;
    active++;
-   try{const answer=await studio.reply(ctx.body);await flowDynamic(answer);try{await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
-   catch{await flowDynamic('No puedo responder en este momento. Intenta más tarde.')}
+   try{const answer=await studio.reply(ctx.body);if(inboxReady&&await database.chatMode(contact))return;await flowDynamic(answer);try{if(inboxReady)await database.chatEvent(contact,'out',answer,'bot');else await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
+   catch{console.error('Automatic reply failed')}
    finally{active--}
   });
   const provider=createProvider(BaileysProvider,{name:'bot',usePairingCode:false});
+  whatsapp=provider;
   attachConnection(provider,connection);
   await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()},{logs:{notices:false}});
   await startWhatsAppProvider(provider);
