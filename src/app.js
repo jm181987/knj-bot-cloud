@@ -1,3 +1,4 @@
+import {subscription,period} from './subscription.js';
 import {selectFlow} from './flows.js';
 import {createIntegration} from './integrations.js';
 import {conversationTurns,createContactQueue} from './conversation.js';
@@ -12,7 +13,9 @@ const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
 let database,whatsapp,inboxReady=false,workspaceReady=false,teamReady=false,mediaReady=false;
-let commercialReady=false;
+let commercialReady=false,usageReady=false;
+const usage={ready:()=>usageReady,current:()=>database.usage(period())};
+async function reserveAutomatic(){const s=subscription();if(!s.allowed||!usageReady)return false;return database.reserveReply(period(),s.messageLimit)}
 const commercial={ready:()=>commercialReady,companies:()=>database.companies(),companyAdd:v=>database.companyAdd(v),companyUpdate:(...v)=>database.companyUpdate(...v),companyPayment:v=>database.companyPayment(v),companyPayments:()=>database.companyPayments(),flows:()=>database.flows(),flowAdd:v=>database.flowAdd(v),flowToggle:(...v)=>database.flowToggle(...v),flowDelete:i=>database.flowDelete(i),quoteMulti:(...v)=>database.multiQuoteAdd(...v),quoteMultiList:()=>database.multiQuotes(),quoteMultiGet:i=>database.multiQuote(i),quoteMultiStatus:(...v)=>database.multiQuoteStatus(...v),fields:()=>database.customFields(),fieldAdd:(...v)=>database.customFieldAdd(...v),values:c=>database.customValues(c),valuesSave:(...v)=>database.customSave(...v),list:()=>database.commercialList(),save:(...v)=>database.commercialSave(...v),products:()=>database.products(),productAdd:(...v)=>database.productAdd(...v),productArchive:i=>database.productArchive(i),quotes:()=>database.quotes(),quoteAdd:(...v)=>database.quoteAdd(...v),quoteStatus:(...v)=>database.quoteStatus(...v),activity:(...v)=>database.activity(...v),activities:c=>database.activities(c)};
 let mediaActive=0;const mediaQueue=[];function enqueueMedia(fn){if(mediaQueue.length>=12){console.warn('Media queue full');return}mediaQueue.push(fn);drainMedia()}function drainMedia(){while(mediaActive<2&&mediaQueue.length){mediaActive++;Promise.resolve().then(mediaQueue.shift()).catch(()=>console.error('Media job failed')).finally(()=>{mediaActive--;drainMedia()})}}
 const media={ready:()=>mediaReady,get:id=>database.mediaGet(id)};
@@ -25,7 +28,7 @@ const db={
  async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()},
  async contacts(){if(state.database!=='ok')throw Error('Database unavailable');return database.contacts()}
 };
-const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media,commercial});
+const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media,commercial,usage});
 const integration=createIntegration({ready:()=>commercialReady,db:{contacts:()=>database.crmList(),crmReport:()=>database.crmReport(),products:()=>database.products(),stats:()=>database.stats()}});
 const server=createServer(async(req,res)=>{
  try{
@@ -53,6 +56,7 @@ async function initialize(){
  try{if(inboxReady){await database.initWorkspace();await database.initRules();await database.initCrmTasks();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
  try{if(workspaceReady){await database.initCommercial();await database.initAdvanced();commercialReady=true;console.log('Commercial CRM ready')}}catch(e){console.error('Commercial CRM initialization failed:',e?.code||e?.name||'unknown')}
+ try{await database.initSubscription();usageReady=true;console.log('Subscription usage ready')}catch(e){console.error('Usage initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady)await database.repairIdentities()}catch(e){console.error('Contact repair failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
  console.log('AI gateway configuration:',state.ai, 'API key present:',studio.view().hasKey);console.log('Audio transcription configured:',studio.view().transcriptionConfigured,'separate provider:',studio.view().transcriptionSeparate);
@@ -70,6 +74,7 @@ async function initialize(){
    while(active>=4)await new Promise(r=>setTimeout(r,100));
    active++;
    try{
+    if(!await reserveAutomatic()){console.log('Automatic reply skipped: subscription or quota');return}
     let answer;
     if(commercialReady)answer=selectFlow(await database.flows(),m.body,await database.contactStage(contact));if(!answer&&workspaceReady)answer=matchRule(await database.rules(),m.body);
     if(answer)console.log('Reply source: automation rule');
@@ -95,7 +100,7 @@ async function initialize(){
    if(!hasMedia(raw)){if(m.direction==='in'&&!replies.push(m.contact,()=>replyText(m)))console.warn('Reply queue full');return}
    const info=mediaInfo(raw);if(!mediaReady||!info){console.warn('Media skipped: unsupported format, size or storage');return;}
    console.log('Media received:',info.kind);enqueueMedia(async()=>{let stage='download';try{const bytes=await downloadBounded(info);stage='storage';await database.saveMedia(m.id,info,bytes);console.log('Media stored:',info.kind,bytes.length);
-    if(m.direction!=='in')return;if(process.env.AI_MEDIA_ENABLED!=='true'||!studio.view().enabled){console.log('Media AI disabled: check AI_MEDIA_ENABLED and gateway');return}if(await database.chatMode(m.contact)){console.log('Media reply skipped: human mode');return}stage='interpretation';
+    if(m.direction!=='in')return;if(process.env.AI_MEDIA_ENABLED!=='true'||!studio.view().enabled){console.log('Media AI disabled: check AI_MEDIA_ENABLED and gateway');return}if(await database.chatMode(m.contact)){console.log('Media reply skipped: human mode');return}stage='interpretation';if(!await reserveAutomatic()){console.log('Media reply skipped: subscription or quota');return}
     const context=workspaceReady?buildContext(await database.chatHistory(m.contact),await (commercialReady?database.knowledgeContext():database.knowledge()),m.body):m.body;
     const result=await interpret(info,bytes,studio,context);console.log('Media interpreted:',info.kind);await database.mediaInterpretation(m.id,result);
     let answer=result;if(info.kind==='audio'){console.log('Audio transcription completed');const history=await database.replyHistory(m.contact,mediaReady,m.id);answer=workspaceReady?matchRule(await database.rules(),result):null;if(!answer)answer=await studio.reply(conversationTurns(history,workspaceReady?await (commercialReady?database.knowledgeContext():database.knowledge()):'',result,m.id))}

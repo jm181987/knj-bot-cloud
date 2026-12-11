@@ -1,3 +1,4 @@
+import {subscription,commercialPath,subscriptionView} from './subscription.js';
 import {companyInput,paymentInput,companyView} from './saas.js';
 import {flowInput,flowsView} from './flows.js';
 import {quoteInput,fieldInput,fieldValue,advancedView} from './advanced-crm.js';
@@ -23,7 +24,7 @@ const cookieName='__Host-knj_session';
 const ttl=8*3600000;
 const redirect=(res,path,headers={})=>{res.writeHead(303,{Location:path,'Cache-Control':'no-store',...headers});res.end()};
 const readForm=async req=>{if(!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))throw Error('content type');let body='';for await(const chunk of req){body+=chunk.toString();if(Buffer.byteLength(body)>65536)throw Error('body too large')}return new URLSearchParams(body)};
-export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:'unknown',bot:'unknown'}),connection=()=>({status:'starting',qr:null}),studio,inbox,workspace,team,media,commercial}){
+export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:'unknown',bot:'unknown'}),connection=()=>({status:'starting',qr:null}),studio,inbox,workspace,team,media,commercial,usage}){
  const email=String(env.ADMIN_EMAIL||'').trim().toLowerCase(),password=env.ADMIN_PASSWORD||'';
  const enabled=!!email&&password.length>=16;
  const salt=randomBytes(32),expected=enabled?scryptSync(password,salt,64):null;
@@ -34,7 +35,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
  async function handle(req,res){
   const path=new URL(req.url,'http://localhost').pathname;
   if(assets.has(path)&&['GET','HEAD'].includes(req.method)){const [type,body]=assets.get(path);res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff'});res.end(req.method==='HEAD'?undefined:body);return true}
-  if(!['/login','/dashboard','/logout','/connections','/ai-studio','/contacts','/inbox','/inbox-data','/assets/inbox.js','/crm','/automation','/knowledge','/read-chat','/team','/audit','/media','/sales','/crm-export','/crm-tools','/crm-advanced','/quote-pdf','/knowledge-docs','/integrations','/flows','/knowledge-extract','/companies'].includes(path))return false;
+  if(!['/login','/dashboard','/logout','/connections','/ai-studio','/contacts','/inbox','/inbox-data','/assets/inbox.js','/crm','/automation','/knowledge','/read-chat','/team','/audit','/media','/sales','/crm-export','/crm-tools','/crm-advanced','/quote-pdf','/knowledge-docs','/integrations','/flows','/knowledge-extract','/companies','/subscription'].includes(path))return false;
   if(!enabled){html(res,req.method==='GET'?200:503,page('Configuración','<form class="login"><h1>Bienvenido a KNJ BOT CLOUD</h1><p>El servidor web está disponible. El acceso administrativo todavía no está habilitado.</p><p>Configura ADMIN_EMAIL y ADMIN_PASSWORD (mínimo 16 caracteres) en Coolify y vuelve a desplegar.</p><label>Correo<input type="email" disabled></label><label>Contraseña<input type="password" disabled></label><button type="button" disabled>Ingresar</button></form>'));return true}
   const {id,data}=session(req);
   if(path==='/login'&&req.method==='GET'){if(data)redirect(res,'/dashboard');else login(res);return true}
@@ -56,7 +57,9 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
   }
   if(!data){redirect(res,'/login');return true}
   if(data.role!=='owner'){let member;try{if(team?.ready())member=await team.get(data.email)}catch{}if(!member?.enabled||member.role!==data.role||String(member.revision)!==data.revision){sessions.delete(id);redirect(res,'/login');return true}}
-  Object.assign(pageContext.getStore(),{role:data.role,csrf:data.csrf,path});
+  Object.assign(pageContext.getStore(),{role:data.role,csrf:data.csrf,path,commerce:subscription(env).commerce,central:env.SAAS_ADMIN_ENABLED==='true'});
+  if(commercialPath(path)&&!subscription(env).commerce){html(res,403,page('Módulo opcional','<p>Las ventas de productos están desactivadas en este espacio.</p><a href="/crm">Volver al CRM</a>'));return true}
+  if(path==='/subscription'&&req.method==='GET'){html(res,200,page('Mi suscripción',subscriptionView(subscription(env),usage?.ready()?await usage.current():'—',connection())));return true}
   if(!canAccess(data.role,path,req.method)){html(res,403,page('Acceso restringido','<p>No tienes permiso para esta operación.</p><a href="/dashboard">Volver al panel</a>'));return true}
   if(path==='/logout'&&req.method==='POST'){let form;try{form=await readForm(req)}catch{html(res,400,page('Error','Solicitud inválida'));return true}if(form.get('csrf')!==data.csrf){html(res,403,page('Error','Solicitud rechazada'));return true}sessions.delete(id);redirect(res,'/login',{'Set-Cookie':cookieName+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'});return true}
   if(path==='/ai-studio'&&studio){
@@ -85,7 +88,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
     try{const form=await readForm(req);if(form.get('csrf')!==data.csrf){html(res,403,page('Error','Solicitud rechazada'));return true}
      const member=normalizeEmail(form.get('email'));if(member===email)throw Error('Owner protected');
      if(form.get('action')==='disable'){await team.disable(member);await team.audit(data.email,'team.disabled',member)}
-     else if(form.get('action')==='save'){const role=form.get('role');if(!roles.includes(role))throw Error('Invalid role');await team.save(member,await hashPassword(form.get('password')),role);await team.audit(data.email,'team.saved',member)}
+     else if(form.get('action')==='save'){const role=form.get('role');if(!roles.includes(role))throw Error('Invalid role');const limit=subscription(env).userLimit,existing=await team.get(member);if(limit!==null&&!existing?.enabled&&(await team.list()).filter(m=>m.enabled).length>=limit)throw Error('User limit');await team.save(member,await hashPassword(form.get('password')),role);await team.audit(data.email,'team.saved',member)}
      else throw Error('Invalid action');redirect(res,'/team');return true
     }catch{html(res,400,page('Equipo','<p>No se pudo guardar. Usa correo válido y contraseña de 16 a 256 caracteres.</p><a href="/team">Volver</a>'));return true}
    }
@@ -124,9 +127,9 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
     const docs=await workspace.docs();const hidden='<input type="hidden" name="csrf" value="'+esc(data.csrf)+'">';html(res,200,page('Documentos de conocimiento','<h1>Biblioteca de conocimientos</h1><p><a href="/knowledge">Volver a conocimientos</a></p><p>Agrega el texto extraído de tus documentos. Máximo 50 documentos de 12.000 caracteres cada uno.</p><section class="card"><form method="post">'+hidden+'<label>Título<input name="title" maxlength="160" required></label><label>Importar archivo (TXT, CSV, MD, PDF, DOCX, XLSX)<input id="knowledge-file" type="file" accept=".txt,.csv,.md,.pdf,.docx,.xlsx"></label><p id="file-status" role="status"></p><label>Texto del documento<textarea id="knowledge-body" name="body" rows="12" maxlength="12000" required></textarea></label><button>Guardar documento</button></form></section><section class="card">'+docs.map(d=>'<article><h2>'+esc(d.title)+'</h2><p>'+esc(d.body.slice(0,200))+'…</p><form method="post">'+hidden+'<input type="hidden" name="id" value="'+esc(d.id)+'"><button name="action" value="delete">Eliminar</button></form></article>').join('')+'</section><script src="/assets/knowledge-import.js" defer></script>'));return true
    }
    if(path!=='/crm-advanced'){html(res,405,page('Error','Método no permitido'));return true}
-   if(req.method==='POST'){try{const form=await readForm(req);if(form.get('csrf')!==data.csrf){html(res,403,page('Error','Solicitud rechazada'));return true}const action=form.get('action');if(action==='quote'){const q=quoteInput(form);await known(q.contact);await commercial.quoteMulti(q.contact,q.lines)}else if(action==='status'){if(!quoteStates.includes(form.get('status')))throw Error();await commercial.quoteMultiStatus(id(form.get('id')),form.get('status'))}else if(action==='field'){if(data.role!=='owner')throw Error();const v=fieldInput(form);await commercial.fieldAdd(v.name,v.type)}else if(action==='values'){const c=await known(form.get('contact')),fields=await commercial.fields();await commercial.valuesSave(c,fields.map(f=>({id:f.id,value:fieldValue(f.type,form.get('field_'+f.id))})))}else throw Error();redirect(res,'/crm-advanced');return true}catch{html(res,400,page('CRM','No se pudo guardar. Comprueba los campos, productos y monedas.'));return true}}
+   if(req.method==='POST'){try{const form=await readForm(req);if(form.get('csrf')!==data.csrf){html(res,403,page('Error','Solicitud rechazada'));return true}const action=form.get('action');if(action==='quote'){if(!subscription(env).commerce)throw Error();const q=quoteInput(form);await known(q.contact);await commercial.quoteMulti(q.contact,q.lines)}else if(action==='status'){if(!subscription(env).commerce)throw Error();if(!quoteStates.includes(form.get('status')))throw Error();await commercial.quoteMultiStatus(id(form.get('id')),form.get('status'))}else if(action==='field'){if(data.role!=='owner')throw Error();const v=fieldInput(form);await commercial.fieldAdd(v.name,v.type)}else if(action==='values'){const c=await known(form.get('contact')),fields=await commercial.fields();await commercial.valuesSave(c,fields.map(f=>({id:f.id,value:fieldValue(f.type,form.get('field_'+f.id))})))}else throw Error();redirect(res,'/crm-advanced');return true}catch{html(res,400,page('CRM','No se pudo guardar. Comprueba los campos, productos y monedas.'));return true}}
    if(req.method!=='GET'){html(res,405,page('Error','Método no permitido'));return true}
-   const rows=await workspace.crmList(),selected=params.get('contact')||'',fields=await commercial.fields();html(res,200,page('Presupuestos y campos',advancedView({rows,selected,fields,values:selected?await commercial.values(selected):[],products:await commercial.products(),quotes:await commercial.quoteMultiList(),csrf:data.csrf,editable:data.role!=='viewer',owner:data.role==='owner'})));return true
+   const rows=await workspace.crmList(),selected=params.get('contact')||'',fields=await commercial.fields();html(res,200,page('Presupuestos y campos',advancedView({rows,selected,fields,values:selected?await commercial.values(selected):[],products:await commercial.products(),quotes:await commercial.quoteMultiList(),csrf:data.csrf,editable:data.role!=='viewer',owner:data.role==='owner',commerce:subscription(env).commerce})));return true
   }
   if(path==='/crm-tools'){
    if(!workspace?.ready()||!commercial?.ready()){html(res,503,page('CRM','<p>Módulo comercial no disponible.</p>'));return true}

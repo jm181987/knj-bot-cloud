@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {subscription,period,commercialPath} from '../src/subscription.js';
+test('legacy defaults preserve service; commerce optional',()=>{const s=subscription({});assert.equal(s.allowed,true);assert.equal(s.messageLimit,null);assert.equal(s.commerce,false);assert.equal(commercialPath('/sales'),true)});
+test('suspended and expired subscriptions cannot reply',()=>{assert.equal(subscription({BOT_SUBSCRIPTION_STATUS:'suspended'}).allowed,false);assert.equal(subscription({BOT_SUBSCRIPTION_EXPIRES:'2000-01-01'}).allowed,false);assert.equal(subscription({BOT_MONTHLY_REPLIES:'0'}).messageLimit,0);assert.equal(period(new Date('2026-12-01T00:00:00Z')),'2026-12')});
