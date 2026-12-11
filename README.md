@@ -80,3 +80,6 @@ Compose now starts an internal CPU speech service with faster-whisper base/int8,
 
 ## Conversation continuity
 Text and transcribed voice now use structured user/assistant turns (up to 16, bounded text budget) rather than a flattened transcript. A system continuity policy discourages repeated greetings and introductions. Same-contact text replies are queued in arrival order; queue is in-memory and bounded. Gateway latency is logged without message content. Inbox uses contact names, explicit human/AI mode, CRM shortcut and avoids rebuilding unchanged chat lists. Existing automation rules still take precedence over AI.
+
+## WhatsApp contact names
+Contact updates, history contacts and incoming push names populate a separate name table. Display priority in CRM/inbox: manually saved CRM name, synced phone contact name, verified business name, WhatsApp profile name, phone number. WhatsApp may not expose the full phone address book. Normalizes legacy numeric IDs, device suffixes and c.us; LID mappings require explicit WhatsApp evidence. Startup repair preserves event rows and media; prior duplicate event rows are not deleted. Existing conflicting CRM metadata is retained under its original alias for recovery, not silently overwritten.

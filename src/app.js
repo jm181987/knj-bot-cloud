@@ -44,7 +44,7 @@ async function initialize(){
   catch(e){state.database='unavailable';console.error('Database initialization failed:',e?.code||e?.name||'unknown');try{await database?.close()}catch{}database=undefined;await new Promise(resolve=>setTimeout(resolve,30000))}
  }
  try{if(process.env.AI_SETTINGS_KEY){await database.initStudio();await studio.init()}}catch(e){console.error('AI Studio initialization failed:',e?.code||e?.name||'unknown')}
- try{await database.initInbox();await database.initAliases();inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
+ try{await database.initInbox();await database.initAliases();await database.repairIdentities();inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initMedia();mediaReady=true;console.log('Media storage ready')}}catch(e){console.error('Media initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initWorkspace();await database.initCrmTasks();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
@@ -96,7 +96,7 @@ async function initialize(){
     if(await database.chatMode(m.contact)||connection.snapshot().status!=='connected')return;
     const sent=await provider.sendMessage(m.contact,answer,{});await database.chatEvent(m.contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
    }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Media processing failed:',stage,/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}});
-  },pair=>database.linkContact(pair),c=>database.resolveContact(c));
+  },pair=>database.linkContact(pair),c=>database.resolveContact(c),r=>database.saveContactName(r));
   await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()},{logs:{notices:false}});
   await startWhatsAppProvider(provider);
   console.log('WhatsApp socket started; awaiting pairing or restored session');

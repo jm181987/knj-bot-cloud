@@ -1,0 +1,4 @@
+export function canonicalJid(value){if(typeof value!=='string')return null;const s=value.trim();if(/^\d+$/.test(s))return s+'@s.whatsapp.net';const m=s.match(/^(\d+)(?::\d+)?@(s\.whatsapp\.net|c\.us|lid)$/);return m?m[1]+'@'+(m[2]==='c.us'?'s.whatsapp.net':m[2]):null}
+export function pairFrom(...values){const ids=values.map(canonicalJid).filter(Boolean),pn=ids.find(x=>x.endsWith('@s.whatsapp.net')),lid=ids.find(x=>x.endsWith('@lid'));return pn&&lid?{pn,lid}:null}
+export function cleanName(v){return typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,160):''}
+export function contactRecord(c){const pair=pairFrom(c?.id,c?.lid,c?.phoneNumber),contact=pair?.pn||canonicalJid(c?.id)||canonicalJid(c?.phoneNumber)||canonicalJid(c?.lid);if(!contact)return null;return {contact,pair,savedName:cleanName(c.name),pushName:cleanName(c.notify||c.pushName),verifiedName:cleanName(c.verifiedName)}}
