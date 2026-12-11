@@ -12,6 +12,6 @@ jobs:
           node-version: 22
       - run: find src test -name '*.js' -print0 | xargs -0 -n1 node --check
       - run: npm install --omit=dev
-      - run: node --input-type=module -e "await import('./src/db.js')"
+      - run: node --input-type=module -e "await import('./src/db.js'); await import('./src/admin.js'); await import('./src/quote-pdf.js')"
       - run: node --test
       - run: python3 -m py_compile src/office.py
