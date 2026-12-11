@@ -12,7 +12,7 @@ let database,whatsapp,inboxReady=false,workspaceReady=false,teamReady=false,medi
 let mediaActive=0;const mediaQueue=[];function enqueueMedia(fn){if(mediaQueue.length>=12){console.warn('Media queue full');return}mediaQueue.push(fn);drainMedia()}function drainMedia(){while(mediaActive<2&&mediaQueue.length){mediaActive++;Promise.resolve().then(mediaQueue.shift()).catch(()=>console.error('Media job failed')).finally(()=>{mediaActive--;drainMedia()})}}
 const media={ready:()=>mediaReady,get:id=>database.mediaGet(id)};
 const team={ready:()=>teamReady,list:()=>database.teamList(),get:e=>database.teamGet(e),save:(e,h,r)=>database.teamSave(e,h,r),disable:e=>database.teamDisable(e),audit:(a,b,c)=>database.audit(a,b,c),auditList:()=>database.auditList()};
-const workspace={ready:()=>workspaceReady,crmList:()=>database.crmList(),crmSave:(c,v)=>database.crmSave(c,v),rules:()=>database.rules(),ruleAdd:r=>database.ruleAdd(r),ruleDelete:id=>database.ruleDelete(id),knowledge:()=>database.knowledge(),setKnowledge:v=>database.setKnowledge(v),unread:()=>database.unread(),markRead:(c,id)=>database.markRead(c,id)};
+const workspace={ready:()=>workspaceReady,crmList:()=>database.crmList(),tasks:()=>database.crmTasks(),taskAdd:(c,t,d)=>database.crmTaskAdd(c,t,d),taskDone:(i,d)=>database.crmTaskDone(i,d),crmSave:(c,v)=>database.crmSave(c,v),rules:()=>database.rules(),ruleAdd:r=>database.ruleAdd(r),ruleDelete:id=>database.ruleDelete(id),knowledge:()=>database.knowledge(),setKnowledge:v=>database.setKnowledge(v),unread:()=>database.unread(),markRead:(c,id)=>database.markRead(c,id)};
 const inbox={list:()=>database.chatList(),history:c=>database.chatHistory(c,mediaReady),mode:c=>database.chatMode(c),setMode:(c,m)=>database.setChatMode(c,m),ready:()=>inboxReady,async send(c,body){if(!inboxReady||connection.snapshot().status!=='connected'||!whatsapp)throw Error('WhatsApp unavailable');if(!(await database.chatHistory(c,mediaReady)).length)throw Error('Unknown contact');await database.setChatMode(c,true);const sent=await whatsapp.sendMessage(c,body,{});const m=normalizeMessage(sent);await database.chatEvent(c,'out',body,'manual',m?.id||null)}};
 const studio=createStudio({store:{load:()=>database.loadStudio(),save:(c,s)=>database.saveStudio(c,s)},onChange:value=>{state.ai=value}});
 const db={
@@ -43,10 +43,10 @@ async function initialize(){
  try{if(process.env.AI_SETTINGS_KEY){await database.initStudio();await studio.init()}}catch(e){console.error('AI Studio initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initInbox();await database.initAliases();inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initMedia();mediaReady=true;console.log('Media storage ready')}}catch(e){console.error('Media initialization failed:',e?.code||e?.name||'unknown')}
- try{if(inboxReady){await database.initWorkspace();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
+ try{if(inboxReady){await database.initWorkspace();await database.initCrmTasks();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
- console.log('AI gateway configuration:',state.ai, 'API key present:',studio.view().hasKey);
+ console.log('AI gateway configuration:',state.ai, 'API key present:',studio.view().hasKey);console.log('Audio transcription configured:',studio.view().transcriptionConfigured,'separate provider:',studio.view().transcriptionSeparate);
  try{
   const {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS}=await import('@builderbot/bot');
   const {BaileysProvider}=await import('@builderbot/provider-baileys');
@@ -88,7 +88,7 @@ async function initialize(){
     if(m.direction!=='in')return;if(process.env.AI_MEDIA_ENABLED!=='true'||!studio.view().enabled){console.log('Media AI disabled: check AI_MEDIA_ENABLED and gateway');return}if(await database.chatMode(m.contact)){console.log('Media reply skipped: human mode');return}stage='interpretation';
     const context=workspaceReady?buildContext(await database.chatHistory(m.contact),await database.knowledge(),m.body):m.body;
     const result=await interpret(info,bytes,studio,context);console.log('Media interpreted:',info.kind);await database.mediaInterpretation(m.id,result);
-    const answer=info.kind==='audio'?await studio.reply('Transcripción de nota de voz: '+result):result;
+    let answer=result;if(info.kind==='audio'){console.log('Audio transcription completed');const history=workspaceReady?await database.chatHistory(m.contact):[];answer=workspaceReady?matchRule(await database.rules(),result):null;if(!answer)answer=await studio.reply(workspaceReady?buildContext(history.filter(r=>r.external_id!==m.id),await database.knowledge(),result):result)}
     if(await database.chatMode(m.contact)||connection.snapshot().status!=='connected')return;
     const sent=await provider.sendMessage(m.contact,answer,{});await database.chatEvent(m.contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
    }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Media processing failed:',stage,/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}});

@@ -68,6 +68,10 @@ export function createDatabase(url=process.env.DATABASE_URL){
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_workspace (id integer PRIMARY KEY CHECK(id=1),knowledge text NOT NULL DEFAULT '')");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_chat_reads (contact_id text PRIMARY KEY,last_id bigint NOT NULL)");
     },
+    async initCrmTasks(){await pool.query("CREATE TABLE IF NOT EXISTS public.knj_crm_tasks (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,contact_id text NOT NULL,title text NOT NULL,due date NOT NULL,done boolean NOT NULL DEFAULT false,created_at timestamptz NOT NULL DEFAULT now())");await pool.query("CREATE INDEX IF NOT EXISTS knj_crm_tasks_due_idx ON public.knj_crm_tasks(done,due)")},
+    async crmTasks(){const {rows}=await pool.query("SELECT t.*,t.due::text AS due,coalesce(c.name,'') AS name FROM public.knj_crm_tasks t LEFT JOIN public.knj_crm c USING(contact_id) ORDER BY t.done,t.due,t.id DESC LIMIT 300");return rows},
+    async crmTaskAdd(contact,title,due){await pool.query("INSERT INTO public.knj_crm_tasks(contact_id,title,due) VALUES($1,$2,$3)",[contact,title,due])},
+    async crmTaskDone(id,done){await pool.query("UPDATE public.knj_crm_tasks SET done=$2 WHERE id=$1",[id,done])},
     async crmList(){const {rows}=await pool.query("SELECT e.contact_id,max(e.created_at) AS last_seen,coalesce(c.name,'') AS name,coalesce(c.tags,'[]'::jsonb) AS tags,coalesce(c.notes,'') AS notes,coalesce(c.stage,'nuevo') AS stage FROM public.knj_chat_events e LEFT JOIN public.knj_crm c USING(contact_id) GROUP BY e.contact_id,c.name,c.tags,c.notes,c.stage ORDER BY last_seen DESC LIMIT 200");return rows},
     async crmSave(contact,c){await pool.query("INSERT INTO public.knj_crm(contact_id,name,tags,notes,stage) VALUES($1,$2,$3,$4,$5) ON CONFLICT(contact_id) DO UPDATE SET name=excluded.name,tags=excluded.tags,notes=excluded.notes,stage=excluded.stage",[contact,c.name,JSON.stringify(c.tags),c.notes,c.stage])},
     async rules(){const {rows}=await pool.query("SELECT * FROM public.knj_rules ORDER BY id LIMIT 100");return rows},

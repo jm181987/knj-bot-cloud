@@ -27,3 +27,5 @@ dialog{border:1px solid var(--line);background:var(--surface);color:var(--ink);p
 @media(prefers-reduced-motion:no-preference){button,.nav-group a{transition:background-color .15s,color .15s}}
 @media(forced-colors:active){.nav-group a[aria-current=page],.chat-link.active{outline:2px solid Highlight}}
 }
+
+.crm-filter{display:flex;align-items:end;gap:1rem;flex-wrap:wrap}.crm-filter label{flex:1 1 12rem;margin:0}.crm-board{display:grid;grid-template-columns:repeat(5,minmax(11rem,1fr));gap:.8rem;overflow:auto;padding-block-end:.5rem}.crm-column{margin:0;padding:.8rem;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-alt);min-block-size:12rem}.crm-column h2{font-size:.9rem}.crm-lead{display:block;background:var(--surface);border:1px solid var(--line);border-radius:.6rem;padding:.75rem;margin-block:.5rem;color:var(--ink);text-decoration:none}.crm-lead small{display:block}.crm-task{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:1rem 0;border-block-end:1px solid var(--line)}@container(max-width:35rem){.crm-board{grid-template-columns:repeat(5,minmax(13rem,1fr))}}
