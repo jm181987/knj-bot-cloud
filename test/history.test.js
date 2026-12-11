@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {normalizeMessage} from '../src/history.js';
+test('normalizes history, outbound and media without group ingestion',()=>{const raw={key:{remoteJid:'123@s.whatsapp.net',id:'abc',fromMe:true},message:{imageMessage:{caption:'foto'}},messageTimestamp:1700000000};const m=normalizeMessage(raw);assert.equal(m.direction,'out');assert.equal(m.body,'foto');assert.equal(m.id,'wa:123@s.whatsapp.net:abc');assert.equal(normalizeMessage({...raw,key:{...raw.key,remoteJid:'123@g.us'}}),null)});

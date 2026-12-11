@@ -44,3 +44,6 @@ The application explicitly starts the Baileys vendor and wires its event listene
 
 ## Inbox
 La ruta administrativa /inbox muestra conversaciones de texto registradas desde la aplicación, con envío manual a contactos existentes y modo humano/automático por contacto. Las tablas se crean automáticamente. No importa el historial anterior del teléfono. Actualización manual del panel. Una instancia solamente.
+
+## Inbox actualizado
+Actualización autenticada cada 3 segundos sin recargar el formulario; historial entrante/saliente desde eventos del socket, incluidos mensajes históricos que WhatsApp entregue. No garantiza recuperar historial anterior de una sesión ya vinculada; WhatsApp controla qué entrega. Multimedia se registra como texto/caption o marcador, no se descarga. Navegación lateral y buscador. No borrar la sesión para forzar sincronización.

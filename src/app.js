@@ -1,12 +1,13 @@
 import {createServer} from 'node:http';
 import {createAdmin} from './admin.js';
+import {attachHistory,normalizeMessage} from './history.js';
 import {createStudio} from './studio.js';
 import {createConnectionState,attachConnection,startWhatsAppProvider} from './connection.js';
 const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
 let database,whatsapp,inboxReady=false;
-const inbox={list:()=>database.chatList(),history:c=>database.chatHistory(c),mode:c=>database.chatMode(c),setMode:(c,m)=>database.setChatMode(c,m),ready:()=>inboxReady,async send(c,body){if(!inboxReady||connection.snapshot().status!=='connected'||!whatsapp)throw Error('WhatsApp unavailable');if(!(await database.chatHistory(c)).length)throw Error('Unknown contact');await database.setChatMode(c,true);await whatsapp.sendMessage(c,body,{});await database.chatEvent(c,'out',body,'manual')}};
+const inbox={list:()=>database.chatList(),history:c=>database.chatHistory(c),mode:c=>database.chatMode(c),setMode:(c,m)=>database.setChatMode(c,m),ready:()=>inboxReady,async send(c,body){if(!inboxReady||connection.snapshot().status!=='connected'||!whatsapp)throw Error('WhatsApp unavailable');if(!(await database.chatHistory(c)).length)throw Error('Unknown contact');await database.setChatMode(c,true);const sent=await whatsapp.sendMessage(c,body,{});const m=normalizeMessage(sent);await database.chatEvent(c,'out',body,'manual',m?.id||null)}};
 const studio=createStudio({store:{load:()=>database.loadStudio(),save:(c,s)=>database.saveStudio(c,s)},onChange:value=>{state.ai=value}});
 const db={
  async stats(){if(state.database!=='ok')throw Error('Database unavailable');return database.stats()},
@@ -42,17 +43,19 @@ async function initialize(){
   let active=0;
   const flow=addKeyword(EVENTS.WELCOME).addAction(async(ctx,{flowDynamic})=>{
    if(typeof ctx.body!=='string'||!ctx.body.trim())return;
+   if(ctx.fromMe||ctx.key?.fromMe)return;
    const contact=String(ctx.from||'');if(!contact)return;
-   if(inboxReady){try{const fresh=await database.chatEvent(contact,'in',ctx.body,'whatsapp',typeof ctx.key?.id==='string'?'wa:'+contact+':'+ctx.key.id:null);if(!fresh||await database.chatMode(contact))return}catch{console.error('Inbox receive failed');return}}
+   if(inboxReady){try{if(await database.chatMode(contact))return}catch{console.error('Inbox receive failed');return}}
    if(active>=4)return;
    active++;
-   try{const answer=await studio.reply(ctx.body);if(inboxReady&&await database.chatMode(contact))return;await flowDynamic(answer);try{if(inboxReady)await database.chatEvent(contact,'out',answer,'bot');else await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
+   try{const answer=await studio.reply(ctx.body);if(inboxReady&&await database.chatMode(contact))return;const sent=await whatsapp.sendMessage(contact,answer,{});try{if(inboxReady)await database.chatEvent(contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);else await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
    catch{console.error('Automatic reply failed')}
    finally{active--}
   });
-  const provider=createProvider(BaileysProvider,{name:'bot',usePairingCode:false});
+  const provider=createProvider(BaileysProvider,{name:'bot',usePairingCode:false,syncFullHistory:true,shouldSyncHistoryMessage:()=>true});
   whatsapp=provider;
   attachConnection(provider,connection);
+  attachHistory(provider,(m,source)=>inboxReady?database.chatEvent(m.contact,m.direction,m.body,source,m.id,m.date):false);
   await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()},{logs:{notices:false}});
   await startWhatsAppProvider(provider);
   console.log('WhatsApp socket started; awaiting pairing or restored session');

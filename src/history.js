@@ -1,0 +1,22 @@
+export function normalizeMessage(raw){
+ const k=raw?.key||{},jid=k.remoteJid?.endsWith('@lid')&&k.remoteJidAlt?k.remoteJidAlt:k.remoteJid;
+ if(typeof jid!=='string'||!/^\d+@(s\.whatsapp\.net|lid)$/.test(jid)||!k.id)return null;
+ const m=raw.message?.ephemeralMessage?.message||raw.message?.viewOnceMessage?.message||raw.message||{};
+ const text=m.conversation||m.extendedTextMessage?.text||m.imageMessage?.caption||m.videoMessage?.caption||m.documentMessage?.caption;
+ const body=typeof text==='string'&&text.trim()?text:m.imageMessage?'[Imagen]':m.videoMessage?'[Video]':m.audioMessage?'[Audio]':m.documentMessage?'[Documento]':m.stickerMessage?'[Sticker]':null;
+ if(!body)return null;
+ const t=Number(raw.messageTimestamp),date=t>0&&t<8640000000000?new Date(t*1000):new Date();
+ return {contact:jid,direction:k.fromMe?'out':'in',body,id:'wa:'+jid+':'+k.id,date};
+}
+export function attachHistory(provider,save){
+ const seen=new WeakSet();
+ const observe=()=>{const socket=provider.vendor;if(!socket?.ev||seen.has(socket))return;seen.add(socket);
+ const ingest=async(messages,source)=>{let count=0;for(const raw of messages||[]){const m=normalizeMessage(raw);if(m){try{if(await save(m,source))count++}catch{console.error('Chat synchronization write failed');break}}}if(source==='history')console.log('WhatsApp history imported:',count)};
+ socket.ev.on('messaging-history.set',data=>{void ingest(data.messages,'history')});
+ socket.ev.on('messages.upsert',data=>{void ingest(data.messages,'whatsapp')});
+ };
+ // Attach as soon as the vendor is assigned, before history events can arrive.
+ const descriptor=Object.getOwnPropertyDescriptor(provider,'vendor');
+ if(!descriptor||descriptor.configurable){let vendor=provider.vendor;Object.defineProperty(provider,'vendor',{configurable:true,enumerable:true,get:()=>vendor,set:v=>{vendor=v;observe()}})}
+ observe();const timer=setInterval(observe,500);timer.unref();return ()=>clearInterval(timer);
+}
