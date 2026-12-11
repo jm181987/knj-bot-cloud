@@ -9,3 +9,6 @@ Base inicial de integración WhatsApp e IA. No es todavía un SaaS multiempresa 
 Configurar las variables de `.env.example` en Coolify y utilizar Docker Compose. El servicio escucha en el puerto 3000. El gateway de IA debe ser compatible con Chat Completions. La sesión de WhatsApp se guarda en un volumen persistente. El QR se consulta en los logs privados del servicio cuando el proveedor lo emite.
 
 No publicar los puertos del motor de mensajería. Utilizar únicamente cuentas autorizadas y respetar las condiciones del proveedor de WhatsApp y de IA.
+
+## PostgreSQL externo
+Configurar `DATABASE_URL` exclusivamente como secreto de Coolify. No se incluye un contenedor PostgreSQL. El servicio requiere TLS con certificado válido y permisos de creación de tabla e índice en el esquema public. Al iniciar crea `public.knj_bot_messages` si no existe; registra mensajes de entrada y respuestas de IA enviadas. No modifica tablas existentes ajenas. El endpoint `/health` comprueba también la conectividad con la base de datos, no la sesión WhatsApp. El estado del flujo continúa en memoria; esta versión aún no implementa aislamiento por empresa ni recuperación de contexto desde el historial. Configurar retención y acceso restringido antes de producción.

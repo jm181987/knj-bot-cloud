@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@builderbot/bot": "latest",
-    "@builderbot/provider-baileys": "latest"
+    "@builderbot/provider-baileys": "latest",
+    "pg": "^8.16.3"
   }
 }

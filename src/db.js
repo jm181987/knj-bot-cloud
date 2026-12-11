@@ -1,0 +1,28 @@
+import pg from 'pg';
+const {Pool}=pg;
+export function createDatabase(url=process.env.DATABASE_URL){
+  if(!url) throw new Error('DATABASE_URL is required');
+  const parsed=new URL(url);
+  if(!['postgres:','postgresql:'].includes(parsed.protocol)) throw new Error('Invalid database protocol');
+  // Require verified TLS for the external database. Trust a private CA via NODE_EXTRA_CA_CERTS if needed.
+  for(const key of ['sslmode','sslcert','sslkey','sslrootcert','uselibpqcompat']) parsed.searchParams.delete(key);
+  const pool=new Pool({connectionString:parsed.toString(),ssl:{rejectUnauthorized:true},max:4,connectionTimeoutMillis:5000,idleTimeoutMillis:30000,statement_timeout:10000});
+  pool.on('error',()=>console.error('Database idle connection error'));
+  return {
+    async init(){
+      await pool.query(`CREATE TABLE IF NOT EXISTS public.knj_bot_messages (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        contact_id TEXT NOT NULL,
+        incoming TEXT NOT NULL,
+        outgoing TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`);
+      await pool.query('CREATE INDEX IF NOT EXISTS knj_bot_messages_contact_idx ON public.knj_bot_messages (contact_id, id DESC)');
+    },
+    async save(contact,incoming,outgoing){
+      await pool.query('INSERT INTO public.knj_bot_messages (contact_id,incoming,outgoing) VALUES ($1,$2,$3)',[String(contact),String(incoming).slice(0,8000),String(outgoing).slice(0,4000)]);
+    },
+    async health(){await pool.query('SELECT 1')},
+    async close(){await pool.end()}
+  };
+}
