@@ -1,33 +1,49 @@
-import {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS} from '@builderbot/bot';
-import {BaileysProvider} from '@builderbot/provider-baileys';
 import {createServer} from 'node:http';
 import {createAdmin} from './admin.js';
-import {configureReply} from './ai.js';
-import {createDatabase} from './db.js';
-const db=createDatabase();
-try { await db.init(); } catch { console.error('Database initialization failed; check connectivity, TLS and permissions.'); await db.close(); process.exit(1); }
 
-const {reply,enabled:aiEnabled}=configureReply({url:process.env.AI_GATEWAY_URL,key:process.env.AI_GATEWAY_KEY,model:process.env.AI_MODEL||'claude',prompt:process.env.AI_SYSTEM_PROMPT||'Eres un asistente de atención al cliente. No inventes información.',fallback:process.env.BOT_FALLBACK_MESSAGE||undefined});
-console.log(aiEnabled?'AI gateway configured':'AI disabled; using predefined response');
-let active=0;
-const flow=addKeyword(EVENTS.WELCOME).addAction(async(ctx,{flowDynamic})=>{
-  if(typeof ctx.body!=='string'||!ctx.body.trim()) return;
-  if(active>=4) return flowDynamic('Estamos atendiendo otras consultas. Intenta nuevamente en un momento.');
-  active++;
-  try { const answer=await reply(ctx.body); await flowDynamic(answer); try { await db.save(ctx.from,ctx.body,answer); } catch { console.error('Conversation persistence failed'); } }
-  catch { await flowDynamic('No puedo responder en este momento. Intenta más tarde.'); }
-  finally { active--; }
-});
-const provider=createProvider(BaileysProvider);
-await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()});
-const admin=createAdmin({db,aiEnabled});
-createServer(async(req,res)=>{
-  try {
-  if(req.method==='GET'&&req.url==='/'){res.writeHead(303,{Location:'/login','Cache-Control':'no-store'});return res.end();}
-  if(await admin(req,res))return;
-  if(req.method==='GET'&&req.url==='/health'){
-    try { await db.health(); res.writeHead(200,{'Content-Type':'application/json'}); return res.end(JSON.stringify({status:'ok',service:'KNJ BOT CLOUD',database:'ok'})); } catch { res.writeHead(503,{'Content-Type':'application/json'}); return res.end(JSON.stringify({status:'unavailable',database:'unavailable'})); }
+const state={database:'starting',bot:'starting',ai:'disabled'};
+let database;
+const db={
+ async stats(){if(state.database!=='ok')throw Error('Database unavailable');return database.stats()},
+ async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()}
+};
+const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state})});
+const server=createServer(async(req,res)=>{
+ try{
+  const path=new URL(req.url,'http://localhost').pathname;
+  if(req.method==='GET'&&path==='/'){res.writeHead(303,{Location:'/login','Cache-Control':'no-store'});return res.end()}
+  if(req.method==='GET'&&path==='/health'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:'ok',service:'KNJ BOT CLOUD'}))}
+  if(req.method==='GET'&&path==='/ready'){
+   let ready=false;try{if(state.database==='ok'){await database.health();ready=true}}catch{}
+   res.writeHead(ready?200:503,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:ready?'ready':'unavailable'}))
   }
-  res.writeHead(404);res.end();
-  } catch { console.error('HTTP request failed'); if(!res.headersSent)res.writeHead(500,{'Content-Type':'text/plain'});res.end('Error interno'); }
-}).listen(Number(process.env.PORT||3000),'0.0.0.0');
+  if(await admin(req,res))return;
+  res.writeHead(404);res.end('Página no encontrada');
+ }catch{console.error('HTTP request failed');if(!res.headersSent)res.writeHead(500,{'Content-Type':'text/plain; charset=utf-8'});res.end('Error interno')}
+});
+server.listen(Number(process.env.PORT||3000),'0.0.0.0',()=>{console.log('KNJ BOT CLOUD web listening on port '+(process.env.PORT||3000));void initialize()});
+async function initialize(){
+ while(state.database!=='ok'){
+  try{const {createDatabase}=await import('./db.js');database=createDatabase();await database.init();state.database='ok';console.log('Database ready')}
+  catch(e){state.database='unavailable';console.error('Database initialization failed:',e?.code||e?.name||'unknown');try{await database?.close()}catch{}database=undefined;await new Promise(resolve=>setTimeout(resolve,30000))}
+ }
+ try{
+  const {configureReply}=await import('./ai.js');
+  const {reply,enabled}=configureReply({url:process.env.AI_GATEWAY_URL,key:process.env.AI_GATEWAY_KEY,model:process.env.AI_MODEL||'claude',prompt:process.env.AI_SYSTEM_PROMPT||'Eres un asistente de atención al cliente. No inventes información.',fallback:process.env.BOT_FALLBACK_MESSAGE||undefined});
+  state.ai=enabled?'configured':'disabled';
+  const {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS}=await import('@builderbot/bot');
+  const {BaileysProvider}=await import('@builderbot/provider-baileys');
+  let active=0;
+  const flow=addKeyword(EVENTS.WELCOME).addAction(async(ctx,{flowDynamic})=>{
+   if(typeof ctx.body!=='string'||!ctx.body.trim())return;
+   if(active>=4)return flowDynamic('Estamos atendiendo otras consultas. Intenta nuevamente en un momento.');
+   active++;
+   try{const answer=await reply(ctx.body);await flowDynamic(answer);try{await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
+   catch{await flowDynamic('No puedo responder en este momento. Intenta más tarde.')}
+   finally{active--}
+  });
+  const provider=createProvider(BaileysProvider);
+  await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()});
+  state.bot='initialized';console.log('Messaging engine initialized');
+ }catch(e){state.bot='unavailable';console.error('Messaging initialization failed:',e?.code||e?.name||'unknown')}
+}

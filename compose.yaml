@@ -2,6 +2,8 @@ services:
   bot:
     build: .
     restart: unless-stopped
+    expose:
+      - '3000'
     environment:
       PORT: '3000'
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
