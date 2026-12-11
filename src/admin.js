@@ -1,3 +1,4 @@
+import {accountInput,accountsView} from './central-accounts.js';
 import {clientHome,teamView} from './client-home.js';
 import {activationInput,renewalInput,superView} from './superadmin.js';
 import {approvalInput,deploymentReceipt} from './provisioning.js';
@@ -29,7 +30,7 @@ const cookieName='__Host-knj_session';
 const ttl=8*3600000;
 const redirect=(res,path,headers={})=>{res.writeHead(303,{Location:path,'Cache-Control':'no-store',...headers});res.end()};
 const readForm=async req=>{if(!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))throw Error('content type');let body='';for await(const chunk of req){body+=chunk.toString();if(Buffer.byteLength(body)>65536)throw Error('body too large')}return new URLSearchParams(body)};
-export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:'unknown',bot:'unknown'}),connection=()=>({status:'starting',qr:null}),studio,inbox,workspace,team,media,commercial,usage,entitlements}){
+export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:'unknown',bot:'unknown'}),connection=()=>({status:'starting',qr:null}),studio,inbox,workspace,team,media,commercial,usage,entitlements,remoteAccounts}){
  const email=String(env.ADMIN_EMAIL||'').trim().toLowerCase(),password=env.ADMIN_PASSWORD||'';
  const enabled=!!email&&password.length>=16;
  const salt=randomBytes(32),expected=enabled?scryptSync(password,salt,64):null;
@@ -41,9 +42,9 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
  async function handle(req,res){
   const path=new URL(req.url,'http://localhost').pathname;
   if(assets.has(path)&&['GET','HEAD'].includes(req.method)){const [type,body]=assets.get(path);res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff'});res.end(req.method==='HEAD'?undefined:body);return true}
-  if(!['/login','/dashboard','/logout','/connections','/ai-studio','/contacts','/inbox','/inbox-data','/assets/inbox.js','/crm','/automation','/knowledge','/read-chat','/team','/audit','/media','/sales','/crm-export','/crm-tools','/crm-advanced','/quote-pdf','/knowledge-docs','/integrations','/flows','/knowledge-extract','/companies','/subscription','/managed-bots','/plans','/applications','/superadmin','/my-bot'].includes(path))return false;
+  if(!['/login','/dashboard','/logout','/connections','/ai-studio','/contacts','/inbox','/inbox-data','/assets/inbox.js','/crm','/automation','/knowledge','/read-chat','/team','/audit','/media','/sales','/crm-export','/crm-tools','/crm-advanced','/quote-pdf','/knowledge-docs','/integrations','/flows','/knowledge-extract','/companies','/subscription','/managed-bots','/plans','/applications','/superadmin','/my-bot','/client-accounts'].includes(path))return false;
   if(path==='/plans'){if(env.SAAS_ADMIN_ENABLED!=='true'||env.SAAS_PUBLIC_SIGNUP!=='true'){html(res,404,page('Acceso','No disponible'));return true}if(!commercial?.ready()){html(res,503,page('Acceso','Temporalmente no disponible'));return true}let notice='',code=200;if(req.method==='POST'){try{const form=await readForm(req);if(req.headers['sec-fetch-site']==='cross-site'||!signupGuard.accept(form.get('token'),req.socket.remoteAddress||'unknown'))throw Error();const accepted=await commercial.applicationAdd(applicationInput(form));notice=accepted?'Solicitud recibida. Nos pondremos en contacto contigo.':'Ya existe una solicitud reciente o se alcanzó el límite diario. Intenta mañana.'}catch{notice='No se pudo registrar la solicitud. Revisa los datos o vuelve a intentarlo más tarde.';code=400}}else if(req.method!=='GET'){html(res,405,page('Acceso','Método no permitido'));return true}html(res,code,page('Planes',publicPlans(signupGuard.issue(),notice)));return true}
-  if(!enabled){html(res,req.method==='GET'?200:503,page('Configuración','<form class="login"><h1>Bienvenido a KNJ BOT CLOUD</h1><p>El servidor web está disponible. El acceso administrativo todavía no está habilitado.</p><p>Configura ADMIN_EMAIL y ADMIN_PASSWORD (mínimo 16 caracteres) en Coolify y vuelve a desplegar.</p><label>Correo<input type="email" disabled></label><label>Contraseña<input type="password" disabled></label><button type="button" disabled>Ingresar</button></form>'));return true}
+  if(!enabled&&!remoteAccounts?.configured()){html(res,req.method==='GET'?200:503,page('Configuración','<form class="login"><h1>Bienvenido a KNJ BOT CLOUD</h1><p>El servidor web está disponible. El acceso administrativo todavía no está habilitado.</p><p>Configura ADMIN_EMAIL y ADMIN_PASSWORD (mínimo 16 caracteres) en Coolify y vuelve a desplegar.</p><label>Correo<input type="email" disabled></label><label>Contraseña<input type="password" disabled></label><button type="button" disabled>Ingresar</button></form>'));return true}
   const {id,data}=session(req);
   if(path==='/login'&&req.method==='GET'){if(data)redirect(res,env.SAAS_ADMIN_ENABLED==='true'&&data.role==='owner'?'/superadmin':'/my-bot');else login(res);return true}
   if(path==='/login'&&req.method==='POST'){
@@ -54,16 +55,18 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
    const loginEmail=String(form.get('email')||'').trim().toLowerCase(),loginPassword=form.get('password')||'';
    let account=null;
    if(loginPassword.length<=256){
-    if(loginEmail===email&&timingSafeEqual(expected,scryptSync(loginPassword,salt,64)))account={email,role:'owner',revision:'0'};
+    if(enabled&&loginEmail===email&&timingSafeEqual(expected,scryptSync(loginPassword,salt,64)))account={email,role:'owner',revision:'0'};
     else if(loginEmail!==email&&team?.ready()){try{const member=await team.get(loginEmail);if(member?.enabled&&await verifyPassword(loginPassword,member.password_hash))account=member}catch{}}
    }
+   if(!account&&env.SAAS_ADMIN_ENABLED!=='true'&&remoteAccounts?.configured()){const member=await remoteAccounts.check(loginEmail,loginPassword);if(member)account={...member,remote:true}}
    if(!account){failures++;if(failures>=5){blockedUntil=now+60000;failures=0}login(res,'Credenciales incorrectas.',401);return true}
    failures=0;cleanup();if(id)sessions.delete(id);if(sessions.size>=100)sessions.delete(sessions.keys().next().value);
-   const token=randomBytes(32).toString('hex');sessions.set(token,{expires:now+ttl,csrf:randomBytes(32).toString('hex'),email:account.email,role:account.role,revision:String(account.revision)});
+   const token=randomBytes(32).toString('hex');sessions.set(token,{expires:now+ttl,csrf:randomBytes(32).toString('hex'),email:account.email,role:account.role,revision:String(account.revision),remote:account.remote===true});
    redirect(res,env.SAAS_ADMIN_ENABLED==='true'&&account.role==='owner'?'/superadmin':'/my-bot',{'Set-Cookie':cookieName+'='+token+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=28800'});return true;
   }
   if(!data){redirect(res,'/login');return true}
-  if(data.role!=='owner'){let member;try{if(team?.ready())member=await team.get(data.email)}catch{}if(!member?.enabled||member.role!==data.role||String(member.revision)!==data.revision){sessions.delete(id);redirect(res,'/login');return true}}
+  if(data.remote){const member=await remoteAccounts?.check(data.email,undefined,data.revision);if(!member||member.role!==data.role){sessions.delete(id);redirect(res,'/login');return true}}
+  else if(data.role!=='owner'){let member;try{if(team?.ready())member=await team.get(data.email)}catch{}if(!member?.enabled||member.role!==data.role||String(member.revision)!==data.revision){sessions.delete(id);redirect(res,'/login');return true}}
   Object.assign(pageContext.getStore(),{role:data.role,csrf:data.csrf,path,commerce:subscription(env).commerce,central:env.SAAS_ADMIN_ENABLED==='true'});
   if(commercialPath(path)&&!subscription(env).commerce){html(res,403,page('Módulo opcional','<p>Las ventas de productos están desactivadas en este espacio.</p><a href="/crm">Volver al CRM</a>'));return true}
   if(path==='/my-bot'&&req.method==='GET'){html(res,200,page('Mi bot',clientHome({company:env.COMPANY_NAME||'KNJ BOT CLOUD',connection:connection(),ai:studio?.view()||{},subscription:entitlements?.current()||subscription(env),owner:data.role==='owner'})));return true}
@@ -103,6 +106,13 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
    if(req.method!=='GET'){html(res,405,page('Error','Método no permitido'));return true}
    if(path==='/audit'){const rows=await team.auditList();html(res,200,page('Auditoría',`<h1>Auditoría</h1><p>Últimos 200 cambios de cuentas del equipo.</p><section class="card scroll" tabindex="0" role="region" aria-label="Tabla de datos"><table><thead><tr><th>Fecha</th><th>Actor</th><th>Acción</th><th>Cuenta</th></tr></thead><tbody>${rows.map(r=>'<tr>'+[new Date(r.created_at).toISOString(),r.actor,r.action,r.target].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')}</tbody></table></section>`));return true}
    const rows=await team.list();html(res,200,page('Usuarios de mi empresa',teamView({rows,email,csrf:data.csrf,limit:(entitlements?.current()||subscription(env)).userLimit,count:await team.count()})));return true
+  }
+  if(path==='/client-accounts'){
+   if(data.role!=='owner'||data.remote||env.SAAS_ADMIN_ENABLED!=='true'){html(res,403,page('Usuarios','Acceso restringido'));return true}
+   if(!commercial?.ready()){html(res,503,page('Usuarios','No disponible'));return true}
+   if(req.method==='POST'){try{const form=await readForm(req);if(form.get('csrf')!==data.csrf)throw Error();const bot=form.get('bot');if(!/^\d{1,18}$/.test(bot||''))throw Error();if(form.get('action')==='save'){const v=accountInput(form);await commercial.centralAccountSave(v,await hashPassword(v.password))}else if(form.get('action')==='disable')await commercial.centralAccountDisable(bot,normalizeEmail(form.get('email')));else throw Error();redirect(res,'/client-accounts?bot='+encodeURIComponent(bot));return true}catch{html(res,400,page('Usuarios','No se pudo guardar. Comprueba los límites y los datos.'));return true}}
+   if(req.method!=='GET'){html(res,405,page('Usuarios','Método no permitido'));return true}
+   const bots=await commercial.managedBots(),selected=new URL(req.url,'http://localhost').searchParams.get('bot')||'';const valid=bots.some(b=>String(b.id)===selected)?selected:'';html(res,200,page('Usuarios de clientes',accountsView({bots,selected:valid,rows:valid?await commercial.centralAccounts(valid):[],csrf:data.csrf})));return true
   }
   if(path==='/superadmin'){
    if(data.role!=='owner'||env.SAAS_ADMIN_ENABLED!=='true'){html(res,403,page('Superadministración','Acceso restringido'));return true}
