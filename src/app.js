@@ -1,3 +1,4 @@
+import {createEntitlements,validToken,tokenHash} from './entitlements.js';
 import {subscription,period} from './subscription.js';
 import {selectFlow} from './flows.js';
 import {createIntegration} from './integrations.js';
@@ -14,9 +15,10 @@ const connection=createConnectionState();
 const state={database:'starting',bot:'starting',ai:'disabled'};
 let database,whatsapp,inboxReady=false,workspaceReady=false,teamReady=false,mediaReady=false;
 let commercialReady=false,usageReady=false;
+const entitlements=createEntitlements();if(entitlements.managed){void entitlements.refresh();const timer=setInterval(()=>void entitlements.refresh(),30000);timer.unref()}
 const usage={ready:()=>usageReady,current:()=>database.usage(period())};
-async function reserveAutomatic(){const s=subscription();if(!s.allowed||!usageReady)return false;return database.reserveReply(period(),s.messageLimit)}
-const commercial={ready:()=>commercialReady,companies:()=>database.companies(),companyAdd:v=>database.companyAdd(v),companyUpdate:(...v)=>database.companyUpdate(...v),companyPayment:v=>database.companyPayment(v),companyPayments:()=>database.companyPayments(),flows:()=>database.flows(),flowAdd:v=>database.flowAdd(v),flowToggle:(...v)=>database.flowToggle(...v),flowDelete:i=>database.flowDelete(i),quoteMulti:(...v)=>database.multiQuoteAdd(...v),quoteMultiList:()=>database.multiQuotes(),quoteMultiGet:i=>database.multiQuote(i),quoteMultiStatus:(...v)=>database.multiQuoteStatus(...v),fields:()=>database.customFields(),fieldAdd:(...v)=>database.customFieldAdd(...v),values:c=>database.customValues(c),valuesSave:(...v)=>database.customSave(...v),list:()=>database.commercialList(),save:(...v)=>database.commercialSave(...v),products:()=>database.products(),productAdd:(...v)=>database.productAdd(...v),productArchive:i=>database.productArchive(i),quotes:()=>database.quotes(),quoteAdd:(...v)=>database.quoteAdd(...v),quoteStatus:(...v)=>database.quoteStatus(...v),activity:(...v)=>database.activity(...v),activities:c=>database.activities(c)};
+async function reserveAutomatic(){const s=entitlements.current();if(!s.allowed||!usageReady)return false;return database.reserveReply(period(),s.messageLimit)}
+const commercial={ready:()=>commercialReady,managedBots:()=>database.managedBots(),managedBotAdd:(...v)=>database.managedBotAdd(...v),managedBotToggle:(...v)=>database.managedBotToggle(...v),managedBotRotate:(...v)=>database.managedBotRotate(...v),companies:()=>database.companies(),companyAdd:v=>database.companyAdd(v),companyUpdate:(...v)=>database.companyUpdate(...v),companyPayment:v=>database.companyPayment(v),companyPayments:()=>database.companyPayments(),flows:()=>database.flows(),flowAdd:v=>database.flowAdd(v),flowToggle:(...v)=>database.flowToggle(...v),flowDelete:i=>database.flowDelete(i),quoteMulti:(...v)=>database.multiQuoteAdd(...v),quoteMultiList:()=>database.multiQuotes(),quoteMultiGet:i=>database.multiQuote(i),quoteMultiStatus:(...v)=>database.multiQuoteStatus(...v),fields:()=>database.customFields(),fieldAdd:(...v)=>database.customFieldAdd(...v),values:c=>database.customValues(c),valuesSave:(...v)=>database.customSave(...v),list:()=>database.commercialList(),save:(...v)=>database.commercialSave(...v),products:()=>database.products(),productAdd:(...v)=>database.productAdd(...v),productArchive:i=>database.productArchive(i),quotes:()=>database.quotes(),quoteAdd:(...v)=>database.quoteAdd(...v),quoteStatus:(...v)=>database.quoteStatus(...v),activity:(...v)=>database.activity(...v),activities:c=>database.activities(c)};
 let mediaActive=0;const mediaQueue=[];function enqueueMedia(fn){if(mediaQueue.length>=12){console.warn('Media queue full');return}mediaQueue.push(fn);drainMedia()}function drainMedia(){while(mediaActive<2&&mediaQueue.length){mediaActive++;Promise.resolve().then(mediaQueue.shift()).catch(()=>console.error('Media job failed')).finally(()=>{mediaActive--;drainMedia()})}}
 const media={ready:()=>mediaReady,get:id=>database.mediaGet(id)};
 const team={ready:()=>teamReady,list:()=>database.teamList(),get:e=>database.teamGet(e),save:(e,h,r)=>database.teamSave(e,h,r),disable:e=>database.teamDisable(e),audit:(a,b,c)=>database.audit(a,b,c),auditList:()=>database.auditList()};
@@ -28,7 +30,7 @@ const db={
  async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()},
  async contacts(){if(state.database!=='ok')throw Error('Database unavailable');return database.contacts()}
 };
-const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media,commercial,usage});
+const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media,commercial,usage,entitlements});
 const integration=createIntegration({ready:()=>commercialReady,db:{contacts:()=>database.crmList(),crmReport:()=>database.crmReport(),products:()=>database.products(),stats:()=>database.stats()}});
 const server=createServer(async(req,res)=>{
  try{
@@ -39,6 +41,7 @@ const server=createServer(async(req,res)=>{
    let ready=false;try{if(state.database==='ok'){await database.health();ready=true}}catch{}
    res.writeHead(ready?200:503,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:ready?'ready':'unavailable'}))
   }
+  if(path==='/control/v1/entitlement'){const json=(code,v)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(v))};if(process.env.SAAS_ADMIN_ENABLED!=='true'||req.method!=='GET')return json(404,{error:'not found'});const token=String(req.headers.authorization||'').replace(/^Bearer /,'');if(!validToken(token))return json(401,{error:'unauthorized'});if(!commercialReady)return json(503,{error:'unavailable'});const v=await database.managedEntitlement(tokenHash(token));return json(v?200:401,v||{error:'unauthorized'})}
   if(await integration.handle(req,res,path))return;
   if(await admin(req,res))return;
   res.writeHead(404);res.end('Página no encontrada');
