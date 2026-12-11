@@ -89,3 +89,6 @@ WhatsApp, assistant, knowledge and automation screens share a four-step navigati
 
 ## Assistant workspace
 The assistant page now has a draft editor and asynchronous test conversation with up to 16 turns stored only in the authenticated session. Reset starts a fresh preview. Draft prompt tests use the saved gateway/model/key without persisting the draft or sending WhatsApp messages. Saved knowledge is included; keyword automations are not executed. Preview is text-only, and the existing enabled assistant requirement still applies.
+
+## Rules and knowledge retrieval
+Rules support exact, contains and starts-with matching, priority, editing and pause/resume. Existing rules retain their previous contains behavior and default priority. Text conversation and preview select relevant excerpts from the full saved knowledge using lightweight lexical ranking, up to 3500 characters. No external vector database is required. This is not semantic search or document ingestion. Existing multimedia context remains separately bounded.
