@@ -41,14 +41,15 @@ server.listen(Number(process.env.PORT||3000),'0.0.0.0',()=>{console.log('KNJ BOT
 async function initialize(){
  while(state.database!=='ok'){
   try{const {createDatabase}=await import('./db.js');database=createDatabase();await database.init();state.database='ok';console.log('Database ready')}
-  catch(e){state.database='unavailable';console.error('Database initialization failed:',e?.code||e?.name||'unknown');try{await database?.close()}catch{}database=undefined;await new Promise(resolve=>setTimeout(resolve,30000))}
+  catch(e){state.database='unavailable';console.error('Database initialization failed:',e?.code||e?.name||'unknown');if(e instanceof SyntaxError){console.error('Database module syntax error; verify image build and source checks');}try{await database?.close()}catch{}database=undefined;await new Promise(resolve=>setTimeout(resolve,30000))}
  }
  try{if(process.env.AI_SETTINGS_KEY){await database.initStudio();await studio.init()}}catch(e){console.error('AI Studio initialization failed:',e?.code||e?.name||'unknown')}
- try{await database.initInbox();await database.initAliases();await database.repairIdentities();inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
+ try{await database.initInbox();await database.initAliases();inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initMedia();mediaReady=true;console.log('Media storage ready')}}catch(e){console.error('Media initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initWorkspace();await database.initCrmTasks();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
  try{if(workspaceReady){await database.initCommercial();commercialReady=true;console.log('Commercial CRM ready')}}catch(e){console.error('Commercial CRM initialization failed:',e?.code||e?.name||'unknown')}
+ try{if(inboxReady)await database.repairIdentities()}catch(e){console.error('Contact repair failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
  console.log('AI gateway configuration:',state.ai, 'API key present:',studio.view().hasKey);console.log('Audio transcription configured:',studio.view().transcriptionConfigured,'separate provider:',studio.view().transcriptionSeparate);
  try{

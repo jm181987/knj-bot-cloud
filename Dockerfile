@@ -4,6 +4,7 @@ WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev
 COPY src ./src
+RUN find src -name '*.js' -print0 | xargs -0 -n1 node --check && node --input-type=module -e "await import('./src/db.js')"
 RUN mkdir /app/runtime && chown -R node:node /app
 USER node
 WORKDIR /app/runtime
