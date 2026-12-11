@@ -53,3 +53,6 @@ CRM editable (nombre, etiquetas, notas, etapas), reglas de coincidencia de texto
 
 ## Equipo y permisos
 El propietario definido por ADMIN_EMAIL/ADMIN_PASSWORD puede gestionar miembros en /team. Los roles agente y consulta comparten el espacio actual, no son empresas independientes. El servidor valida el rol en cada petición y revoca sesiones al desactivar o actualizar cuentas. Las contraseñas se guardan con scrypt y sal aleatoria. /audit muestra cambios de cuentas; no es auditoría integral. Migraciones automáticas. No se exponen QR ni credenciales a miembros. Los enlaces de administración pueden aparecer en la navegación de miembros, pero el servidor los bloquea.
+
+## Multimedia
+New live direct chats: JPEG/PNG/WebP, common audio formats, PDF with selectable text, TXT/CSV/JSON, up to 10 MiB. Media stored privately in PostgreSQL; no retroactive download. AI_MEDIA_ENABLED=true explicitly opts into sending files to the configured AI gateway; AI_VISION_MODEL optional, AI_TRANSCRIPTION_MODEL required for compatible /audio/transcriptions. PDF text extraction first 20 pages, no OCR. Unsupported media or busy downloads may only show placeholders. Two concurrent media jobs. Only one shared workspace; no tenant isolation. No automatic deletion yet; configure backups and retention before production.

@@ -7,7 +7,7 @@ export function createAI({url,key,model,prompt,request=fetch}) {
     const response = await request(endpoint,{
       method:'POST', redirect:'error', signal:AbortSignal.timeout(25000),
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
-      body:JSON.stringify({model,messages:[{role:'system',content:prompt},{role:'user',content:String(message).slice(0,8000)}],max_tokens:500})
+      body:JSON.stringify({model,messages:[{role:'system',content:prompt},{role:'user',content:Array.isArray(message)?message:String(message).slice(0,8000)}],max_tokens:500})
     });
     if (!response.ok) throw new Error('Gateway HTTP '+response.status);
     const data=await response.json();

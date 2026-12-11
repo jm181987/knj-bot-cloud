@@ -1,3 +1,4 @@
+import {mediaInfo,downloadBounded,interpret} from './media.js';
 import {createServer} from 'node:http';
 import {matchRule,buildContext} from './workspace.js';
 import {createAdmin} from './admin.js';
@@ -7,7 +8,9 @@ import {createConnectionState,attachConnection,startWhatsAppProvider} from './co
 const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
-let database,whatsapp,inboxReady=false,workspaceReady=false,teamReady=false;
+let database,whatsapp,inboxReady=false,workspaceReady=false,teamReady=false,mediaReady=false;
+let mediaActive=0;
+const media={ready:()=>mediaReady,get:id=>database.mediaGet(id)};
 const team={ready:()=>teamReady,list:()=>database.teamList(),get:e=>database.teamGet(e),save:(e,h,r)=>database.teamSave(e,h,r),disable:e=>database.teamDisable(e),audit:(a,b,c)=>database.audit(a,b,c),auditList:()=>database.auditList()};
 const workspace={ready:()=>workspaceReady,crmList:()=>database.crmList(),crmSave:(c,v)=>database.crmSave(c,v),rules:()=>database.rules(),ruleAdd:r=>database.ruleAdd(r),ruleDelete:id=>database.ruleDelete(id),knowledge:()=>database.knowledge(),setKnowledge:v=>database.setKnowledge(v),unread:()=>database.unread(),markRead:(c,id)=>database.markRead(c,id)};
 const inbox={list:()=>database.chatList(),history:c=>database.chatHistory(c),mode:c=>database.chatMode(c),setMode:(c,m)=>database.setChatMode(c,m),ready:()=>inboxReady,async send(c,body){if(!inboxReady||connection.snapshot().status!=='connected'||!whatsapp)throw Error('WhatsApp unavailable');if(!(await database.chatHistory(c)).length)throw Error('Unknown contact');await database.setChatMode(c,true);const sent=await whatsapp.sendMessage(c,body,{});const m=normalizeMessage(sent);await database.chatEvent(c,'out',body,'manual',m?.id||null)}};
@@ -17,7 +20,7 @@ const db={
  async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()},
  async contacts(){if(state.database!=='ok')throw Error('Database unavailable');return database.contacts()}
 };
-const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team});
+const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media});
 const server=createServer(async(req,res)=>{
  try{
   const path=new URL(req.url,'http://localhost').pathname;
@@ -38,7 +41,7 @@ async function initialize(){
   catch(e){state.database='unavailable';console.error('Database initialization failed:',e?.code||e?.name||'unknown');try{await database?.close()}catch{}database=undefined;await new Promise(resolve=>setTimeout(resolve,30000))}
  }
  try{if(process.env.AI_SETTINGS_KEY){await database.initStudio();await studio.init()}}catch(e){console.error('AI Studio initialization failed:',e?.code||e?.name||'unknown')}
- try{await database.initInbox();inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
+ try{await database.initInbox();await database.initMedia();mediaReady=true;inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initWorkspace();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
@@ -48,7 +51,7 @@ async function initialize(){
   let active=0;
   const flow=addKeyword(EVENTS.WELCOME).addAction(async(ctx,{flowDynamic})=>{
    if(typeof ctx.body!=='string'||!ctx.body.trim())return;
-   if(ctx.fromMe||ctx.key?.fromMe)return;
+   if(ctx.fromMe||ctx.key?.fromMe||mediaInfo(ctx.raw||ctx))return;
    const contact=String(ctx.from||'');if(!contact)return;
    if(inboxReady){try{if(await database.chatMode(contact))return}catch{console.error('Inbox receive failed');return}}
    if(active>=4)return;
@@ -60,7 +63,17 @@ async function initialize(){
   const provider=createProvider(BaileysProvider,{name:'bot',usePairingCode:false,syncFullHistory:true,shouldSyncHistoryMessage:()=>true});
   whatsapp=provider;
   attachConnection(provider,connection);
-  attachHistory(provider,(m,source)=>inboxReady?database.chatEvent(m.contact,m.direction,m.body,source,m.id,m.date):false);
+  attachHistory(provider,(m,source)=>inboxReady?database.chatEvent(m.contact,m.direction,m.body,source,m.id,m.date):false,async(m,raw)=>{
+   const info=mediaInfo(raw);if(!mediaReady||!info||mediaActive>=2)return;mediaActive++;
+   try{const bytes=await downloadBounded(info);await database.saveMedia(m.id,info,bytes);
+    if(m.direction!=='in'||process.env.AI_MEDIA_ENABLED!=='true'||!studio.view().enabled||await database.chatMode(m.contact))return;
+    const context=workspaceReady?buildContext(await database.chatHistory(m.contact),await database.knowledge(),m.body):m.body;
+    const result=await interpret(info,bytes,studio,context);await database.mediaInterpretation(m.id,result);
+    const answer=info.kind==='audio'?await studio.reply('Transcripción de nota de voz: '+result):result;
+    if(await database.chatMode(m.contact)||connection.snapshot().status!=='connected')return;
+    const sent=await provider.sendMessage(m.contact,answer,{});await database.chatEvent(m.contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
+   }catch{console.error('Media processing failed or unsupported by gateway')}finally{mediaActive--}
+  });
   await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()},{logs:{notices:false}});
   await startWhatsAppProvider(provider);
   console.log('WhatsApp socket started; awaiting pairing or restored session');

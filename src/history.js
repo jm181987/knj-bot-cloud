@@ -8,12 +8,12 @@ export function normalizeMessage(raw){
  const t=Number(raw.messageTimestamp),date=t>0&&t<8640000000000?new Date(t*1000):new Date();
  return {contact:jid,direction:k.fromMe?'out':'in',body,id:'wa:'+jid+':'+k.id,date};
 }
-export function attachHistory(provider,save){
+export function attachHistory(provider,save,onLive=()=>{}){
  const seen=new WeakSet();
  const observe=()=>{const socket=provider.vendor;if(!socket?.ev||seen.has(socket))return;seen.add(socket);
- const ingest=async(messages,source)=>{let count=0;for(const raw of messages||[]){const m=normalizeMessage(raw);if(m){try{if(await save(m,source))count++}catch{console.error('Chat synchronization write failed');break}}}if(source==='history')console.log('WhatsApp history imported:',count)};
+ const ingest=async(messages,source)=>{let count=0;for(const raw of messages||[]){const m=normalizeMessage(raw);if(m){try{if(await save(m,source)){count++;if(source==='live')void Promise.resolve(onLive(m,raw)).catch(()=>console.error('Live processing failed'))}}catch{console.error('Chat synchronization write failed');break}}}if(source==='history')console.log('WhatsApp history imported:',count)};
  socket.ev.on('messaging-history.set',data=>{void ingest(data.messages,'history')});
- socket.ev.on('messages.upsert',data=>{void ingest(data.messages,'whatsapp')});
+ socket.ev.on('messages.upsert',data=>{void ingest(data.messages,data.type==='notify'?'live':'whatsapp')});
  };
  // Attach as soon as the vendor is assigned, before history events can arrive.
  const descriptor=Object.getOwnPropertyDescriptor(provider,'vendor');
