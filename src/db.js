@@ -6,7 +6,11 @@ export function createDatabase(url=process.env.DATABASE_URL){
   if(!['postgres:','postgresql:'].includes(parsed.protocol)) throw new Error('Invalid database protocol');
   // Require verified TLS for the external database. Trust a private CA via NODE_EXTRA_CA_CERTS if needed.
   for(const key of ['sslmode','sslcert','sslkey','sslrootcert','uselibpqcompat']) parsed.searchParams.delete(key);
-  const pool=new Pool({connectionString:parsed.toString(),ssl:{rejectUnauthorized:true},max:4,connectionTimeoutMillis:5000,idleTimeoutMillis:30000,statement_timeout:10000});
+  const mode=process.env.DATABASE_TLS_MODE||'verify-full';
+  if(!['verify-full','require'].includes(mode))throw new Error('Invalid DATABASE_TLS_MODE');
+  const ca=process.env.DATABASE_CA_BASE64?Buffer.from(process.env.DATABASE_CA_BASE64,'base64').toString('utf8'):undefined;
+  if(mode==='require')console.warn('Database TLS encryption enabled without certificate verification; use verify-full for production');
+  const pool=new Pool({connectionString:parsed.toString(),ssl:{rejectUnauthorized:mode==='verify-full',...(ca?{ca}:{})},max:4,connectionTimeoutMillis:5000,idleTimeoutMillis:30000,statement_timeout:10000});
   pool.on('error',()=>console.error('Database idle connection error'));
   return {
     async init(){
