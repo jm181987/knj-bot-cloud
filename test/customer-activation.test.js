@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {portalView} from '../src/customer-portal.js';
+test('existing unbound bot can be opened by its owner',()=>{const html=portalView([{bot_id:42,name:'Demo',role:'owner',local_runtime:false,last_seen:null}],'csrf');assert.match(html,/\/customer-bot\?bot=42/);assert.match(html,/Configurar mi bot/);assert.doesNotMatch(html,/Contacta con el administrador/)});
+test('unbound agent cannot provision and remote bot retains external entry',()=>{assert.doesNotMatch(portalView([{bot_id:42,role:'agent',last_seen:null}],'x'),/customer-bot/);assert.match(portalView([{bot_id:42,role:'owner',domain:'demo.example.com',last_seen:'2026-12-11'}],'x'),/Entrar al bot/)});
