@@ -83,3 +83,6 @@ Text and transcribed voice now use structured user/assistant turns (up to 16, bo
 
 ## WhatsApp contact names
 Contact updates, history contacts and incoming push names populate a separate name table. Display priority in CRM/inbox: manually saved CRM name, synced phone contact name, verified business name, WhatsApp profile name, phone number. WhatsApp may not expose the full phone address book. Normalizes legacy numeric IDs, device suffixes and c.us; LID mappings require explicit WhatsApp evidence. Startup repair preserves event rows and media; prior duplicate event rows are not deleted. Existing conflicting CRM metadata is retained under its original alias for recovery, not silently overwritten.
+
+## Bot settings workspace
+WhatsApp, assistant, knowledge and automation screens share a four-step navigation. The assistant simulator uses the saved model, continuity policy and saved knowledge, without sending WhatsApp messages or executing keyword rules. Technical credentials remain in a native disclosure. Knowledge UI explicitly shows the current 2000-character text-context limit. Status labels indicate configuration, not verified media provider availability.

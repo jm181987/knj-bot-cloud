@@ -1,0 +1,1 @@
+(()=>{const input=document.getElementById('knowledge-editor'),count=document.getElementById('knowledge-count');if(input&&count)input.addEventListener('input',()=>{count.textContent=input.value.length+' / 12000 caracteres'+(input.value.length>2000?' · Solo los primeros 2000 se usan actualmente':'')})})();
