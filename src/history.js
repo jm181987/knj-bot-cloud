@@ -1,5 +1,6 @@
+export function identityPair(key={}){const ids=[key.remoteJid,key.remoteJidAlt];const pn=ids.find(x=>typeof x==='string'&&/^\d+@s\.whatsapp\.net$/.test(x)),lid=ids.find(x=>typeof x==='string'&&/^\d+@lid$/.test(x));return pn&&lid?{pn,lid}:null}
 export function normalizeMessage(raw){
- const k=raw?.key||{},jid=k.remoteJid?.endsWith('@lid')&&k.remoteJidAlt?k.remoteJidAlt:k.remoteJid;
+ const k=raw?.key||{},jid=identityPair(k)?.pn||k.remoteJid;
  if(typeof jid!=='string'||!/^\d+@(s\.whatsapp\.net|lid)$/.test(jid)||!k.id)return null;
  const m=raw.message?.ephemeralMessage?.message||raw.message||{};
  if(m.viewOnceMessage||m.viewOnceMessageV2||m.viewOnceMessageV2Extension)return null;
@@ -9,10 +10,10 @@ export function normalizeMessage(raw){
  const t=Number(raw.messageTimestamp),date=t>0&&t<8640000000000?new Date(t*1000):new Date();
  return {contact:jid,direction:k.fromMe?'out':'in',body,id:'wa:'+jid+':'+k.id,date};
 }
-export function attachHistory(provider,save,onLive=()=>{}){
+export function attachHistory(provider,save,onLive=()=>{},link=async()=>{},resolve=async c=>c){
  const seen=new WeakSet();
  const observe=()=>{const socket=provider.vendor;if(!socket?.ev||seen.has(socket))return;seen.add(socket);
- const ingest=async(messages,source)=>{let count=0;for(const raw of messages||[]){const m=normalizeMessage(raw);if(m){try{if(await save(m,source)){count++;if(source==='live')void Promise.resolve(onLive(m,raw)).catch(()=>console.error('Live processing failed'))}}catch{console.error('Chat synchronization write failed');break}}}if(source==='history')console.log('WhatsApp history imported:',count)};
+ const ingest=async(messages,source)=>{let count=0;for(const raw of messages||[]){const m=normalizeMessage(raw);if(m){try{const pair=identityPair(raw.key);if(pair)await link(pair);else if(m.contact.endsWith('@lid')){const pn=await socket.signalRepository?.lidMapping?.getPNForLID?.(m.contact);if(typeof pn==='string'&&/^\d+@s\.whatsapp\.net$/.test(pn))await link({lid:m.contact,pn})}m.contact=await resolve(m.contact);if(await save(m,source)){count++;if(source==='live')void Promise.resolve(onLive(m,raw)).catch(()=>console.error('Live processing failed'))}}catch{console.error('Chat synchronization write failed');break}}}if(source==='history')console.log('WhatsApp history imported:',count)};
  socket.ev.on('messaging-history.set',data=>{void ingest(data.messages,'history')});
  socket.ev.on('messages.upsert',data=>{void ingest(data.messages,data.type==='notify'?'live':'whatsapp')});
  };

@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {identityPair,normalizeMessage} from '../src/history.js';
+test('incoming and outgoing choose same verified phone identity',()=>{const pn='59812345678@s.whatsapp.net',lid='123456789@lid';for(const [remoteJid,remoteJidAlt] of [[pn,lid],[lid,pn]]){const key={remoteJid,remoteJidAlt,id:'abc'};assert.deepEqual(identityPair(key),{pn,lid});assert.equal(normalizeMessage({key,message:{conversation:'hola'}}).contact,pn)}assert.equal(identityPair({remoteJid:lid}),null)});

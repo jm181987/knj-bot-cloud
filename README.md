@@ -59,3 +59,6 @@ New live direct chats: JPEG/PNG/WebP, common audio formats, PDF with selectable 
 
 ## Office documents and regression checks
 DOCX and XLSX extraction uses bounded ZIP/XML parsing with Python standard library; no macros or formula execution, no external links. XLSX reads cached cell values (up to ten sheets, 200 rows per sheet, 30 cells per row); DOCX extracts paragraph text. Legacy DOC/XLS and OCR remain unsupported. Media initialization is isolated from the text inbox. View-once content is excluded. GitHub Actions checks syntax and runs unit tests on push; integration tests with real WhatsApp and gateway remain required.
+
+## Identidad de contactos WhatsApp
+Los alias LID y número telefónico se unifican únicamente cuando WhatsApp proporciona una relación explícita o su repositorio LID la confirma. Se conserva el historial y el identificador original de cada mensaje; los perfiles CRM previos no se eliminan. Los alias sin relación comprobada permanecen separados. Los mensajes nuevos se deduplican por ID dentro del contacto canónico.
