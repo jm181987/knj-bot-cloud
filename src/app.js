@@ -9,6 +9,8 @@ const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
 let database,whatsapp,inboxReady=false,workspaceReady=false,teamReady=false,mediaReady=false;
+let commercialReady=false;
+const commercial={ready:()=>commercialReady,list:()=>database.commercialList(),save:(...v)=>database.commercialSave(...v),products:()=>database.products(),productAdd:(...v)=>database.productAdd(...v),productArchive:i=>database.productArchive(i),quotes:()=>database.quotes(),quoteAdd:(...v)=>database.quoteAdd(...v),quoteStatus:(...v)=>database.quoteStatus(...v),activity:(...v)=>database.activity(...v),activities:c=>database.activities(c)};
 let mediaActive=0;const mediaQueue=[];function enqueueMedia(fn){if(mediaQueue.length>=12){console.warn('Media queue full');return}mediaQueue.push(fn);drainMedia()}function drainMedia(){while(mediaActive<2&&mediaQueue.length){mediaActive++;Promise.resolve().then(mediaQueue.shift()).catch(()=>console.error('Media job failed')).finally(()=>{mediaActive--;drainMedia()})}}
 const media={ready:()=>mediaReady,get:id=>database.mediaGet(id)};
 const team={ready:()=>teamReady,list:()=>database.teamList(),get:e=>database.teamGet(e),save:(e,h,r)=>database.teamSave(e,h,r),disable:e=>database.teamDisable(e),audit:(a,b,c)=>database.audit(a,b,c),auditList:()=>database.auditList()};
@@ -20,7 +22,7 @@ const db={
  async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()},
  async contacts(){if(state.database!=='ok')throw Error('Database unavailable');return database.contacts()}
 };
-const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media});
+const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media,commercial});
 const server=createServer(async(req,res)=>{
  try{
   const path=new URL(req.url,'http://localhost').pathname;
@@ -45,6 +47,7 @@ async function initialize(){
  try{if(inboxReady){await database.initMedia();mediaReady=true;console.log('Media storage ready')}}catch(e){console.error('Media initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initWorkspace();await database.initCrmTasks();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
+ try{if(workspaceReady){await database.initCommercial();commercialReady=true;console.log('Commercial CRM ready')}}catch(e){console.error('Commercial CRM initialization failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
  console.log('AI gateway configuration:',state.ai, 'API key present:',studio.view().hasKey);console.log('Audio transcription configured:',studio.view().transcriptionConfigured,'separate provider:',studio.view().transcriptionSeparate);
  try{

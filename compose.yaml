@@ -18,6 +18,8 @@ services:
       AI_GATEWAY_KEY: ${AI_GATEWAY_KEY:-}
       AI_MEDIA_ENABLED: ${AI_MEDIA_ENABLED:-false}
       AI_VISION_MODEL: ${AI_VISION_MODEL:-}
+      AI_TRANSCRIPTION_PROVIDER: ${AI_TRANSCRIPTION_PROVIDER:-local}
+      WHISPER_MODEL: ${WHISPER_MODEL:-base}
       AI_TRANSCRIPTION_URL: ${AI_TRANSCRIPTION_URL:-}
       AI_TRANSCRIPTION_KEY: ${AI_TRANSCRIPTION_KEY:-}
       AI_TRANSCRIPTION_MODEL: ${AI_TRANSCRIPTION_MODEL:-}
@@ -37,7 +39,19 @@ services:
       timeout: 15s
       retries: 3
       start_period: 60s
+  speech:
+    build: ./speech
+    restart: unless-stopped
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-base}
+    networks:
+      - default
+    volumes:
+      - speech_cache:/home/speech/.cache/huggingface
+    mem_limit: 2g
+    cpus: 2.0
 volumes:
+  speech_cache:
   bot_data:
 
 networks:

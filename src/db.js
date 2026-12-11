@@ -68,6 +68,22 @@ export function createDatabase(url=process.env.DATABASE_URL){
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_workspace (id integer PRIMARY KEY CHECK(id=1),knowledge text NOT NULL DEFAULT '')");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_chat_reads (contact_id text PRIMARY KEY,last_id bigint NOT NULL)");
     },
+    async initCommercial(){
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_crm_owners (contact_id text PRIMARY KEY,owner_email text NOT NULL DEFAULT '',value_cents bigint NOT NULL DEFAULT 0,currency text NOT NULL DEFAULT 'UYU')");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_products (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,name text NOT NULL,price_cents bigint NOT NULL CHECK(price_cents>=0),currency text NOT NULL,active boolean NOT NULL DEFAULT true)");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_quotes (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,contact_id text NOT NULL,product_name text NOT NULL,quantity integer NOT NULL CHECK(quantity>0),unit_cents bigint NOT NULL,currency text NOT NULL,status text NOT NULL DEFAULT 'borrador',created_at timestamptz NOT NULL DEFAULT now())");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_crm_activity (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,contact_id text NOT NULL,actor text NOT NULL,body text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())");
+    },
+    async commercialList(){const {rows}=await pool.query("SELECT * FROM public.knj_crm_owners ORDER BY contact_id LIMIT 2000");return rows},
+    async commercialSave(c,owner,value,currency){await pool.query("INSERT INTO public.knj_crm_owners(contact_id,owner_email,value_cents,currency) VALUES($1,$2,$3,$4) ON CONFLICT(contact_id) DO UPDATE SET owner_email=excluded.owner_email,value_cents=excluded.value_cents,currency=excluded.currency",[c,owner,value,currency])},
+    async products(){const {rows}=await pool.query("SELECT * FROM public.knj_products ORDER BY active DESC,name LIMIT 500");return rows},
+    async productAdd(name,price,currency){await pool.query("INSERT INTO public.knj_products(name,price_cents,currency) VALUES($1,$2,$3)",[name,price,currency])},
+    async productArchive(id){await pool.query("UPDATE public.knj_products SET active=false WHERE id=$1",[id])},
+    async quotes(){const {rows}=await pool.query("SELECT * FROM public.knj_quotes ORDER BY id DESC LIMIT 500");return rows},
+    async quoteAdd(c,id,qty){const r=await pool.query("INSERT INTO public.knj_quotes(contact_id,product_name,quantity,unit_cents,currency) SELECT $1,name,$3,price_cents,currency FROM public.knj_products WHERE id=$2 AND active RETURNING id",[c,id,qty]);if(!r.rowCount)throw Error('Product unavailable')},
+    async quoteStatus(id,status){await pool.query("UPDATE public.knj_quotes SET status=$2 WHERE id=$1",[id,status])},
+    async activity(c,actor,body){await pool.query("INSERT INTO public.knj_crm_activity(contact_id,actor,body) VALUES($1,$2,$3)",[c,actor,body])},
+    async activities(c){const {rows}=await pool.query("SELECT * FROM public.knj_crm_activity WHERE contact_id=$1 ORDER BY id DESC LIMIT 100",[c]);return rows},
     async initCrmTasks(){await pool.query("CREATE TABLE IF NOT EXISTS public.knj_crm_tasks (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,contact_id text NOT NULL,title text NOT NULL,due date NOT NULL,done boolean NOT NULL DEFAULT false,created_at timestamptz NOT NULL DEFAULT now())");await pool.query("CREATE INDEX IF NOT EXISTS knj_crm_tasks_due_idx ON public.knj_crm_tasks(done,due)")},
     async crmTasks(){const {rows}=await pool.query("SELECT t.*,t.due::text AS due,coalesce(c.name,'') AS name FROM public.knj_crm_tasks t LEFT JOIN public.knj_crm c USING(contact_id) ORDER BY t.done,t.due,t.id DESC LIMIT 300");return rows},
     async crmTaskAdd(contact,title,due){await pool.query("INSERT INTO public.knj_crm_tasks(contact_id,title,due) VALUES($1,$2,$3)",[contact,title,due])},
