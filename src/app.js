@@ -1,15 +1,17 @@
 import {createServer} from 'node:http';
 import {createAdmin} from './admin.js';
+import {createStudio} from './studio.js';
 import {createConnectionState,attachConnection} from './connection.js';
 const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
 let database;
+const studio=createStudio({store:{load:()=>database.loadStudio(),save:(c,s)=>database.saveStudio(c,s)},onChange:value=>{state.ai=value}});
 const db={
  async stats(){if(state.database!=='ok')throw Error('Database unavailable');return database.stats()},
  async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()}
 };
-const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot()});
+const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio});
 const server=createServer(async(req,res)=>{
  try{
   const path=new URL(req.url,'http://localhost').pathname;
@@ -29,10 +31,9 @@ async function initialize(){
   try{const {createDatabase}=await import('./db.js');database=createDatabase();await database.init();state.database='ok';console.log('Database ready')}
   catch(e){state.database='unavailable';console.error('Database initialization failed:',e?.code||e?.name||'unknown');try{await database?.close()}catch{}database=undefined;await new Promise(resolve=>setTimeout(resolve,30000))}
  }
+ try{if(process.env.AI_SETTINGS_KEY){await database.initStudio();await studio.init()}}catch(e){console.error('AI Studio initialization failed:',e?.code||e?.name||'unknown')}
+ state.ai=studio.view().enabled?'configured':'disabled';
  try{
-  const {configureReply}=await import('./ai.js');
-  const {reply,enabled}=configureReply({url:process.env.AI_GATEWAY_URL,key:process.env.AI_GATEWAY_KEY,model:process.env.AI_MODEL||'claude',prompt:process.env.AI_SYSTEM_PROMPT||'Eres un asistente de atención al cliente. No inventes información.',fallback:process.env.BOT_FALLBACK_MESSAGE||undefined});
-  state.ai=enabled?'configured':'disabled';
   const {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS}=await import('@builderbot/bot');
   const {BaileysProvider}=await import('@builderbot/provider-baileys');
   let active=0;
@@ -40,7 +41,7 @@ async function initialize(){
    if(typeof ctx.body!=='string'||!ctx.body.trim())return;
    if(active>=4)return flowDynamic('Estamos atendiendo otras consultas. Intenta nuevamente en un momento.');
    active++;
-   try{const answer=await reply(ctx.body);await flowDynamic(answer);try{await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
+   try{const answer=await studio.reply(ctx.body);await flowDynamic(answer);try{await database.save(ctx.from,ctx.body,answer)}catch{console.error('Conversation persistence failed')}}
    catch{await flowDynamic('No puedo responder en este momento. Intenta más tarde.')}
    finally{active--}
   });
