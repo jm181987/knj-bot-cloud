@@ -20,3 +20,6 @@ La ruta `/` dirige al login. Asignar un dominio HTTPS al servicio bot dirigido a
 
 ## Diagnóstico web
 El servidor HTTP arranca antes de PostgreSQL y del motor de mensajería. `/health` verifica solo HTTP; `/ready` comprueba PostgreSQL. El dashboard muestra un aviso cuando no puede consultar la base de datos. El dominio debe estar asignado al servicio bot en Coolify con destino interno 3000. La conexión de WhatsApp no se deduce del estado HTTP.
+
+## Dominio en Coolify
+En Configuration > Domains, asignar al servicio `bot` el dominio `https://bots.knjpro.site:3000`. La variable especial `SERVICE_URL_BOT_3000` indica a Coolify el puerto interno y permite generar un dominio si no hay uno configurado. Si genera otro dominio, sustituirlo por el dominio deseado desde Coolify. El navegador usa HTTPS estándar, sin `:3000`. No publicar el puerto directamente. Comprobar DNS hacia el servidor de aplicaciones (no necesariamente el servidor PostgreSQL), proxy y estado del contenedor. En la terminal del contenedor ejecutar `node -e "fetch('http://127.0.0.1:3000/health').then(async r=>console.log(r.status,await r.text())).catch(console.error)"` para separar fallos internos de fallos del proxy.
