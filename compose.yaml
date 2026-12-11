@@ -1,0 +1,22 @@
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    environment:
+      PORT: '3000'
+      AI_GATEWAY_URL: ${AI_GATEWAY_URL:?required}
+      AI_GATEWAY_KEY: ${AI_GATEWAY_KEY:?required}
+      AI_MODEL: ${AI_MODEL:-claude}
+      AI_SYSTEM_PROMPT: ${AI_SYSTEM_PROMPT:-Eres un asistente de atención al cliente.}
+    volumes:
+      - bot_data:/app/runtime
+    init: true
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+volumes:
+  bot_data:

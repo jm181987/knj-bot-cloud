@@ -1,0 +1,17 @@
+{
+  "name": "knj-bot-cloud",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/app.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@builderbot/bot": "latest",
+    "@builderbot/provider-baileys": "latest"
+  }
+}

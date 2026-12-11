@@ -1,0 +1,18 @@
+export function createAI({url,key,model,prompt,request=fetch}) {
+  const base = new URL(url);
+  if (!['https:','http:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error('Invalid gateway URL');
+  if (!key || !model) throw new Error('Missing gateway credentials or model');
+  const endpoint = base.href.replace(/\/$/,'') + '/chat/completions';
+  return async function reply(message) {
+    const response = await request(endpoint,{
+      method:'POST', redirect:'error', signal:AbortSignal.timeout(25000),
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
+      body:JSON.stringify({model,messages:[{role:'system',content:prompt},{role:'user',content:String(message).slice(0,8000)}],max_tokens:500})
+    });
+    if (!response.ok) throw new Error('Gateway HTTP '+response.status);
+    const data=await response.json();
+    const answer=data.choices?.[0]?.message?.content;
+    if(typeof answer!=='string'||!answer.trim()) throw new Error('Empty gateway response');
+    return answer.trim().slice(0,4000);
+  };
+}

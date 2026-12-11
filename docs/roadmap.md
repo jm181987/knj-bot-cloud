@@ -1,0 +1,7 @@
+# KNJ BOT CLOUD
+
+Fase inicial: una sesión de WhatsApp, gateway IA externo, contenedor único y healthcheck. No exponer públicamente la sesión ni el QR.
+
+Pendiente antes de producción: autenticación, separación multiempresa, persistencia de historial y configuración, límites por empresa, gestión de sesiones, panel de control, editor visual, auditoría, facturación, pruebas de carga, integración de API oficial y copias de seguridad.
+
+La comprobación /health indica que el proceso HTTP responde, no que WhatsApp esté conectado.
