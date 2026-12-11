@@ -1,3 +1,4 @@
+import {createMultiBot} from './multibot.js';
 import {authenticateAccount} from './central-accounts.js';
 import {initializeBinding} from './bot-binding.js';
 import {createEntitlements,validToken,tokenHash} from './entitlements.js';
@@ -36,7 +37,8 @@ const db={
  async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()},
  async contacts(){if(state.database!=='ok')throw Error('Database unavailable');return database.contacts()}
 };
-const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media,commercial,usage,entitlements,remoteAccounts});
+let multi=null;const multibot={ready:()=>!!multi?.ready(),action:(...v)=>multi.action(...v),view:id=>multi.view(id),save:(...v)=>multi.save(...v),history:id=>database.runtimeHistory(id)};
+const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio,inbox,workspace,team,media,commercial,usage,entitlements,remoteAccounts,multibot});
 const integration=createIntegration({ready:()=>commercialReady,db:{contacts:()=>database.crmList(),crmReport:()=>database.crmReport(),products:()=>database.products(),stats:()=>database.stats()}});
 const server=createServer(async(req,res)=>{
  try{
@@ -66,7 +68,7 @@ async function initialize(){
  try{if(inboxReady){await database.initMedia();mediaReady=true;console.log('Media storage ready')}}catch(e){console.error('Media initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initWorkspace();await database.initRules();await database.initCrmTasks();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
- try{if(workspaceReady){await database.initCommercial();await database.initAdvanced();await database.initCentralAccounts();commercialReady=true;console.log('Commercial CRM ready')}}catch(e){console.error('Commercial CRM initialization failed:',e?.code||e?.name||'unknown')}
+ try{if(workspaceReady){await database.initCommercial();await database.initAdvanced();await database.initCentralAccounts();await database.initRuntime();commercialReady=true;if(process.env.SAAS_ADMIN_ENABLED==='true'){multi=createMultiBot({db:database,key:process.env.MASTER_ENCRYPTION_KEY});const timer=setInterval(()=>void multi.tick().catch(()=>console.error('Multibot reconciliation failed')),10000);timer.unref();void multi.tick().catch(()=>{})};console.log('Commercial CRM ready')}}catch(e){console.error('Commercial CRM initialization failed:',e?.code||e?.name||'unknown')}
  await refreshBinding();const bindingTimer=setInterval(()=>void refreshBinding(),30000);bindingTimer.unref();
  try{await database.initSubscription();usageReady=true;console.log('Subscription usage ready')}catch(e){console.error('Usage initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady)await database.repairIdentities()}catch(e){console.error('Contact repair failed:',e?.code||e?.name||'unknown')}
