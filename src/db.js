@@ -22,6 +22,14 @@ export function createDatabase(url=process.env.DATABASE_URL){
     async save(contact,incoming,outgoing){
       await pool.query('INSERT INTO public.knj_bot_messages (contact_id,incoming,outgoing) VALUES ($1,$2,$3)',[String(contact),String(incoming).slice(0,8000),String(outgoing).slice(0,4000)]);
     },
+    async stats(){
+      const {rows}=await pool.query("SELECT count(*)::text AS messages, count(DISTINCT contact_id)::text AS contacts, count(*) FILTER (WHERE created_at >= now() - interval '24 hours')::text AS today FROM public.knj_bot_messages");
+      return rows[0];
+    },
+    async recent(){
+      const {rows}=await pool.query("SELECT contact_id, incoming, outgoing, created_at FROM public.knj_bot_messages ORDER BY id DESC LIMIT 30");
+      return rows;
+    },
     async health(){await pool.query('SELECT 1')},
     async close(){await pool.end()}
   };
