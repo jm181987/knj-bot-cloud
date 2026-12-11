@@ -1,6 +1,7 @@
 import {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS} from '@builderbot/bot';
 import {BaileysProvider} from '@builderbot/provider-baileys';
 import {createServer} from 'node:http';
+import {renderHome} from './home.js';
 import {configureReply} from './ai.js';
 import {createDatabase} from './db.js';
 const db=createDatabase();
@@ -20,6 +21,10 @@ const flow=addKeyword(EVENTS.WELCOME).addAction(async(ctx,{flowDynamic})=>{
 const provider=createProvider(BaileysProvider);
 await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()});
 createServer(async(req,res)=>{
+  if(req.method==='GET'&&req.url==='/'){
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"});
+    return res.end(renderHome());
+  }
   if(req.method==='GET'&&req.url==='/health'){
     try { await db.health(); res.writeHead(200,{'Content-Type':'application/json'}); return res.end(JSON.stringify({status:'ok',service:'KNJ BOT CLOUD',database:'ok'})); } catch { res.writeHead(503,{'Content-Type':'application/json'}); return res.end(JSON.stringify({status:'unavailable',database:'unavailable'})); }
   }

@@ -15,3 +15,5 @@ Configurar `DATABASE_URL` exclusivamente como secreto de Coolify. No se incluye 
 
 ## IA opcional
 Solo `DATABASE_URL` es obligatoria al ejecutar el contenedor. Las variables del gateway pueden quedar vacías: el bot utiliza `BOT_FALLBACK_MESSAGE` sin llamar a servicios de IA. Para habilitar IA, configurar `AI_GATEWAY_URL`, `AI_GATEWAY_KEY` y `AI_MODEL` en Coolify y redesplegar. Marcar las credenciales como disponibles únicamente en runtime. La validación de la base de datos se realiza al arrancar, no al construir la imagen. El panel de administración aún está pendiente.
+
+La ruta `/` muestra una página inicial pública sin datos privados. En Coolify, si se desea acceso web, asignar un dominio al servicio bot dirigido al puerto interno 3000. No es un panel administrativo.
