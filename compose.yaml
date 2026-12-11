@@ -4,11 +4,12 @@ services:
     restart: unless-stopped
     environment:
       PORT: '3000'
-      DATABASE_URL: ${DATABASE_URL:?required}
-      AI_GATEWAY_URL: ${AI_GATEWAY_URL:?required}
-      AI_GATEWAY_KEY: ${AI_GATEWAY_KEY:?required}
+      DATABASE_URL: ${DATABASE_URL:-}
+      AI_GATEWAY_URL: ${AI_GATEWAY_URL:-}
+      AI_GATEWAY_KEY: ${AI_GATEWAY_KEY:-}
       AI_MODEL: ${AI_MODEL:-claude}
       AI_SYSTEM_PROMPT: ${AI_SYSTEM_PROMPT:-Eres un asistente de atención al cliente.}
+      BOT_FALLBACK_MESSAGE: ${BOT_FALLBACK_MESSAGE:-Gracias por tu mensaje. Nuestro equipo te atenderá a la brevedad.}
     volumes:
       - bot_data:/app/runtime
     init: true

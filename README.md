@@ -12,3 +12,6 @@ No publicar los puertos del motor de mensajería. Utilizar únicamente cuentas a
 
 ## PostgreSQL externo
 Configurar `DATABASE_URL` exclusivamente como secreto de Coolify. No se incluye un contenedor PostgreSQL. El servicio requiere TLS con certificado válido y permisos de creación de tabla e índice en el esquema public. Al iniciar crea `public.knj_bot_messages` si no existe; registra mensajes de entrada y respuestas de IA enviadas. No modifica tablas existentes ajenas. El endpoint `/health` comprueba también la conectividad con la base de datos, no la sesión WhatsApp. El estado del flujo continúa en memoria; esta versión aún no implementa aislamiento por empresa ni recuperación de contexto desde el historial. Configurar retención y acceso restringido antes de producción.
+
+## IA opcional
+Solo `DATABASE_URL` es obligatoria al ejecutar el contenedor. Las variables del gateway pueden quedar vacías: el bot utiliza `BOT_FALLBACK_MESSAGE` sin llamar a servicios de IA. Para habilitar IA, configurar `AI_GATEWAY_URL`, `AI_GATEWAY_KEY` y `AI_MODEL` en Coolify y redesplegar. Marcar las credenciales como disponibles únicamente en runtime. La validación de la base de datos se realiza al arrancar, no al construir la imagen. El panel de administración aún está pendiente.

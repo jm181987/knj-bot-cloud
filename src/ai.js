@@ -16,3 +16,8 @@ export function createAI({url,key,model,prompt,request=fetch}) {
     return answer.trim().slice(0,4000);
   };
 }
+
+export function configureReply({url,key,model,prompt,fallback='Gracias por tu mensaje. Nuestro equipo te atenderá a la brevedad.',request=fetch}={}) {
+  if (!url?.trim() || !key?.trim()) return {enabled:false,reply:async()=>fallback};
+  return {enabled:true,reply:createAI({url,key,model,prompt,request})};
+}

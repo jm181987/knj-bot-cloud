@@ -1,12 +1,13 @@
 import {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS} from '@builderbot/bot';
 import {BaileysProvider} from '@builderbot/provider-baileys';
 import {createServer} from 'node:http';
-import {createAI} from './ai.js';
+import {configureReply} from './ai.js';
 import {createDatabase} from './db.js';
 const db=createDatabase();
 try { await db.init(); } catch { console.error('Database initialization failed; check connectivity, TLS and permissions.'); await db.close(); process.exit(1); }
 
-const reply=createAI({url:process.env.AI_GATEWAY_URL,key:process.env.AI_GATEWAY_KEY,model:process.env.AI_MODEL||'claude',prompt:process.env.AI_SYSTEM_PROMPT||'Eres un asistente de atención al cliente. No inventes información.'});
+const {reply,enabled:aiEnabled}=configureReply({url:process.env.AI_GATEWAY_URL,key:process.env.AI_GATEWAY_KEY,model:process.env.AI_MODEL||'claude',prompt:process.env.AI_SYSTEM_PROMPT||'Eres un asistente de atención al cliente. No inventes información.',fallback:process.env.BOT_FALLBACK_MESSAGE||undefined});
+console.log(aiEnabled?'AI gateway configured':'AI disabled; using predefined response');
 let active=0;
 const flow=addKeyword(EVENTS.WELCOME).addAction(async(ctx,{flowDynamic})=>{
   if(typeof ctx.body!=='string'||!ctx.body.trim()) return;
