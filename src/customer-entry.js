@@ -1,0 +1,1 @@
+(()=>{const ticket=location.hash.slice(1),form=document.getElementById('entry-form');history.replaceState(null,'',location.pathname);if(form&&/^[a-f0-9]{64}$/.test(ticket)){form.elements.ticket.value=ticket;form.submit()}else{const status=document.getElementById('entry-status');if(status)status.textContent='Acceso inválido o vencido.'}})();
