@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';
 import {createAdmin} from './admin.js';
 import {createStudio} from './studio.js';
-import {createConnectionState,attachConnection} from './connection.js';
+import {createConnectionState,attachConnection,startWhatsAppProvider} from './connection.js';
 const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
@@ -9,7 +9,8 @@ let database;
 const studio=createStudio({store:{load:()=>database.loadStudio(),save:(c,s)=>database.saveStudio(c,s)},onChange:value=>{state.ai=value}});
 const db={
  async stats(){if(state.database!=='ok')throw Error('Database unavailable');return database.stats()},
- async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()}
+ async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()},
+ async contacts(){if(state.database!=='ok')throw Error('Database unavailable');return database.contacts()}
 };
 const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot(),studio});
 const server=createServer(async(req,res)=>{
@@ -45,9 +46,11 @@ async function initialize(){
    catch{await flowDynamic('No puedo responder en este momento. Intenta más tarde.')}
    finally{active--}
   });
-  const provider=createProvider(BaileysProvider);
+  const provider=createProvider(BaileysProvider,{name:'bot',usePairingCode:false});
   attachConnection(provider,connection);
-  await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()});
+  await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()},{logs:{notices:false}});
+  await startWhatsAppProvider(provider);
+  console.log('WhatsApp socket started; awaiting pairing or restored session');
   state.bot='initialized';console.log('Messaging engine initialized');
  }catch(e){connection.disconnected();state.bot='unavailable';console.error('Messaging initialization failed:',e?.code||e?.name||'unknown')}
 }

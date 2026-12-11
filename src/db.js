@@ -37,6 +37,7 @@ export function createDatabase(url=process.env.DATABASE_URL){
     async initStudio(){await pool.query("CREATE TABLE IF NOT EXISTS public.knj_ai_settings (id integer PRIMARY KEY CHECK(id=1), config jsonb NOT NULL, secret text NOT NULL)")},
     async loadStudio(){const {rows}=await pool.query("SELECT config,secret FROM public.knj_ai_settings WHERE id=1");return rows[0]},
     async saveStudio(config,secret){await pool.query("INSERT INTO public.knj_ai_settings(id,config,secret) VALUES(1,$1,$2) ON CONFLICT(id) DO UPDATE SET config=excluded.config,secret=excluded.secret",[JSON.stringify(config),secret])},
+    async contacts(){const {rows}=await pool.query("SELECT contact_id,count(*)::text AS messages,max(created_at) AS last_seen FROM public.knj_bot_messages GROUP BY contact_id ORDER BY last_seen DESC LIMIT 200");return rows},
     async health(){await pool.query('SELECT 1')},
     async close(){await pool.end()}
   };
