@@ -78,6 +78,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
   }
   if(!data){redirect(res,'/login');return true}
   if(data.portal){
+   Object.assign(pageContext.getStore(),{csrf:data.csrf});
    if(env.SAAS_ADMIN_ENABLED!=='true'||!commercial?.ready()){html(res,503,page('Acceso','Portal no disponible'));return true}
    if(path==='/logout'&&req.method==='POST'){const form=await readForm(req);if(form.get('csrf')!==data.csrf){html(res,403,page('Acceso','Solicitud rechazada'));return true}sessions.delete(id);redirect(res,'/login',{'Set-Cookie':cookieName+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'});return true}
    if(!['/customer-portal','/customer-bot','/customer-inbox'].includes(path)){redirect(res,'/customer-portal');return true}
@@ -87,6 +88,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
    if(req.method==='POST'){try{const form=await readForm(req),row=rows.find(r=>String(r.bot_id)===form.get('bot'));if(form.get('csrf')!==data.csrf||!row?.last_seen||!customerUrl(row.domain))throw Error();const ticket=newBotToken();if(!await commercial.issueLoginTicket(tokenHash(ticket),row.bot_id,data.email,String(row.revision)))throw Error();redirect(res,'https://'+row.domain+'/customer-entry#'+ticket);return true}catch{html(res,400,page('Acceso','<p>No se pudo acceder al bot. <a href="/customer-portal">Volver</a></p>'));return true}}
    if(req.method!=='GET'){html(res,405,page('Acceso','Método no permitido'));return true}html(res,200,page('Mis bots',portalView(rows,data.csrf)));return true
   }
+  Object.assign(pageContext.getStore(),{csrf:data.csrf});
   if(data.remote){const member=await remoteAccounts?.check(data.email,undefined,data.revision);if(!member||member.role!==data.role){sessions.delete(id);redirect(res,'/login');return true}}
   else if(data.role!=='owner'){let member;try{if(team?.ready())member=await team.get(data.email)}catch{}if(!member?.enabled||member.role!==data.role||String(member.revision)!==data.revision){sessions.delete(id);redirect(res,'/login');return true}}
   Object.assign(pageContext.getStore(),{role:data.role,csrf:data.csrf,path,commerce:subscription(env).commerce,central:env.SAAS_ADMIN_ENABLED==='true'});
