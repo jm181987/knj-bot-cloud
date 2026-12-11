@@ -79,6 +79,9 @@ export function createDatabase(url=process.env.DATABASE_URL){
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_workspace (id integer PRIMARY KEY CHECK(id=1),knowledge text NOT NULL DEFAULT '')");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_chat_reads (contact_id text PRIMARY KEY,last_id bigint NOT NULL)");
     },
+    async initBinding(){await pool.query("CREATE TABLE IF NOT EXISTS public.knj_bot_binding (id integer PRIMARY KEY CHECK(id=1),url text NOT NULL,secret text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now())")},
+    async loadBinding(){return (await pool.query("SELECT url,secret FROM public.knj_bot_binding WHERE id=1")).rows[0]},
+    async saveBinding(v,replace=false){await pool.query("INSERT INTO public.knj_bot_binding(id,url,secret) VALUES(1,$1,$2) ON CONFLICT(id) "+(replace?"DO UPDATE SET url=excluded.url,secret=excluded.secret,updated_at=now()":"DO NOTHING"),[v.url,v.secret])},
     async initSubscription(){await pool.query("CREATE TABLE IF NOT EXISTS public.knj_usage_monthly (period text PRIMARY KEY,replies bigint NOT NULL DEFAULT 0)")},
     async usage(period){const {rows}=await pool.query("SELECT replies FROM public.knj_usage_monthly WHERE period=$1",[period]);return Number(rows[0]?.replies||0)},
     async reserveReply(period,limit){const r=await pool.query("INSERT INTO public.knj_usage_monthly(period,replies) SELECT $1,1 WHERE $2::bigint IS NULL OR $2>0 ON CONFLICT(period) DO UPDATE SET replies=knj_usage_monthly.replies+1 WHERE $2::bigint IS NULL OR knj_usage_monthly.replies<$2 RETURNING replies",[period,limit]);return r.rowCount>0},

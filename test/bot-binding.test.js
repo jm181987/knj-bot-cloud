@@ -1,0 +1,5 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {sealBinding,openBinding,initializeBinding} from '../src/bot-binding.js';
+const key='a'.repeat(64),binding={url:'https://central.example.com',token:'b'.repeat(64)};
+test('binding encrypted, origin authenticated and wrong key rejected',()=>{const row=sealBinding(binding,key);assert.notEqual(row.secret,binding.token);assert.deepEqual(openBinding(row,key),binding);assert.throws(()=>openBinding({...row,url:'https://other.example.com'},key));assert.throws(()=>openBinding(row,'c'.repeat(64)))});
+test('legacy environment imported once and database takes precedence',async()=>{let row;const db={initBinding:async()=>{},loadBinding:async()=>row,saveBinding:async v=>{row=v}};assert.deepEqual(await initializeBinding(db,{AI_SETTINGS_KEY:key,SAAS_CONTROL_URL:binding.url,SAAS_BOT_TOKEN:binding.token}),binding);assert.deepEqual(await initializeBinding(db,{AI_SETTINGS_KEY:key}),binding);await assert.rejects(initializeBinding(db,{}))});
+test('unmanaged deployment has no binding',async()=>{assert.equal(await initializeBinding({initBinding:async()=>{},loadBinding:async()=>null},{}),null)});

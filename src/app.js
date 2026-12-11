@@ -1,3 +1,4 @@
+import {initializeBinding} from './bot-binding.js';
 import {createEntitlements,validToken,tokenHash} from './entitlements.js';
 import {subscription,period} from './subscription.js';
 import {selectFlow} from './flows.js';
@@ -15,7 +16,10 @@ const connection=createConnectionState();
 const state={database:'starting',bot:'starting',ai:'disabled'};
 let database,whatsapp,inboxReady=false,workspaceReady=false,teamReady=false,mediaReady=false;
 let commercialReady=false,usageReady=false;
-const entitlements=createEntitlements();if(entitlements.managed){void entitlements.refresh();const timer=setInterval(()=>void entitlements.refresh(),30000);timer.unref()}
+let entitlementReady=false,entitlementEngine=null;
+const entitlements={current:()=>entitlementReady?entitlementEngine.current():{...subscription(),allowed:false,status:'binding_unavailable',messageLimit:0,userLimit:0}};
+let refreshingBinding=false;async function refreshBinding(){if(refreshingBinding)return;refreshingBinding=true;try{const binding=await initializeBinding(database,process.env);const signature=binding?binding.url+'\n'+binding.token:'';if(!entitlementEngine||signature!==bindingSignature){entitlementEngine=createEntitlements({env:{...process.env,SAAS_CONTROL_URL:binding?.url||'',SAAS_BOT_TOKEN:binding?.token||''}});bindingSignature=signature}await entitlementEngine.refresh();entitlementReady=true}catch{entitlementReady=false;console.error('Bot binding unavailable; automatic replies paused')}finally{refreshingBinding=false}}
+let bindingSignature;
 const usage={ready:()=>usageReady,current:()=>database.usage(period())};
 async function reserveAutomatic(){const s=entitlements.current();if(!s.allowed||!usageReady)return false;return database.reserveReply(period(),s.messageLimit)}
 const commercial={ready:()=>commercialReady,applicationAdd:v=>database.applicationAdd(v),approveApplication:(...v)=>database.approveApplication(...v),applications:()=>database.applications(),applicationStatus:(...v)=>database.applicationStatus(...v),managedBotUpdate:(...v)=>database.managedBotUpdate(...v),managedBots:()=>database.managedBots(),managedBotAdd:(...v)=>database.managedBotAdd(...v),managedBotToggle:(...v)=>database.managedBotToggle(...v),managedBotRotate:(...v)=>database.managedBotRotate(...v),companies:()=>database.companies(),companyAdd:v=>database.companyAdd(v),companyUpdate:(...v)=>database.companyUpdate(...v),companyPayment:v=>database.companyPayment(v),companyPayments:()=>database.companyPayments(),flows:()=>database.flows(),flowAdd:v=>database.flowAdd(v),flowToggle:(...v)=>database.flowToggle(...v),flowDelete:i=>database.flowDelete(i),quoteMulti:(...v)=>database.multiQuoteAdd(...v),quoteMultiList:()=>database.multiQuotes(),quoteMultiGet:i=>database.multiQuote(i),quoteMultiStatus:(...v)=>database.multiQuoteStatus(...v),fields:()=>database.customFields(),fieldAdd:(...v)=>database.customFieldAdd(...v),values:c=>database.customValues(c),valuesSave:(...v)=>database.customSave(...v),list:()=>database.commercialList(),save:(...v)=>database.commercialSave(...v),products:()=>database.products(),productAdd:(...v)=>database.productAdd(...v),productArchive:i=>database.productArchive(i),quotes:()=>database.quotes(),quoteAdd:(...v)=>database.quoteAdd(...v),quoteStatus:(...v)=>database.quoteStatus(...v),activity:(...v)=>database.activity(...v),activities:c=>database.activities(c)};
@@ -59,6 +63,7 @@ async function initialize(){
  try{if(inboxReady){await database.initWorkspace();await database.initRules();await database.initCrmTasks();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
  try{if(workspaceReady){await database.initCommercial();await database.initAdvanced();commercialReady=true;console.log('Commercial CRM ready')}}catch(e){console.error('Commercial CRM initialization failed:',e?.code||e?.name||'unknown')}
+ await refreshBinding();const bindingTimer=setInterval(()=>void refreshBinding(),30000);bindingTimer.unref();
  try{await database.initSubscription();usageReady=true;console.log('Subscription usage ready')}catch(e){console.error('Usage initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady)await database.repairIdentities()}catch(e){console.error('Contact repair failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
