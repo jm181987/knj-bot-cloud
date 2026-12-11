@@ -1,3 +1,4 @@
+import {conversationTurns,createContactQueue} from './conversation.js';
 import {mediaInfo,downloadBounded,interpret,hasMedia} from './media.js';
 import {createServer} from 'node:http';
 import {matchRule,buildContext} from './workspace.js';
@@ -53,7 +54,7 @@ async function initialize(){
  try{
   const {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS}=await import('@builderbot/bot');
   const {BaileysProvider}=await import('@builderbot/provider-baileys');
-  let active=0;
+  let active=0;const replies=createContactQueue({onError:()=>console.error('Queued reply failed')});
   // The persisted live socket event is the only automatic reply trigger.
   const flow=addKeyword(EVENTS.WELCOME).addAction(async()=>{});
   async function replyText(m){
@@ -61,7 +62,7 @@ async function initialize(){
    const contact=m.contact;
    console.log('WhatsApp incoming text persisted');
    if(await database.chatMode(contact)){console.log('Reply skipped: human mode');return}
-   if(active>=4){console.warn('Reply skipped: concurrency limit');return}
+   while(active>=4)await new Promise(r=>setTimeout(r,100));
    active++;
    try{
     let answer;
@@ -69,8 +70,8 @@ async function initialize(){
     if(answer)console.log('Reply source: automation rule');
     else{
      console.log('Reply source:',studio.view().enabled?'AI gateway':'configured fallback');
-     const history=workspaceReady?await database.chatHistory(contact,mediaReady):[];
-     const context=workspaceReady?buildContext(history.filter(r=>r.external_id!==m.id),await database.knowledge(),m.body):m.body;
+     const history=await database.replyHistory(contact,mediaReady,m.id);
+     const context=conversationTurns(history,workspaceReady?await database.knowledge():'',m.body,m.id);
      answer=await studio.reply(context);
      console.log('Reply generated successfully');
     }
@@ -85,13 +86,13 @@ async function initialize(){
   whatsapp=provider;
   attachConnection(provider,connection);
   attachHistory(provider,(m,source)=>inboxReady?database.chatEvent(m.contact,m.direction,m.body,source,m.id,m.date):false,async(m,raw)=>{
-   if(!hasMedia(raw))return replyText(m);
+   if(!hasMedia(raw)){if(m.direction==='in'&&!replies.push(m.contact,()=>replyText(m)))console.warn('Reply queue full');return}
    const info=mediaInfo(raw);if(!mediaReady||!info){console.warn('Media skipped: unsupported format, size or storage');return;}
    console.log('Media received:',info.kind);enqueueMedia(async()=>{let stage='download';try{const bytes=await downloadBounded(info);stage='storage';await database.saveMedia(m.id,info,bytes);console.log('Media stored:',info.kind,bytes.length);
     if(m.direction!=='in')return;if(process.env.AI_MEDIA_ENABLED!=='true'||!studio.view().enabled){console.log('Media AI disabled: check AI_MEDIA_ENABLED and gateway');return}if(await database.chatMode(m.contact)){console.log('Media reply skipped: human mode');return}stage='interpretation';
     const context=workspaceReady?buildContext(await database.chatHistory(m.contact),await database.knowledge(),m.body):m.body;
     const result=await interpret(info,bytes,studio,context);console.log('Media interpreted:',info.kind);await database.mediaInterpretation(m.id,result);
-    let answer=result;if(info.kind==='audio'){console.log('Audio transcription completed');const history=workspaceReady?await database.chatHistory(m.contact):[];answer=workspaceReady?matchRule(await database.rules(),result):null;if(!answer)answer=await studio.reply(workspaceReady?buildContext(history.filter(r=>r.external_id!==m.id),await database.knowledge(),result):result)}
+    let answer=result;if(info.kind==='audio'){console.log('Audio transcription completed');const history=await database.replyHistory(m.contact,mediaReady,m.id);answer=workspaceReady?matchRule(await database.rules(),result):null;if(!answer)answer=await studio.reply(conversationTurns(history,workspaceReady?await database.knowledge():'',result,m.id))}
     if(await database.chatMode(m.contact)||connection.snapshot().status!=='connected')return;
     const sent=await provider.sendMessage(m.contact,answer,{});await database.chatEvent(m.contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
    }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Media processing failed:',stage,/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}});
