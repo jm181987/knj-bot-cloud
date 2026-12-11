@@ -13,6 +13,7 @@
   "dependencies": {
     "@builderbot/bot": "latest",
     "@builderbot/provider-baileys": "latest",
-    "pg": "^8.16.3"
+    "pg": "^8.16.3",
+    "qrcode": "^1.5.4"
   }
 }

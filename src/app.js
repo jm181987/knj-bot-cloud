@@ -1,5 +1,7 @@
 import {createServer} from 'node:http';
 import {createAdmin} from './admin.js';
+import {createConnectionState,attachConnection} from './connection.js';
+const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
 let database;
@@ -7,7 +9,7 @@ const db={
  async stats(){if(state.database!=='ok')throw Error('Database unavailable');return database.stats()},
  async recent(){if(state.database!=='ok')throw Error('Database unavailable');return database.recent()}
 };
-const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state})});
+const admin=createAdmin({db,aiEnabled:!!(process.env.AI_GATEWAY_URL?.trim()&&process.env.AI_GATEWAY_KEY?.trim()),status:()=>({...state}),connection:()=>connection.snapshot()});
 const server=createServer(async(req,res)=>{
  try{
   const path=new URL(req.url,'http://localhost').pathname;
@@ -43,7 +45,8 @@ async function initialize(){
    finally{active--}
   });
   const provider=createProvider(BaileysProvider);
+  attachConnection(provider,connection);
   await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()});
   state.bot='initialized';console.log('Messaging engine initialized');
- }catch(e){state.bot='unavailable';console.error('Messaging initialization failed:',e?.code||e?.name||'unknown')}
+ }catch(e){connection.disconnected();state.bot='unavailable';console.error('Messaging initialization failed:',e?.code||e?.name||'unknown')}
 }
