@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {canAccess,hashPassword,verifyPassword} from '../src/access.js';
+test('roles enforce server-side permissions',()=>{assert.equal(canAccess('agent','/inbox','POST'),true);assert.equal(canAccess('viewer','/inbox','POST'),false);assert.equal(canAccess('agent','/connections','GET'),false);assert.equal(canAccess('agent','/team','POST'),false);assert.equal(canAccess('owner','/team','POST'),true);assert.equal(canAccess(undefined,'/inbox','GET'),false)});
+test('password hashes are salted and verified',async()=>{const p='test-password-123456';const h=await hashPassword(p);assert.notEqual(h,await hashPassword(p));assert.ok(await verifyPassword(p,h));assert.equal(await verifyPassword('wrong',h),false)});

@@ -34,6 +34,16 @@ export function createDatabase(url=process.env.DATABASE_URL){
     async chatHistory(contact){const {rows}=await pool.query("SELECT * FROM public.knj_chat_events WHERE contact_id=$1 ORDER BY created_at DESC,id DESC LIMIT 200",[contact]);return rows.reverse()},
     async chatMode(contact){const {rows}=await pool.query("SELECT manual FROM public.knj_chat_modes WHERE contact_id=$1",[contact]);return rows[0]?.manual===true},
     async setChatMode(contact,manual){await pool.query("INSERT INTO public.knj_chat_modes(contact_id,manual) VALUES($1,$2) ON CONFLICT(contact_id) DO UPDATE SET manual=excluded.manual",[contact,manual])},
+    async initTeam(){
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_team (email text PRIMARY KEY, password_hash text NOT NULL, role text NOT NULL CHECK(role IN ('agent','viewer')), enabled boolean NOT NULL DEFAULT true, revision bigint NOT NULL DEFAULT 1)");
+      await pool.query("CREATE TABLE IF NOT EXISTS public.knj_audit (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, actor text NOT NULL, action text NOT NULL, target text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now())");
+    },
+    async teamList(){const {rows}=await pool.query("SELECT email,role,enabled,revision FROM public.knj_team ORDER BY email LIMIT 200");return rows},
+    async teamGet(email){const {rows}=await pool.query("SELECT * FROM public.knj_team WHERE email=$1",[email]);return rows[0]},
+    async teamSave(email,hash,role){await pool.query("INSERT INTO public.knj_team(email,password_hash,role) VALUES($1,$2,$3) ON CONFLICT(email) DO UPDATE SET password_hash=excluded.password_hash,role=excluded.role,enabled=true,revision=knj_team.revision+1",[email,hash,role])},
+    async teamDisable(email){await pool.query("UPDATE public.knj_team SET enabled=false,revision=revision+1 WHERE email=$1",[email])},
+    async audit(actor,action,target=''){await pool.query("INSERT INTO public.knj_audit(actor,action,target) VALUES($1,$2,$3)",[actor,action,target])},
+    async auditList(){const {rows}=await pool.query("SELECT actor,action,target,created_at FROM public.knj_audit ORDER BY id DESC LIMIT 200");return rows},
     async initWorkspace(){
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_crm (contact_id text PRIMARY KEY,name text NOT NULL DEFAULT '',tags jsonb NOT NULL DEFAULT '[]',notes text NOT NULL DEFAULT '',stage text NOT NULL DEFAULT 'nuevo')");
       await pool.query("CREATE TABLE IF NOT EXISTS public.knj_rules (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,keyword text NOT NULL,answer text NOT NULL)");

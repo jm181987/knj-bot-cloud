@@ -1,0 +1,8 @@
+import {randomBytes,scrypt,timingSafeEqual} from 'node:crypto';
+import {promisify} from 'node:util';
+const derive=promisify(scrypt);
+export const roles=['agent','viewer'];
+export function canAccess(role,path,method){if(role==='owner')return true;if(!roles.includes(role))return false;if(['/logout','/dashboard','/inbox','/inbox-data','/assets/inbox.js','/contacts','/crm','/read-chat'].includes(path)){if(method==='GET')return true;return method==='POST'&&(path==='/logout'||path==='/read-chat'||(role==='agent'&&['/inbox','/crm'].includes(path)))}return false}
+export function normalizeEmail(value){const email=String(value||'').trim().toLowerCase();if(email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email))throw Error('Invalid email');return email}
+export async function hashPassword(password){if(typeof password!=='string'||password.length<16||password.length>256)throw Error('Invalid password length');const salt=randomBytes(32);return salt.toString('hex')+':'+(await derive(password,salt,64)).toString('hex')}
+export async function verifyPassword(password,hash){if(typeof password!=='string'||password.length>256||!/^([a-f0-9]{64}):([a-f0-9]{128})$/.test(hash||''))return false;const [salt,key]=hash.split(':');return timingSafeEqual(await derive(password,Buffer.from(salt,'hex'),64),Buffer.from(key,'hex'))}

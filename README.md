@@ -50,3 +50,6 @@ Actualización autenticada cada 3 segundos sin recargar el formulario; historial
 
 ## Workspace
 CRM editable (nombre, etiquetas, notas, etapas), reglas de coincidencia de texto, conocimiento de referencia y contexto reciente, contadores de mensajes sin leer. Migraciones automáticas y una sola instancia administrativa. No es un constructor gráfico ni aislamiento multiempresa. No envía campañas masivas. Los conocimientos se comparten con el gateway al responder.
+
+## Equipo y permisos
+El propietario definido por ADMIN_EMAIL/ADMIN_PASSWORD puede gestionar miembros en /team. Los roles agente y consulta comparten el espacio actual, no son empresas independientes. El servidor valida el rol en cada petición y revoca sesiones al desactivar o actualizar cuentas. Las contraseñas se guardan con scrypt y sal aleatoria. /audit muestra cambios de cuentas; no es auditoría integral. Migraciones automáticas. No se exponen QR ni credenciales a miembros. Los enlaces de administración pueden aparecer en la navegación de miembros, pero el servidor los bloquea.
