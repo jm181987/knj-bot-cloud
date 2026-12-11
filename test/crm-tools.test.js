@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {parseContacts,reportRows} from '../src/crm-tools.js';
+test('imports international contacts and rejects duplicates',()=>{assert.deepEqual(parseContacts('telefono;nombre;etiquetas\n+598 91234567;Ana;cliente'),[{contact:'59891234567@s.whatsapp.net',name:'Ana',tags:['cliente']}]);assert.throws(()=>parseContacts('telefono;nombre;etiquetas\n59891234567;A;\n59891234567;B;'))});
+test('reports preserve separate currencies',()=>{const r=reportRows([{stage:'ganado',currency:'USD',value_cents:'100'},{stage:'ganado',currency:'UYU',value_cents:'200'}]).find(x=>x.stage==='ganado');assert.equal(r.USD,100n);assert.equal(r.UYU,200n)});

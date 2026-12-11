@@ -92,3 +92,6 @@ The assistant page now has a draft editor and asynchronous test conversation wit
 
 ## Rules and knowledge retrieval
 Rules support exact, contains and starts-with matching, priority, editing and pause/resume. Existing rules retain their previous contains behavior and default priority. Text conversation and preview select relevant excerpts from the full saved knowledge using lightweight lexical ranking, up to 3500 characters. No external vector database is required. This is not semantic search or document ingestion. Existing multimedia context remains separately bounded.
+
+## CRM import and reporting
+Import up to 500 international phone contacts through /crm-tools using semicolon-delimited text with header telefono;nombre;etiquetas. Existing profiles are not overwritten, and no WhatsApp messages are sent. Imported contacts appear in the CRM even without chat history. Reports aggregate contact stages and estimated opportunity values separately by currency; conversion is won/(won+lost). The board and current export still use the bounded 200-contact list. See docs/tenant-deployment.md for a phased isolated-company deployment pattern (not shared multi-tenancy).

@@ -1,0 +1,5 @@
+# Isolated company deployment (phase 1)
+
+Deploy one separate Coolify resource per company. Each resource must have its own domain, PostgreSQL database and restricted database user, unique ADMIN_EMAIL/ADMIN_PASSWORD, AI_SETTINGS_KEY and WhatsApp runtime volume. Never reuse DATABASE_URL or bot_data across companies. Keep databases private and use verified TLS. Coolify's external network is shared: this is not strong network isolation between mutually untrusted tenants. Use distinct hosts or dedicated networks/firewall policies for stronger isolation. Do not grant tenant users Coolify or database administrator access. 
+
+The existing compose remains unchanged. Create a new resource from the repository, set the company-specific domain and environment, verify /ready, sign in, then pair the company phone. Back up database and runtime volume separately. Do not copy the current WhatsApp session. This is a deployment pattern, not a shared multi-tenant application, automated provisioning, billing or global admin.
