@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {brandMetadata,brandMark,validateBrandImage} from '../src/branding.js';
+test('public social metadata is canonical and does not contain private panel details',()=>{const h=brandMetadata({brand:{logo:'a',social:'b'},env:{SAAS_PUBLIC_URL:'https://bots.knjpro.site'}});assert.match(h,/https:\/\/bots\.knjpro\.site\/brand\/social\?v=b/);assert.match(h,/noindex,nofollow/);assert.match(h,/rel="icon"/);assert.match(brandMark({brand:{logo:'a'}}),/\/brand\/logo\?v=a/)});
+test('branding accepts raster images only',()=>{assert.throws(()=>validateBrandImage('logo','image/svg+xml',Buffer.alloc(100)));assert.throws(()=>validateBrandImage('logo','image/png',Buffer.alloc(100)))});
