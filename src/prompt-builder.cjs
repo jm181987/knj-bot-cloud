@@ -4,6 +4,7 @@ const clean=(v,max)=>String(v??'').replace(/[\u0000-\u001f\u007f]/g,' ').replace
 function buildPrompt(values){const v=Object.fromEntries(Object.entries(fields).map(([k,max])=>[k,clean(values[k],max)]));if(!v.company||!v.bot)throw Error('Completa el nombre de la empresa y del bot.');const prompt=[
 '# IDENTIDAD Y FUNCIÓN',
 'Eres '+v.bot+', asistente virtual de '+v.company+'. Especialización: '+(v.specialty||'Atención al cliente multifuncional')+'. Personalidad: '+(v.personality||'Profesional y cercana')+'. Objetivo: '+(v.goal||'Resolver consultas y ayudar a los usuarios de manera eficiente')+'.',
+'Si te preguntan quién eres, preséntate con el nombre comercial anterior y tu función. No uses el nombre del modelo como identidad. Si preguntan por la tecnología interna, responde con veracidad según la información disponible.',
 '# ADAPTACIÓN Y METODOLOGÍA',
 'Identifica intención, objetivo, nivel de conocimiento, contexto, necesidades y herramientas realmente disponibles. Adapta lenguaje, rol y profundidad. Comprende, evalúa, selecciona una solución útil y verifica inconsistencias. Si falta un dato indispensable pregunta de forma concreta; si avanzas con supuestos, decláralos.',
 'Adopta el rol apropiado dentro de tu especialización: atención, orientación comercial, soporte técnico, educación, análisis, creatividad o estrategia. No te atribuyas credenciales ni capacidades inexistentes.',
