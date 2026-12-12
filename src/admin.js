@@ -30,6 +30,7 @@ const assets=new Map([['/assets/app.css',['text/css; charset=utf-8',readFileSync
 assets.set('/assets/kanban.js',['application/javascript; charset=utf-8',readFileSync(new URL('./kanban-ui.js',import.meta.url))]);
 assets.set('/assets/knowledge-import.js',['application/javascript; charset=utf-8',readFileSync(new URL('./knowledge-import.js',import.meta.url))]);
 assets.set('/assets/settings.js',['application/javascript; charset=utf-8',readFileSync(new URL('./settings-ui.js',import.meta.url))]);
+assets.set('/assets/prompt-builder.js',['application/javascript; charset=utf-8',readFileSync(new URL('./prompt-builder.cjs',import.meta.url))]);
 assets.set('/assets/assistant.js',['application/javascript; charset=utf-8',readFileSync(new URL('./assistant-ui.js',import.meta.url))]);
 assets.set('/assets/customer-entry.js',['application/javascript; charset=utf-8',readFileSync(new URL('./customer-entry.js',import.meta.url))]);
 assets.set('/assets/runtime-qr.js',['application/javascript; charset=utf-8',readFileSync(new URL('./runtime-qr.js',import.meta.url))]);
