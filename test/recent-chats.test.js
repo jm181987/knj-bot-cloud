@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {recentChats,chatList} from '../src/recent-chats.js';import {inboxView} from '../src/customer-inbox.js';
+const contacts=[{contact:'123@lid',name:'Ana',body:'Hola',direction:'in',created_at:'2026-12-12T12:00:00Z'}];
+test('recent chats use named contact and scoped route',()=>{assert.match(recentChats(contacts,7,true),/runtime-conversations\?bot=7&amp;contact=123%40lid/);assert.match(chatList(contacts,'/customer-inbox?bot=7'),/Ana/);assert.match(chatList(contacts,'/customer-inbox?bot=7'),/Cliente: Hola/)});
+test('central inbox read only and searchable',()=>{const html=inboxView({bot:7,role:'viewer',contacts,messages:[],contact:'123@lid',central:true});assert.match(html,/tenant-chat-search/);assert.match(html,/Vista de supervisión/);assert.doesNotMatch(html,/name="body"/)});
