@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {usageLevel,planUsage,usageMeter} from '../src/plan-usage.js';
+test('thresholds and zero quota',()=>{assert.equal(usageLevel(79,100),'normal');assert.equal(usageLevel(80,100),'warning');assert.equal(usageLevel(90,100),'critical');assert.equal(usageLevel(100,100),'exhausted');assert.equal(usageLevel(0,0),'exhausted');assert.equal(planUsage({id:1,used:120,reply_limit:100}).remaining,0)});
+test('exhausted notice distinguishes manual and automatic',()=>{const html=usageMeter({id:1,used:100,reply_limit:100});assert.match(html,/Límite alcanzado/);assert.match(html,/atención manual/);assert.match(html,/100% utilizado/)});
