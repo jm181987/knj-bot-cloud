@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {manifest,appleIcon,iconVersion,worker} from '../src/pwa.js';
+test('mobile uses official version and does not prefer generic maskable icon',()=>{const b={app512:'official',app180:'apple'};const m=manifest(b);assert.equal(m.id,'/');assert.equal(m.icons.length,2);assert.ok(m.icons.every(i=>i.purpose==='any'&&i.src.includes('official')));assert.match(appleIcon(b),/apple/);assert.notEqual(iconVersion(b),iconVersion({app512:'next'}));assert.match(worker.toString(),/knj-pwa-public-v2/)});
