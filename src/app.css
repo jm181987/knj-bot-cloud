@@ -137,3 +137,32 @@ label input[type=checkbox],label input[type=radio]{flex:0 0 auto;margin:0}
 @media(max-width:350px){.topbar button{font-size:.72rem;padding:.4rem .45rem}.premium-metrics{grid-template-columns:1fr}}
 
 .customer-alerts{position:fixed;inset:auto 1rem 1rem auto;z-index:70;display:grid;gap:.65rem;width:min(25rem,calc(100vw - 2rem));pointer-events:none}.message-toast{position:relative;background:var(--surface);border:1px solid var(--line);border-inline-start:3px solid var(--success);border-radius:.85rem;box-shadow:0 10px 35px #0007;padding:1rem 3rem 1rem 1rem;pointer-events:auto;min-width:0}.message-toast strong,.message-toast small{display:block}.message-toast small{color:var(--success);font-size:.75rem}.message-toast p{color:var(--ink);margin:.35rem 0;overflow-wrap:anywhere;white-space:pre-wrap;max-height:4.6em;overflow:hidden}.message-toast a{font-size:.85rem;font-weight:700}.message-toast .toast-close{position:absolute;right:.55rem;top:.55rem;min-height:32px;min-block-size:32px;width:32px;padding:0;font-size:1.25rem}#alert-sound{flex:0 0 auto}@media(max-width:650px){.customer-alerts{inset:auto .75rem .75rem auto;width:calc(100vw - 1.5rem)}#alert-sound{font-size:.75rem;padding:.45rem .6rem}}@media(prefers-reduced-motion:no-preference){.message-toast{animation:knj-enter .2s ease-out both}}
+
+/* Mobile workspace: single-pane inbox, compact header and safe scrolling. */
+.mobile-chat-back{display:none}
+@media(max-width:850px){
+ .shell,main,.card,.tenant-inbox,.tenant-thread{min-width:0;max-width:100%}
+ main{padding:.8rem}
+ .topbar{display:flex;flex-wrap:wrap;gap:.35rem;padding:.6rem .7rem}
+ .topbar .section-name{order:8;flex:1 0 100%;white-space:normal}
+ .topbar .account{display:none}
+ .topbar button{font-size:.75rem;min-height:40px;padding:.45rem .55rem}
+ .topbar .topbar-logout{margin-inline-start:auto}
+ .tenant-inbox{display:block}
+ .tenant-inbox.has-contact #tenant-contacts{display:none}
+ .tenant-inbox:not(.has-contact) .tenant-thread{display:none}
+ .tenant-inbox #tenant-contacts{max-height:none;overflow:visible}
+ .mobile-chat-back{display:inline-flex;min-height:40px;align-items:center;margin-bottom:.5rem}
+ .tenant-messages{max-height:48dvh;min-height:10rem;overscroll-behavior:contain}
+ .tenant-message{max-width:94%}
+ .tenant-thread form textarea{font-size:16px}
+ .tenant-thread form button{width:100%}
+ .settings-grid,.assistant-workspace,.saas-form-grid,.flow-branches{grid-template-columns:minmax(0,1fr)}
+ .card .scroll{max-width:100%;overflow-x:auto}
+ .card table{min-width:30rem}
+ .action-row{flex-wrap:wrap}
+ .action-row button{flex:1 1 8rem}
+ input:not([type=checkbox]):not([type=radio]),textarea,select{font-size:16px}
+ .customer-alerts{bottom:max(.75rem,env(safe-area-inset-bottom))}
+}
+@media(max-width:380px){.premium-metrics{grid-template-columns:1fr}.topbar button{font-size:.7rem;padding:.4rem}.topbar .topbar-logout{margin-inline-start:0}.card{padding:.8rem}}

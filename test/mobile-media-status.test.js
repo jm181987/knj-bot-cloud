@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {inboxView} from '../src/customer-inbox.js';import {analyzeTenantMedia} from '../src/tenant-media.js';
+test('mobile selected chat and diagnostics',()=>{const html=inboxView({bot:'1',role:'agent',contacts:[],messages:[{direction:'in',body:'[Audio]',created_at:'2026-01-01',media_status:'queued'}],contact:'123@lid',csrf:'x'});assert.match(html,/tenant-inbox has-contact/);assert.match(html,/list=1/);assert.match(html,/En cola/)});
+test('download errors have actionable code',async()=>{await assert.rejects(analyzeTenantMedia({info:{kind:'image'},studio:{view:()=>({mediaEnabled:true,enabled:true,hasKey:true})},downloadFile:async()=>{throw Error('failed')}}),{code:'MEDIA_DOWNLOAD_FAILED'})});
