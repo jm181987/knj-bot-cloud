@@ -197,3 +197,5 @@ label input[type=checkbox],label input[type=radio]{flex:0 0 auto;margin:0}
 .profit-warning{color:#d19a47;font-weight:650}
 
 .company-usage .premium-metrics{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}.company-usage .premium-metric strong{font-size:clamp(1rem,2vw,1.4rem)}
+
+#pwa-offline{background:#3b3020;color:#ffe3ab;padding:.6rem 1rem;text-align:center;font-size:.82rem}#pwa-offline[hidden],#pwa-install[hidden],#pwa-update[hidden]{display:none}#pwa-help{width:min(90vw,440px);padding:24px;border-radius:20px;background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:0 0 30px #7768d52e}#pwa-help::backdrop{background:#000a;backdrop-filter:blur(5px)}@media(display-mode:standalone){.topbar{padding-top:max(.65rem,env(safe-area-inset-top))}.shell{padding-bottom:env(safe-area-inset-bottom)}}

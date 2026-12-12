@@ -1,3 +1,4 @@
+import {manifest,icons,worker,offline,offlineCSS} from './pwa.js';
 import {profitabilityView,economicsInput,rateInput,decimal} from './profitability.js';
 import {brandMark,brandingView,validateBrandImage} from './branding.js';
 import {upgradeManagementInput,upgradeInbox} from './upgrade-inbox.js';
@@ -29,7 +30,7 @@ import {crmInput,ruleInput,stages} from './workspace.js';
 import {canAccess,normalizeEmail,hashPassword,verifyPassword,roles} from './access.js';
 import {randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const html=(res,status,body)=>{res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src data: 'self'; media-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});res.end(body)};
+const html=(res,status,body)=>{res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src data: 'self'; media-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});res.end(body)};
 import {page,pageContext} from './layout.js';
 import {readFileSync} from 'node:fs';
 const assets=new Map([['/assets/app.css',['text/css; charset=utf-8',readFileSync(new URL('./app.css',import.meta.url))]],['/assets/app.js',['application/javascript; charset=utf-8',readFileSync(new URL('./app-ui.js',import.meta.url))]]]);
@@ -43,6 +44,7 @@ assets.set('/assets/runtime-qr.js',['application/javascript; charset=utf-8',read
 assets.set('/assets/customer-inbox.js',['application/javascript; charset=utf-8',readFileSync(new URL('./customer-inbox-ui.js',import.meta.url))]);
 assets.set('/assets/customer-alerts.js',['application/javascript; charset=utf-8',readFileSync(new URL('./customer-alerts.js',import.meta.url))]);
 assets.set('/assets/branding.js',['application/javascript; charset=utf-8',readFileSync(new URL('./branding-ui.js',import.meta.url))]);
+assets.set('/assets/pwa.js',['application/javascript; charset=utf-8',readFileSync(new URL('./pwa-ui.js',import.meta.url))]);
 const cookieName='__Host-knj_session';
 const ttl=8*3600000;
 const redirect=(res,path,headers={})=>{res.writeHead(303,{Location:path,'Cache-Control':'no-store',...headers});res.end()};
@@ -59,6 +61,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
  const signupGuard=createSignupGuard();
  async function handle(req,res){
   const path=new URL(req.url,'http://localhost').pathname;
+  if(['GET','HEAD'].includes(req.method)&&(path==='/manifest.webmanifest'||path==='/service-worker.js'||path.startsWith('/pwa/'))){let body,type;const icon=path.match(/^\/pwa\/icon-(180|192|512)\.png$/);if(path==='/manifest.webmanifest'){body=JSON.stringify(manifest(await brandVersions()));type='application/manifest+json; charset=utf-8'}else if(path==='/service-worker.js'){body=worker;type='application/javascript; charset=utf-8'}else if(path==='/pwa/offline'){body=offline;type='text/html; charset=utf-8'}else if(path==='/pwa/offline.css'){body=offlineCSS;type='text/css; charset=utf-8'}else if(icon||path==='/pwa/maskable-512.png'){const size=icon?Number(icon[1]):512;body=icons.get(size);type='image/png';if(icon&&commercial?.ready()){try{const a=await multibot.tenant('brandAsset','app'+size);if(a?.mime==='image/png')body=a.content}catch{}}}else return false;res.writeHead(200,{'Content-Type':type,'Cache-Control':path==='/service-worker.js'||path==='/manifest.webmanifest'?'no-cache':'public, max-age=300','X-Content-Type-Options':'nosniff',...(path==='/service-worker.js'?{'Service-Worker-Allowed':'/','Content-Security-Policy':"default-src 'self'; connect-src 'self'"}:{}),...(path==='/pwa/offline'?{'Content-Security-Policy':"default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'"}:{})});res.end(req.method==='HEAD'?undefined:body);return true}
   if(assets.has(path)&&['GET','HEAD'].includes(req.method)){const [type,body]=assets.get(path);res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff'});res.end(req.method==='HEAD'?undefined:body);return true}
   if(['/brand/logo','/brand/social'].includes(path)&&['GET','HEAD'].includes(req.method)){let asset;try{if(commercial?.ready())asset=await multibot.tenant('brandAsset',path.split('/').at(-1))}catch{}if(!asset){res.writeHead(404,{'Cache-Control':'no-store'});res.end();return true}res.writeHead(200,{'Content-Type':asset.mime,'Content-Length':asset.content.length,'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'"});res.end(req.method==='HEAD'?undefined:asset.content);return true}
   if(!['/login','/dashboard','/logout','/connections','/ai-studio','/contacts','/inbox','/inbox-data','/assets/inbox.js','/crm','/automation','/knowledge','/read-chat','/team','/audit','/media','/sales','/crm-export','/crm-tools','/crm-advanced','/quote-pdf','/knowledge-docs','/integrations','/flows','/knowledge-extract','/companies','/subscription','/managed-bots','/plans','/applications','/superadmin','/my-bot','/client-accounts','/customer-portal','/customer-entry','/customer-bot','/customer-inbox','/customer-workspace','/customer-notifications','/customer-upgrade-request','/runtime-admin','/runtime-conversations','/trash','/telegram-settings','/branding-settings','/profitability'].includes(path))return false;
