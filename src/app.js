@@ -74,6 +74,7 @@ async function initialize(){
  try{if(inboxReady)await database.repairIdentities()}catch(e){console.error('Contact repair failed:',e?.code||e?.name||'unknown')}
  state.ai=studio.view().enabled?'configured':'disabled';
  console.log('AI gateway configuration:',state.ai, 'API key present:',studio.view().hasKey);console.log('Audio transcription configured:',studio.view().transcriptionConfigured,'separate provider:',studio.view().transcriptionSeparate);
+ if(process.env.SAAS_ADMIN_ENABLED==='true'&&process.env.LEGACY_WHATSAPP_ENABLED!=='true'){state.bot=commercialReady&&multi?.ready()?'initialized':'unavailable';console.log('Central SaaS: standalone WhatsApp engine disabled; use tenant instances');return}
  try{
   const {createBot,createProvider,createFlow,addKeyword,MemoryDB,EVENTS}=await import('@builderbot/bot');
   const {BaileysProvider}=await import('@builderbot/provider-baileys');
