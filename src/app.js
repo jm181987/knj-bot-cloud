@@ -1,3 +1,4 @@
+import {startTyping} from './typing-presence.js';
 import {createMultiBot} from './multibot.js';
 import {authenticateAccount} from './central-accounts.js';
 import {initializeBinding} from './bot-binding.js';
@@ -87,9 +88,10 @@ async function initialize(){
    console.log('WhatsApp incoming text persisted');
    if(await database.chatMode(contact)){console.log('Reply skipped: human mode');return}
    while(active>=4)await new Promise(r=>setTimeout(r,100));
-   active++;
+   active++;let stopTyping=()=>{};
    try{
     if(!await reserveAutomatic()){console.log('Automatic reply skipped: subscription or quota');return}
+    stopTyping=startTyping(whatsapp?.vendor,contact,{isActive:()=>connection.snapshot().status==='connected'});
     let answer;
     if(commercialReady)answer=selectFlow(await database.flows(),m.body,await database.contactStage(contact));if(!answer&&workspaceReady)answer=matchRule(await database.rules(),m.body);
     if(answer)console.log('Reply source: automation rule');
@@ -105,7 +107,7 @@ async function initialize(){
     await database.chatEvent(contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
     console.log('WhatsApp reply sent');void integration.event('reply.sent');
    }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Automatic reply failed:',/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}
-   finally{active--}
+   finally{stopTyping();active--}
   }
   const provider=createProvider(BaileysProvider,{name:'bot',usePairingCode:false,syncFullHistory:true,shouldSyncHistoryMessage:()=>true});
   whatsapp=provider;
@@ -114,14 +116,15 @@ async function initialize(){
    if(m.direction==='in')void integration.event('message.received');
    if(!hasMedia(raw)){if(m.direction==='in'&&!replies.push(m.contact,()=>replyText(m)))console.warn('Reply queue full');return}
    const info=mediaInfo(raw);if(!mediaReady||!info){console.warn('Media skipped: unsupported format, size or storage');return;}
-   console.log('Media received:',info.kind);enqueueMedia(async()=>{let stage='download';try{const bytes=await downloadBounded(info);stage='storage';await database.saveMedia(m.id,info,bytes);console.log('Media stored:',info.kind,bytes.length);
+   console.log('Media received:',info.kind);enqueueMedia(async()=>{let stage='download',stopTyping=()=>{};try{const bytes=await downloadBounded(info);stage='storage';await database.saveMedia(m.id,info,bytes);console.log('Media stored:',info.kind,bytes.length);
     if(m.direction!=='in')return;if(process.env.AI_MEDIA_ENABLED!=='true'||!studio.view().enabled){console.log('Media AI disabled: check AI_MEDIA_ENABLED and gateway');return}if(await database.chatMode(m.contact)){console.log('Media reply skipped: human mode');return}stage='interpretation';if(!await reserveAutomatic()){console.log('Media reply skipped: subscription or quota');return}
+    stopTyping=startTyping(provider.vendor,m.contact,{isActive:()=>connection.snapshot().status==='connected'});
     const context=workspaceReady?buildContext(await database.chatHistory(m.contact),await (commercialReady?database.knowledgeContext():database.knowledge()),m.body):m.body;
     const result=await interpret(info,bytes,studio,context);console.log('Media interpreted:',info.kind);await database.mediaInterpretation(m.id,result);
     let answer=result;if(info.kind==='audio'){console.log('Audio transcription completed');const history=await database.replyHistory(m.contact,mediaReady,m.id);answer=workspaceReady?matchRule(await database.rules(),result):null;if(!answer)answer=await studio.reply(conversationTurns(history,workspaceReady?await (commercialReady?database.knowledgeContext():database.knowledge()):'',result,m.id))}
     if(!entitlements.current().allowed||await database.chatMode(m.contact)||connection.snapshot().status!=='connected')return;
     const sent=await provider.sendMessage(m.contact,answer,{});await database.chatEvent(m.contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
-   }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Media processing failed:',stage,/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}});
+   }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Media processing failed:',stage,/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}finally{stopTyping()}});
   },pair=>database.linkContact(pair),c=>database.resolveContact(c),r=>database.saveContactName(r));
   await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()},{logs:{notices:false}});
   await startWhatsAppProvider(provider);
