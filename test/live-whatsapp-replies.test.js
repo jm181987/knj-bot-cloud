@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {createMultiBot} from '../src/multibot.js';
+import {createStudio} from '../src/studio.js';
+test('history followed by live notification generates and sends exactly one response',async()=>{
+ const rows=new Map(),sent=[],calls=[],ev=new EventEmitter();
+ const socket={ev,end(){},sendPresenceUpdate:async()=>{},sendMessage:async(contact,message)=>{sent.push({contact,message});return {key:{id:'out1'}}}};
+ const cfg={id:1,name:'Bot',prompt:'custom',ai_enabled:true};
+ const db={runtimeWanted:async()=>[{id:1}],runtimeSecret:async()=>null,runtimeSecrets:async()=>{},runtimeStatus:async()=>{},tenantNameSave:async()=>{},runtimeConfig:async()=>cfg,runtimeAllowed:async()=>true,runtimeManual:async()=>false,tenantRules:async()=>[],runtimeReserve:async()=>true,tenantKnowledge:async()=>'',runtimeChat:async()=>[...rows.values()],runtimeMessage:async(id,contact,external,direction,body)=>{if(rows.has(external))return false;rows.set(external,{contact,external_id:external,direction,body});return true},runtimeReplyResult:async(id,external,status)=>{rows.get(external).reply_status=status},runtimeClaimLive:async(id,contact,external)=>{const row=rows.get(external);if(row?.contact!==contact||row.reply_status!=='history')return false;row.reply_status='queued';return true}};
+ const studio=createStudio({env:{AI_GATEWAY_URL:'https://example.com/v1',AI_GATEWAY_KEY:'test',AI_MODEL:'model'},request:async(url,opts)=>{calls.push(JSON.parse(opts.body));return new Response(JSON.stringify({choices:[{message:{content:'respuesta'}}]}))}});
+ const bot=createMultiBot({db,key:'a'.repeat(64),sharedAI:studio,load:async()=>({BufferJSON:{replacer:(k,v)=>v,reviver:(k,v)=>v},initAuthCreds:()=>({}),makeWASocket:()=>socket})});
+ await bot.tick();ev.emit('connection.update',{connection:'open'});
+ const msg={key:{remoteJid:'123@lid',id:'in1'},message:{conversation:'hola'}};
+ ev.emit('messages.upsert',{type:'append',messages:[msg]});await new Promise(setImmediate);
+ assert.equal(rows.get('in1').reply_status,'history');assert.equal(sent.length,0);
+ ev.emit('messages.upsert',{type:'notify',messages:[msg,msg]});
+ for(let i=0;i<20&&rows.get('in1').reply_status!=='sent';i++)await new Promise(setImmediate);
+ assert.equal(rows.get('in1').reply_status,'sent');assert.equal(sent.length,1);assert.equal(sent[0].contact,'123@lid');assert.equal(sent[0].message.text,'respuesta');assert.equal(calls.length,1);assert.match(calls[0].messages[0].content,/custom/);
+});
