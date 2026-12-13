@@ -3,6 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 RUN python3 -m venv /opt/piper && /opt/piper/bin/pip install --no-cache-dir piper-tts==1.8.0
 RUN mkdir -p /opt/piper-voices && cd /opt/piper-voices && for f in es_ES-sharvard-medium.onnx es_ES-sharvard-medium.onnx.json MODEL_CARD; do curl -fL --retry 3 -o "$f" "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/sharvard/medium/$f"; done
 RUN set -eu; cd /opt/piper-voices; for v in faber cadu jeff; do for f in pt_BR-$v-medium.onnx pt_BR-$v-medium.onnx.json MODEL_CARD; do target="$f"; if [ "$f" = MODEL_CARD ]; then target="pt_BR-$v-MODEL_CARD"; fi; curl -fL --retry 3 -o "$target" "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/$v/medium/$f"; done; done; grep -qi hifi_tts_92 pt_BR-faber-MODEL_CARD; grep -qi rdh pt_BR-cadu-MODEL_CARD; grep -qi rdh pt_BR-jeff-MODEL_CARD
+RUN set -eu; cd /opt/piper-voices; for f in es_AR-daniela-medium.onnx es_AR-daniela-medium.onnx.json README.md; do target="$f"; if [ "$f" = README.md ]; then target=es_AR-daniela-medium-MODEL_CARD.md; fi; curl -fL --retry 3 -o "$target" "https://huggingface.co/mathigatti/piper-es_AR-daniela-medium/resolve/01e3fe1/$f"; done; grep -qi 'CC BY-SA 4.0' es_AR-daniela-medium-MODEL_CARD.md
 RUN python3 -m venv /opt/whisper && /opt/whisper/bin/pip install --no-cache-dir faster-whisper==1.2.1
 RUN /opt/whisper/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-small', local_dir='/opt/whisper-model')"
 WORKDIR /app
