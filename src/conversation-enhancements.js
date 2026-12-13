@@ -1,3 +1,4 @@
+import {voiceSpeed} from './voice-picker.js';
 // Per-contact batching, bounded by time, message count and total characters.
 export function createBatcher({delay=3000,maxWait=10000,maxItems=8,maxChars=4000,emit}){
  const pending=new Map();
@@ -8,7 +9,7 @@ export function enhancementSettings(v={}){
  const wait=Number(v.batchSeconds??0),hours=Number(v.followupHours??24);
  if(!Number.isInteger(wait)||wait<0||wait>10||!Number.isInteger(hours)||hours<24||hours>168)throw Error('Invalid conversation settings');
  const voice=String(v.voice||'alloy');if(!/^[a-zA-Z0-9_-]{1,40}$/.test(voice))throw Error('Invalid voice');
- return {batchSeconds:wait,voiceEnabled:v.voiceEnabled===true,voiceOnlyAudio:v.voiceOnlyAudio===true,voice,memoryEnabled:v.memoryEnabled===true,followupEnabled:v.followupEnabled===true,followupHours:hours};
+ return {batchSeconds:wait,voiceEnabled:v.voiceEnabled===true,voiceOnlyAudio:v.voiceOnlyAudio===true,voice,voiceSpeed:voiceSpeed(v.voiceSpeed??0.85),memoryEnabled:v.memoryEnabled===true,followupEnabled:v.followupEnabled===true,followupHours:hours};
 }
 export function memoryReference(rows=[]){return rows.filter(r=>r.direction==='in'&&typeof r.body==='string'&&r.body.trim()).map(r=>r.body.slice(0,350)).join('\n').slice(-3000)}
 export const optedOut=text=>/^(?:stop|baja|cancelar|no me (?:escribas|contactes)(?: más)?|no quiero recibir mensajes)[.!\s]*$/i.test(String(text).trim());
