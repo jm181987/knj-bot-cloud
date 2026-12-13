@@ -8,7 +8,7 @@ test('batching is isolated per contact and flushes once',()=>{
  assert.deepEqual(batches,[['hola','precio'],['otro']]);
 });
 test('enhancements default off and enforce limits',()=>{
- assert.deepEqual(enhancementSettings(),{batchSeconds:0,voiceEnabled:false,voice:'alloy',memoryEnabled:false,followupEnabled:false,followupHours:24});
+ assert.deepEqual(enhancementSettings(),{batchSeconds:0,voiceEnabled:false,voiceOnlyAudio:false,voice:'alloy',memoryEnabled:false,followupEnabled:false,followupHours:24});
  assert.throws(()=>enhancementSettings({batchSeconds:11}));assert.throws(()=>enhancementSettings({followupHours:1}));
  assert.equal(optedOut('BAJA'),true);assert.equal(optedOut('precio'),false);
  assert.equal(memoryReference([{direction:'in',body:'prefiere azul'},{direction:'out',body:'inventado'}]),'prefiere azul');
