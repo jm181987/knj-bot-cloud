@@ -9,7 +9,7 @@ COPY package.json ./
 RUN npm install --omit=dev
 COPY src ./src
 RUN find src -name '*.js' -print0 | xargs -0 -n1 node --check && node --input-type=module -e "await import('./src/db.js'); const b=await import('@whiskeysockets/baileys'); if(typeof (b.makeWASocket||b.default)!=='function'||!b.BufferJSON||!b.initAuthCreds||!b.proto?.Message?.AppStateSyncKeyData?.create) throw Error('Baileys v7 exports unavailable')"
-RUN node --input-type=module -e "const {localSpeech}=await import('./src/speech.js'); await localSpeech('Prueba de voz')"
+RUN mkdir -p /app/voice-samples && node --input-type=module -e "const {localSpeech}=await import('./src/speech.js'); const {sampleText}=await import('./src/voice-picker.js'); const {writeFile}=await import('node:fs/promises'); for(const v of ['neural-female','neural-male']) await writeFile('/app/voice-samples/'+v+'.ogg',await localSpeech(sampleText,v))"
 RUN /opt/whisper/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('/opt/whisper-model', device='cpu', compute_type='int8', local_files_only=True)"
 RUN mkdir /app/runtime && chown -R node:node /app
 USER node
