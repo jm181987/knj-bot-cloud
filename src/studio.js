@@ -47,6 +47,7 @@ export function createStudio({env=process.env,store,request=createPublicRequest(
   async replyFor(prompt,message,bot=null,kind='text'){const c=current;if(!c.enabled||!c.key||!c.url)throw Error('Shared AI unavailable');if(typeof prompt!=='string'||prompt.length>5200)throw Error('Invalid prompt');return configureReply({...c,prompt:composePrompt(c.prompt,prompt),fallback,request,onUsage:meter(bot,kind)}).reply(message)},
   async speak(text,voice='alloy',bot=null){
    const c=current;if(!c.enabled||!c.key||!c.url)throw fail('AI_DISABLED');
+   if(['neural-female','neural-male'].includes(voice))return localSpeech(text,voice);
    return speechWithFallback(async()=>{const response=await request(c.url.replace(/\/$/,'')+'/audio/speech',{method:'POST',redirect:'error',signal:AbortSignal.timeout(25000),headers:{'Content-Type':'application/json',Authorization:'Bearer '+c.key},body:JSON.stringify({model:env.AI_TTS_MODEL||'tts-1',voice,input:String(text).slice(0,4000),response_format:'opus'})});
    if(!response.ok)throw fail('AI_TTS_HTTP_'+response.status);
    const audio=Buffer.from(await response.arrayBuffer());if(audio.length<4||audio.length>4*1024*1024||audio.subarray(0,4).toString()!=='OggS')throw fail('AI_TTS_FORMAT');
