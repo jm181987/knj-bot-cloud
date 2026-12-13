@@ -259,3 +259,16 @@ label input[type=checkbox],label input[type=radio]{flex:0 0 auto;margin:0}
 @media (max-width:63.99rem) and (display-mode:standalone) {
   .topbar { padding-top:max(.55rem,env(safe-area-inset-top)); }
 }
+
+/* Compact tenant chat workspace */
+.inbox-heading{display:flex;align-items:baseline;justify-content:space-between;gap:.6rem;flex-wrap:wrap}.inbox-heading h1{margin:.2rem 0;font-size:1.35rem}.inbox-heading p{font-size:.8rem;margin:.2rem 0;color:var(--muted)}
+.tenant-inbox{gap:0;border:1px solid var(--line);border-radius:.8rem;overflow:hidden;background:var(--surface);height:clamp(24rem,calc(100dvh - 11rem),65rem);grid-template-columns:minmax(12rem,29%) minmax(0,1fr);align-items:stretch}
+.tenant-inbox>section.card{margin:0;padding:.65rem;border:0;border-radius:0;box-shadow:none;align-self:stretch;min-height:0}
+.tenant-inbox #tenant-contacts{overflow:auto;border-right:1px solid var(--line);max-height:none}.tenant-inbox h2{font-size:1.05rem;margin:.25rem 0 .5rem}
+.tenant-thread{display:flex;flex-direction:column;min-height:0}.tenant-inbox .tenant-messages{flex:1;min-height:0;max-height:none;border:0;border-radius:.45rem;gap:.3rem;padding:.6rem}
+.tenant-message{padding:.35rem .65rem;max-width:82%;border:0}.tenant-message p{margin:.15rem 0}.tenant-message small{font-size:.68rem}.tenant-message img,.tenant-message video{display:block;max-width:min(100%,22rem);max-height:18rem;object-fit:contain;border-radius:.45rem}.tenant-message audio{max-width:100%;width:15rem}
+.tenant-inbox .chat-summary{padding:.55rem .4rem;gap:.5rem}.chat-options{font-size:.8rem;padding:.25rem 0;color:var(--muted)}.chat-options summary{cursor:pointer}.chat-options form{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}.tenant-inbox .chat-options button{font-size:.75rem;padding:.35rem .55rem;min-height:2rem;margin:.25rem 0}
+.chat-composer{margin:.3rem 0 0}.chat-compose-row{display:flex;gap:.35rem;align-items:center}.tenant-inbox .chat-composer textarea{flex:1;min-width:0;min-height:2.6rem;height:2.6rem;margin:0;padding:.55rem .7rem;resize:vertical;border-radius:1.3rem}.tenant-inbox .chat-composer button{min-width:2.6rem;min-height:2.6rem;margin:0;padding:.45rem .65rem;border-radius:1.3rem}.chat-composer [hidden]{display:none!important}
+#chat-recording,#chat-preview{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.5rem;border-radius:.65rem;background:var(--surface-alt);margin-top:.35rem}#chat-wave{max-width:40%;height:32px}.record-dot{width:.65rem;height:.65rem;border-radius:50%;background:#e34b4b;animation:record-pulse 1s infinite alternate}@keyframes record-pulse{to{opacity:.25}}@media(prefers-reduced-motion:reduce){.record-dot{animation:none}}
+#chat-upload-status{display:block;min-height:1rem;font-size:.75rem}#chat-audio-preview{max-width:100%}
+@media(max-width:650px){.tenant-inbox{display:flex;flex-direction:column;height:calc(100dvh - 10rem);min-height:20rem}.tenant-inbox #tenant-contacts{flex:1;overflow:auto;border:0}.tenant-inbox .tenant-thread{flex:1}.tenant-inbox.has-contact #tenant-contacts,.tenant-inbox:not(.has-contact) .tenant-thread{display:none}.tenant-inbox .mobile-chat-back{min-height:1.7rem;margin:0}.tenant-message{max-width:93%}.tenant-inbox .chat-composer button{min-width:2.4rem;padding:.35rem}.tenant-inbox>section.card{padding:.4rem}}
