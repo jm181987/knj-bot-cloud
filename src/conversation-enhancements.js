@@ -13,3 +13,6 @@ export function enhancementSettings(v={}){
 }
 export function memoryReference(rows=[]){return rows.filter(r=>r.direction==='in'&&typeof r.body==='string'&&r.body.trim()).map(r=>r.body.slice(0,350)).join('\n').slice(-3000)}
 export const optedOut=text=>/^(?:stop|baja|cancelar|no me (?:escribas|contactes)(?: más)?|no quiero recibir mensajes)[.!\s]*$/i.test(String(text).trim());
+
+// Explicit, standalone authorization; never infer consent from ordinary inquiries.
+export const optedIn=text=>/^(?:acepto recibir seguimientos comerciales|autorizo (?:el envío de |los )?seguimientos comerciales|sí,? acepto recibir seguimientos comerciales)[.!\s]*$/iu.test(String(text).trim());
