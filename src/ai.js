@@ -13,8 +13,8 @@ export function createAI({url,key,model,prompt,request=fetch,onUsage=async()=>{}
       body:JSON.stringify({model,messages,max_tokens:500})
     });
     if (!response.ok) throw Object.assign(new Error('Gateway HTTP '+response.status),{code:'AI_HTTP_'+response.status});
-    const data=await response.json();try{await onUsage({model,usage:tokenUsage(data)})}catch{console.error('AI usage recording failed')}console.log('AI gateway latency ms:',Date.now()-started);
-    const answer=data.choices?.[0]?.message?.content;
+    let data;try{data=await response.json()}catch{throw Object.assign(Error('Invalid gateway response'),{code:'AI_RESPONSE_INVALID'})}try{await onUsage({model,usage:tokenUsage(data)})}catch{console.error('AI usage recording failed')}console.log('AI gateway latency ms:',Date.now()-started);
+    const answer=data?.choices?.[0]?.message?.content;
     if(typeof answer!=='string'||!answer.trim()) throw Object.assign(new Error('Empty gateway response'),{code:'AI_EMPTY_RESPONSE'});
     return answer.trim().slice(0,4000);
   };
