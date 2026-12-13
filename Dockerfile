@@ -1,5 +1,7 @@
 FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates poppler-utils python3 ffmpeg espeak-ng && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates poppler-utils python3 ffmpeg python3-venv curl && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/piper && /opt/piper/bin/pip install --no-cache-dir piper-tts==1.8.0
+RUN mkdir -p /opt/piper-voices && cd /opt/piper-voices && for f in es_ES-sharvard-medium.onnx es_ES-sharvard-medium.onnx.json MODEL_CARD; do curl -fL --retry 3 -o "$f" "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/sharvard/medium/$f"; done
 WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev
