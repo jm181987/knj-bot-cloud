@@ -29,7 +29,7 @@ export function createPublicRequest({resolve=resolve4,transport=httpsRequest}={}
   const prepared=new Request(u,{method:options.method||'POST',headers:options.headers,body:options.body});
   const body=Buffer.from(await prepared.arrayBuffer());
   return new Promise((resolve,reject)=>{
-   const req=transport(u,{method:prepared.method,headers:Object.fromEntries(prepared.headers),signal,agent:false, family:4,lookup:(_host,opts,cb)=>opts.all?cb(null,[{address:ips[0],family:4}]):cb(null,ips[0],4)},res=>{
+   const req=transport(u,{method:prepared.method,headers:{...Object.fromEntries(prepared.headers),'content-length':body.length},signal,agent:false, family:4,lookup:(_host,opts,cb)=>opts.all?cb(null,[{address:ips[0],family:4}]):cb(null,ips[0],4)},res=>{
     const chunks=[];let size=0;
     res.on('data',chunk=>{size+=chunk.length;if(size>4*1024*1024){req.destroy(fail('AI_RESPONSE_TOO_LARGE'));return}chunks.push(chunk)});
     res.on('error',reject);res.on('end',()=>{try{resolve(new Response([204,205,304].includes(res.statusCode)?null:Buffer.concat(chunks),{status:res.statusCode,headers:res.headers}))}catch(e){reject(e)}});
