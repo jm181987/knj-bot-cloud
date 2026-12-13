@@ -64,7 +64,7 @@ async function initialize(){
   try{const {createDatabase}=await import('./db.js');database=createDatabase();await database.init();state.database='ok';console.log('Database ready')}
   catch(e){state.database='unavailable';console.error('Database initialization failed:',e?.code||e?.name||'unknown');if(e instanceof SyntaxError){console.error('Database module syntax error; verify image build and source checks');}try{await database?.close()}catch{}database=undefined;await new Promise(resolve=>setTimeout(resolve,30000))}
  }
- try{if(process.env.AI_SETTINGS_KEY){await database.initStudio();await studio.init()}}catch(e){console.error('AI Studio initialization failed:',e?.code||e?.name||'unknown')}
+ try{if(process.env.AI_SETTINGS_KEY){await database.initStudio();await studio.init();if(studio.view().recovery)console.warn('AI Studio recovery required:',studio.view().recovery)}}catch(e){console.error('AI Studio initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initInbox();await database.initAliases();inboxReady=true;console.log('Inbox ready')}catch(e){console.error('Inbox initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initMedia();mediaReady=true;console.log('Media storage ready')}}catch(e){console.error('Media initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initWorkspace();await database.initRules();await database.initCrmTasks();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
