@@ -10,3 +10,5 @@ test('only prebuilt local voices can be previewed',()=>{
 });
 
 test('local Brazilian voices and bounded speed',()=>{assert.equal(sampleVoice('br-faber'),'br-faber');assert.match(sampleFor('br-cadu'),/Olá/);assert.equal(voiceSpeed(),0.85);assert.equal(voiceSpeed('0.75'),0.75);assert.throws(()=>voiceSpeed(2));assert.throws(()=>voiceSpeed('bad'))});
+
+test('Daniela is selectable and has a Rioplatense sample',()=>{assert.equal(sampleVoice('ar-daniela'),'ar-daniela');assert.match(sampleFor('ar-daniela'),/andás/);const v=voices.find(x=>x.id==='ar-daniela');assert.equal(v.model,'es_AR-daniela-medium');assert.equal(v.speaker,0)});
