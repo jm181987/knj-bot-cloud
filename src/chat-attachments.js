@@ -8,7 +8,7 @@ export const attachmentLimit=16*1024*1024;
 export const voiceLimit=8*1024*1024;
 const requestLimit=attachmentLimit+65536;
 const fail=code=>Object.assign(Error(code),{code});
-const safeName=name=>String(name||'archivo').split(/[\\/]/).at(-1).replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,180)||'archivo';
+export const safeAttachmentName=name=>String(name||'archivo').split(/[\\/]/).at(-1).replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,180)||'archivo';
 const allowedDocuments=new Set(['application/pdf','text/plain','text/csv','application/zip','application/msword','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','audio/mpeg','audio/ogg','audio/wav','audio/mp4']);
 const mimeOf=value=>String(value||'').split(';')[0].trim().toLowerCase();
 
@@ -24,38 +24,44 @@ export async function readChatAttachment(req){
  const file=form.get('file'),caption=form.get('body')??'',voice=form.get('voice')==='1';
  if(form.getAll('file').length!==1||!file||typeof file.arrayBuffer!=='function'||!file.size||typeof caption!=='string'||caption.length>1000)throw fail('invalid_attachment');
  if(file.size>(voice?voiceLimit:attachmentLimit))throw fail('attachment_too_large');
- return {bytes:Buffer.from(await file.arrayBuffer()),name:safeName(file.name),mime:mimeOf(file.type),caption:caption.trim(),voice};
+ return {bytes:Buffer.from(await file.arrayBuffer()),name:safeAttachmentName(file.name),mime:mimeOf(file.type),caption:caption.trim(),voice};
 }
 
 const exec=promisify(execFile);
-export async function encodeVoice(bytes,{run=exec}={}){
+export async function encodeVoice(bytes,{run=exec,maxSeconds=120}={}){
  const dir=await mkdtemp(join(tmpdir(),'knj-chat-voice-'));
  try{
   const input=join(dir,'input'),output=join(dir,'voice.ogg');
   await writeFile(input,bytes,{mode:0o600});
   // Limit input protocols, CPU, duration and output size; never interpret a file as a remote URL.
-  await run('ffmpeg',['-nostdin','-v','error','-threads','1','-protocol_whitelist','file,pipe','-f',voiceFormat(bytes),'-i',input,'-map','0:a:0','-t','120','-vn','-ac','1','-ar','48000','-c:a','libopus','-b:a','48k','-fs',String(voiceLimit),'-f','ogg',output],{timeout:20000,maxBuffer:65536});
+  await run('ffmpeg',['-nostdin','-v','error','-threads','1','-protocol_whitelist','file,pipe','-f',voiceFormat(bytes),'-i',input,'-map','0:a:0','-t',String(maxSeconds+1),'-vn','-ac','1','-ar','48000','-c:a','libopus','-application','voip','-frame_duration','20','-b:a','48k','-fs',String(voiceLimit),'-f','ogg',output],{timeout:20000,maxBuffer:65536});
   const result=await readFile(output);
   if(result.length<32||result.length>voiceLimit||result.subarray(0,4).toString()!=='OggS')throw fail('invalid_voice');
-  return result;
+  // Check the produced stream, rather than relying on WhatsApp to infer its duration.
+  const {stdout}=await run('ffprobe',['-v','error','-select_streams','a:0','-show_entries','stream=codec_name,channels,duration,sample_rate','-of','json',output],{timeout:5000,maxBuffer:65536});
+  const audio=JSON.parse(stdout).streams?.[0],duration=Number(audio?.duration);
+  if(audio?.codec_name!=='opus'||audio.channels!==1||Number(audio.sample_rate)!==48000||!Number.isFinite(duration)||duration<0.1||duration>maxSeconds+0.12)throw fail('invalid_voice');
+  return {bytes:result,seconds:Math.max(1,Math.ceil(duration-0.02))};
  }catch{throw fail('invalid_voice')}finally{await rm(dir,{recursive:true,force:true})}
 }
 function voiceFormat(bytes){
  if(bytes.subarray(0,4).toString()==='OggS')return 'ogg';
  if(bytes.subarray(0,4).equals(Buffer.from([0x1a,0x45,0xdf,0xa3])))return 'matroska';
  if(bytes.subarray(4,8).toString()==='ftyp')return 'mov';
+ if(bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WAVE')return 'wav';
+ if(bytes.subarray(0,3).toString()==='ID3'||bytes[0]===255&&(bytes[1]&224)===224)return 'mp3';
  throw fail('invalid_voice');
 }
 
 export async function prepareChatAttachment(input,{convert=encodeVoice}={}){
- const {bytes,voice=false}=input||{},name=safeName(input?.name),caption=String(input?.caption||'').trim(),mime=mimeOf(input?.mime);
+ const {bytes,voice=false}=input||{},name=safeAttachmentName(input?.name),caption=String(input?.caption||'').trim(),mime=mimeOf(input?.mime);
  if(!Buffer.isBuffer(bytes)||!bytes.length||caption.length>1000)throw fail('invalid_attachment');
  if(bytes.length>(voice?voiceLimit:attachmentLimit))throw fail('attachment_too_large');
- if(voice){
+ if(voice||mime.startsWith('audio/')){
   if(caption)throw fail('voice_caption');
   voiceFormat(bytes);
-  const audio=await convert(bytes);
-  return {payload:{audio,mimetype:'audio/ogg; codecs=opus',ptt:true},history:'[Nota de voz]'};
+  const {bytes:audio,seconds}=await convert(bytes,{maxSeconds:voice?120:600});
+  return {payload:{audio,mimetype:'audio/ogg; codecs=opus',ptt:voice,seconds},history:voice?'[Nota de voz]':'[Audio: '+name+']',archive:{bytes:audio,name:voice?'nota-de-voz.ogg':name.replace(/\.[^.]+$/,'')+'.ogg',mime:'audio/ogg',kind:'audio'}};
  }
  const jpeg=bytes.length>3&&bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff;
  const png=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
@@ -65,5 +71,60 @@ export async function prepareChatAttachment(input,{convert=encodeVoice}={}){
  else if(mime==='video/mp4'&&mp4){payload={video:bytes,mimetype:mime};label='Video'}
  else{payload={document:bytes,mimetype:allowedDocuments.has(mime)?mime:'application/octet-stream',fileName:name};label='Archivo'}
  if(caption)payload.caption=caption;
- return {payload,history:'['+label+': '+name+']'+(caption?'\n'+caption:'')};
+ return {payload,history:'['+label+': '+name+']'+(caption?'\n'+caption:''),archive:{bytes,name,mime,kind:label==='Imagen'?'image':label==='Video'?'video':'document'}};
+}
+
+
+// Archive only ordinary new media. Do not persist disappearing or view-once content.
+export function archiveMediaInfo(raw){
+ let m=raw?.message;
+ for(let i=0;i<4&&m;i++){
+  if(m.ephemeralMessage||m.viewOnceMessage||m.viewOnceMessageV2||m.viewOnceMessageV2Extension)return null;
+  if(!m.documentWithCaptionMessage)break;
+  m=m.documentWithCaptionMessage.message;
+ }
+ if(!m||m.ephemeralMessage||m.viewOnceMessage||m.viewOnceMessageV2||m.viewOnceMessageV2Extension)return null;
+ for(const [field,kind,extension] of [['imageMessage','image','jpg'],['videoMessage','video','mp4'],['audioMessage','audio','ogg'],['documentMessage','document','bin']]){
+  const a=m[field];if(!a)continue;
+  const size=a.fileLength==null?null:Number(a.fileLength),mime=mimeOf(a.mimetype)||'application/octet-stream';
+  if(a.viewOnce||a.contextInfo?.expiration||size!==null&&(!Number.isFinite(size)||size<1||size>attachmentLimit))return null;
+  const ext=({'image/png':'png','image/webp':'webp','audio/mpeg':'mp3','audio/mp4':'m4a','video/3gpp':'3gp','application/pdf':'pdf'})[mime]||extension;
+  return {kind,mime,name:safeAttachmentName(a.fileName||kind+'.'+ext),size,raw:{...raw,message:m}};
+ }
+ return null;
+}
+
+// Only serve recognized formats inline; unknown/untrusted documents stay downloadable.
+export function inlineAttachmentMime(bytes,kind,declared){
+ if(!Buffer.isBuffer(bytes)||!bytes.length)return null;
+ const mime=mimeOf(declared),text=(start,end)=>bytes.subarray(start,end).toString('ascii');
+ if(kind==='image'||kind==='document'){
+  if(mime==='image/jpeg'&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return mime;
+  if(mime==='image/png'&&bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return mime;
+  if(mime==='image/webp'&&text(0,4)==='RIFF'&&text(8,12)==='WEBP')return mime;
+ }
+ if(kind==='audio'||kind==='document'){
+  if(mime==='audio/ogg'&&text(0,4)==='OggS')return mime;
+  if(mime==='audio/mpeg'&&(text(0,3)==='ID3'||bytes[0]===255&&(bytes[1]&224)===224))return mime;
+  if(['audio/wav','audio/x-wav'].includes(mime)&&text(0,4)==='RIFF'&&text(8,12)==='WAVE')return 'audio/wav';
+  if(mime==='audio/mp4'&&text(4,8)==='ftyp')return mime;
+ }
+ if((kind==='video'||kind==='document')&&['video/mp4','video/3gpp'].includes(mime)&&text(4,8)==='ftyp')return mime;
+ if(kind==='document'){
+  if(mime==='application/pdf'&&text(0,5)==='%PDF-')return mime;
+  if(['text/plain','text/csv'].includes(mime)&&!bytes.includes(0))return 'text/plain; charset=utf-8';
+ }
+ return null;
+}
+// Parse a single byte range for native audio/video seeking; reject invalid ranges.
+export function attachmentRange(value,length){
+ if(value==null)return null;
+ const match=/^bytes=(\d*)-(\d*)$/.exec(String(value));
+ if(!match||(!match[1]&&!match[2])||!Number.isSafeInteger(length)||length<1)return false;
+ const first=match[1]?Number(match[1]):null,last=match[2]?Number(match[2]):null;
+ if(first!==null&&!Number.isSafeInteger(first)||last!==null&&!Number.isSafeInteger(last))return false;
+ let start,end;
+ if(first===null){if(!last)return false;start=Math.max(0,length-last);end=length-1}
+ else{start=first;end=last===null?length-1:Math.min(last,length-1)}
+ return start>=0&&start<length&&end>=start?{start,end}:false;
 }

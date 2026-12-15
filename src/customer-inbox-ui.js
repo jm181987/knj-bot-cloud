@@ -27,9 +27,9 @@
   const info=document.createElement('span');info.textContent=(voice?'Nota de voz':file.name)+' · '+(file.size<1024?file.size+' B':file.size<1048576?(file.size/1024).toFixed(1)+' KB':(file.size/1048576).toFixed(2)+' MB');
   const remove=document.createElement('button');remove.type='button';remove.className='secondary';remove.dataset.removeAttachment='';remove.setAttribute('aria-label','Quitar adjunto');remove.textContent='×';
   preview.append(info,remove);
-  const type=file.type.split(';')[0];const tag=voice?'audio':['image/jpeg','image/png','image/webp','image/gif'].includes(type)?'img':type==='video/mp4'||type==='video/webm'?'video':null;
+  const type=file.type.split(';')[0];const tag=voice||type.startsWith('audio/')?'audio':['image/jpeg','image/png','image/webp','image/gif'].includes(type)?'img':type==='video/mp4'||type==='video/webm'?'video':null;
   if(tag){const media=document.createElement(tag);previewUrl=URL.createObjectURL(file);media.src=previewUrl;if(tag==='img')media.alt='Vista previa del adjunto';else{media.controls=true;media.preload='metadata';if(tag==='video')media.playsInline=true}preview.prepend(media)}
-  preview.hidden=false;status(voice?'Escucha la nota antes de enviarla. El texto del borrador se conserva.':'Adjunto listo. Puedes añadir una descripción de hasta 1000 caracteres.');controls();
+  preview.hidden=false;status(voice||type.startsWith('audio/')?'Escucha el audio antes de enviarlo. El texto del borrador se conserva.':'Adjunto listo. Puedes añadir una descripción de hasta 1000 caracteres.');controls();
  }
  function releaseMic(){clearTimeout(recordTimer);clearInterval(recordClock);stream?.getTracks().forEach(t=>t.stop());stream=null}
  function stopRecording(discard=false){discardRecording=discard;if(recording())recorder.stop();else releaseMic()}
@@ -60,7 +60,8 @@
   if(!attachment)return; // Preserve the existing normal text POST.
   e.preventDefault();
   const field=find('textarea'),csrf=find('[name="csrf"]').value,chosen=attachment;
-  const caption=chosen.voice?'':field.value;
+  const audio=chosen.voice||chosen.file.type.startsWith('audio/');
+  const caption=audio?'':field.value;
   if(caption.length>1000){status('La descripción del archivo admite hasta 1000 caracteres. Envía el resto como mensaje de texto.');return}
   const form=new FormData();form.append('file',chosen.file,chosen.file.name);form.append('body',caption);form.append('voice',chosen.voice?'1':'0');
   sending=true;controls();status('Enviando adjunto…');
@@ -68,7 +69,7 @@
    const response=await fetch(location.pathname+location.search,{method:'POST',headers:{'X-CSRF-Token':csrf},body:form,credentials:'same-origin'});
    const result=await response.json();
    if(!response.ok||!result.sent){status(result.message||'No se confirmó el envío. Comprueba WhatsApp antes de reintentar.');return}
-   clearAttachment();if(!chosen.voice&&field.value===caption)field.value='';status(result.message||'Adjunto enviado.');void refresh();
+   clearAttachment();if(!audio&&field.value===caption)field.value='';status(result.message||'Adjunto enviado.');void refresh();
   }catch{status('No se pudo confirmar el envío. Comprueba WhatsApp antes de reintentar.')}
   finally{sending=false;controls()}
  });
@@ -91,6 +92,7 @@
  function normalizedMarkup(node){
   const copy=node.cloneNode(true);
   for(const detail of copy.querySelectorAll('details[open]'))detail.removeAttribute('open');
+  for(const frame of copy.querySelectorAll('iframe[data-archive-src]'))frame.removeAttribute('src');
   return copy.innerHTML;
  }
  function preserveDisclosures(current,next,id){
@@ -105,6 +107,27 @@
     if(states)Array.from(m.querySelectorAll('details')).forEach((d,i)=>{if(states[i])d.open=true});
    }
   }
+ }
+ document.addEventListener('toggle',e=>{if(e.target.matches?.('.archive-doc')&&e.target.open){const frame=e.target.querySelector('iframe[data-archive-src]');if(frame&&!frame.hasAttribute('src'))frame.src=frame.dataset.archiveSrc}},true);
+ function reconcileMessages(current,next){
+  const old=new Map(Array.from(current.children,el=>[el.dataset.messageKey,el]));
+  const nextKeys=new Set(Array.from(next.children,el=>el.dataset.messageKey));
+  for(const [key,node] of old)if(!nextKeys.has(key)){node.remove();old.delete(key)}
+  let cursor=current.firstElementChild;
+  for(const incoming of next.children){
+   const key=incoming.dataset.messageKey,existing=old.get(key);
+   let node=existing;
+   if(!node||normalizedMarkup(node)!==normalizedMarkup(incoming)){
+    node=document.importNode(incoming,true);
+    if(existing){existing.replaceWith(node);if(cursor===existing)cursor=node}
+    // If an open document preview was replaced, load it again.
+    for(const frame of node.querySelectorAll('.archive-doc[open] iframe[data-archive-src]'))frame.src=frame.dataset.archiveSrc;
+   }
+   old.delete(key);
+   if(node!==cursor)current.insertBefore(node,cursor);
+   cursor=node.nextElementSibling;
+  }
+  for(const node of old.values())node.remove();
  }
  async function refresh(){
   if(busy||document.hidden)return;
@@ -137,7 +160,7 @@
      const focused=current.contains(document.activeElement);
      const action=focused?document.activeElement.getAttribute('value'):null;
      const summaryFocused=focused&&document.activeElement.tagName==='SUMMARY';
-     current.replaceChildren(...Array.from(next.childNodes).map(n=>document.importNode(n,true)));
+     if(id==='tenant-messages')reconcileMessages(current,next);else current.replaceChildren(...Array.from(next.childNodes).map(n=>document.importNode(n,true)));
      if(id==='tenant-chat-actions'&&focused){
       if(summaryFocused)current.querySelector('[data-consent-menu] summary')?.focus();
       else if(action)Array.from(current.querySelectorAll('button')).find(b=>b.value===action)?.focus();
