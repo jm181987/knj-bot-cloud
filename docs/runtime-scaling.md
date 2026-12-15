@@ -17,6 +17,10 @@ Cuando se alcanza el límite, los nuevos candidatos permanecen en estado `capaci
 
 No levantar réplicas concurrentes con las mismas sesiones usando esta configuración.
 
+### Prueba de integración aislada
+
+El workflow `Runtime PostgreSQL integration` crea una base PostgreSQL 16 desechable, habilita TLS verificado y ejecuta `integration/runtime-db.test.js`. Comprueba 12 sockets simulados, persistencia cifrada y reconexión, espera de capacidad, separación de conversaciones y cupos entre dos empresas, deduplicación y recuperación de una plaza. No utiliza cuentas reales, gateway de IA ni secretos de producción. Se ejecuta adicionalmente a las pruebas unitarias. Las pruebas reales con WhatsApp y de carga siguen siendo necesarias.
+
 ## Fase 2: escalado horizontal (pendiente de implementación)
 
 Antes de distribuir el runtime entre procesos, deben diseñarse y probarse:

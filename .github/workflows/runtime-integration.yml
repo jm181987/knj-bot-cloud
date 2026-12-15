@@ -1,0 +1,58 @@
+name: Runtime PostgreSQL integration
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: knj_test
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: knj_runtime_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U knj_test -d knj_runtime_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --omit=dev
+      - name: Configure TLS in disposable PostgreSQL
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          dir="$(mktemp -d)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' \
+            -keyout "$dir/server.key" -out "$dir/server.crt"
+          docker cp "$dir/server.key" "$PG_CONTAINER:/tmp/knj-server.key"
+          docker cp "$dir/server.crt" "$PG_CONTAINER:/tmp/knj-server.crt"
+          docker exec -u root "$PG_CONTAINER" sh -c 'cp /tmp/knj-server.key "$PGDATA/server.key"; cp /tmp/knj-server.crt "$PGDATA/server.crt"; chown postgres:postgres "$PGDATA/server.key" "$PGDATA/server.crt"; chmod 600 "$PGDATA/server.key"'
+          docker exec "$PG_CONTAINER" psql -U knj_test -d knj_runtime_test -c "ALTER SYSTEM SET ssl = 'on'"
+          docker exec "$PG_CONTAINER" psql -U knj_test -d knj_runtime_test -c 'SELECT pg_reload_conf()'
+          for attempt in $(seq 1 10); do
+            if docker exec "$PG_CONTAINER" psql -U knj_test -d knj_runtime_test -tAc 'SHOW ssl' | grep -qx on; then break; fi
+            sleep 1
+          done
+          docker exec "$PG_CONTAINER" psql -U knj_test -d knj_runtime_test -tAc 'SHOW ssl' | grep -qx on
+          echo "DATABASE_CA_BASE64=$(base64 -w0 "$dir/server.crt")" >> "$GITHUB_ENV"
+          rm -rf "$dir"
+      - name: Exercise runtime with verified TLS and simulated WhatsApp
+        env:
+          KNJ_TEST_DB_URL: postgresql://knj_test:local-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/knj_runtime_test
+          DATABASE_TLS_MODE: verify-full
+          KNJ_REQUIRE_TEST_DB: "1"
+        run: node --test integration/runtime-db.test.js
