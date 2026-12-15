@@ -338,3 +338,27 @@ label input[type=checkbox],label input[type=radio]{flex:0 0 auto;margin:0}
 .sidebar-plan-alerts .upgrade-request{margin-top:.3rem}
 .sidebar-plan-alerts .upgrade-request button{width:100%;padding:.45rem .5rem;font-size:.75rem;min-height:40px;white-space:normal}
 #mobile-menu .sidebar-plan-alerts,.fallback-nav .sidebar-plan-alerts{margin-block:.8rem}
+
+
+/* Desktop rail: only the desktop grid collapses; mobile retains its dialog. */
+.desktop-sidebar-toggle,.sidebar-usage-mini{display:none}
+@media(min-width:64rem){
+ .desktop-sidebar-toggle:not([hidden]){display:inline-grid;place-items:center;flex:none;padding:.45rem;min-inline-size:40px;min-block-size:40px}
+ .sidebar-collapsed .desktop-sidebar-toggle svg{transform:scaleX(-1)}
+ .signed.sidebar-collapsed{grid-template-columns:4.5rem minmax(0,1fr)}
+ .sidebar-collapsed .desktop-nav{padding:1rem .5rem;gap:.9rem;overflow-x:hidden;align-items:stretch}
+ .sidebar-collapsed .desktop-nav .brand{justify-content:center;min-block-size:2.7rem}
+ .sidebar-collapsed .desktop-nav .brand-mark,.sidebar-collapsed .desktop-nav .platform-logo{flex:none;inline-size:2.7rem}
+ .sidebar-collapsed .desktop-nav .brand-label,.sidebar-collapsed .desktop-nav .nav-group h2,.sidebar-collapsed .desktop-nav .nav-group a>span{position:absolute;inline-size:1px;block-size:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .sidebar-collapsed .desktop-nav .nav-group{margin:0 0 .55rem;padding-block-end:.55rem;border-block-end:1px solid var(--line)}
+ .sidebar-collapsed .desktop-nav .nav-group:last-child{border:0;margin:0}
+ .sidebar-collapsed .desktop-nav .nav-group a{justify-content:center;min-block-size:44px;padding:.55rem .25rem}
+ .sidebar-collapsed .desktop-nav .nav-logout{display:none}
+ .sidebar-collapsed .desktop-nav .sidebar-plan-alerts{padding:0;overflow:visible}
+ .sidebar-collapsed .desktop-nav .sidebar-plan-alerts>h2,.sidebar-collapsed .desktop-nav .sidebar-plan-alerts>.plan-usage-card{display:none}
+ .sidebar-collapsed .desktop-nav .sidebar-usage-mini{display:block;width:100%;padding:.5rem .1rem;font-size:.76rem;font-variant-numeric:tabular-nums;min-height:40px;border-color:#d6ab54;color:#d6ab54}
+ .sidebar-collapsed .desktop-nav .sidebar-usage-mini.critical,.sidebar-collapsed .desktop-nav .sidebar-usage-mini.exhausted{border-color:var(--danger);color:var(--danger)}
+}
+@media(min-width:64rem){
+ :root[data-theme=light] .sidebar-collapsed .desktop-nav .sidebar-usage-mini.warning{color:#805a13;border-color:#805a13}
+}

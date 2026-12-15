@@ -23,7 +23,7 @@ test('compact conversation toolbar and composer retain action values',()=>{
 });
 test('plan alerts occupy the desktop and mobile nav, not the main conversation column',()=>{
   const html=pageContext.run({role:'owner',portal:true,bot:'1',customerAlerts:true,csrf:'test-token'},()=>page('Conversaciones','<p>Inbox</p>'));
-  assert.match(html,/<aside class="desktop-nav">[^]*?<section id="plan-alerts" data-plan-alerts[^]*?<nav aria-label="Menú principal"/);
+  assert.match(html,/<aside class="desktop-nav" id="desktop-nav">[^]*?<section id="plan-alerts" data-plan-alerts[^]*?<nav aria-label="Menú principal"/);
   assert.match(html,/<dialog id="mobile-menu"[^]*?<section data-plan-alerts[^]*?<nav aria-label="Menú móvil"/);
   assert.match(html,/<details class="fallback-nav">[^]*?<section data-plan-alerts/);
   assert.equal((html.match(/id="plan-alerts"/g)||[]).length,1);
