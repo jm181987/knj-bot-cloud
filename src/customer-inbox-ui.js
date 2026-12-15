@@ -11,11 +11,11 @@
   const tools=find('[data-attachment-tools]');if(!tools)return;tools.hidden=false;
   const record=find('[data-record]'),attach=find('[data-attach]'),field=find('textarea'),send=find('button[value="send"]');
   record.hidden=!window.MediaRecorder||!navigator.mediaDevices?.getUserMedia;
-  record.disabled=blocked||sending||recordPending||(!recording()&&!!attachment);
+  record.disabled=blocked||sending||recordPending||(!recording()&&(!!attachment||!!recorder));
   record.setAttribute('aria-label',recording()?'Detener grabación':'Grabar audio');record.title=record.getAttribute('aria-label');record.classList.toggle('is-recording',recording());
-  attach.disabled=blocked||sending||recordPending||recording();
+  attach.disabled=blocked||sending||recordPending||!!recorder;
   find('[data-attachment-file]').disabled=attach.disabled;
-  send.disabled=blocked||sending||recordPending||recording();
+  send.disabled=blocked||sending||recordPending||!!recorder;
   field.required=!attachment;
   const remove=find('[data-remove-attachment]');if(remove)remove.disabled=sending;const mode=find('[data-audio-mode]');if(mode)mode.disabled=sending||blocked;
  }
@@ -32,14 +32,15 @@
   if(tag==='audio'){
    const mode=document.createElement('select');mode.dataset.audioMode='';mode.setAttribute('aria-label','Formato de envío de audio');mode.title='Formato de envío de audio';
    for(const [value,label] of [['mp3','Audio MP3 (compatible)'],['ptt','Nota de voz (Opus)'],['document','Archivo MP3 (alternativo)']]){const option=document.createElement('option');option.value=value;option.textContent=label;mode.append(option)}
+   mode.value=voice?'ptt':'mp3';
    preview.append(mode);
   }
   preview.hidden=false;status(voice||type.startsWith('audio/')?'Escucha el audio antes de enviarlo. El texto del borrador se conserva.':'Adjunto listo. Puedes añadir una descripción de hasta 1000 caracteres.');controls();
  }
  function releaseMic(){clearTimeout(recordTimer);clearInterval(recordClock);stream?.getTracks().forEach(t=>t.stop());stream=null}
- function stopRecording(discard=false){discardRecording=discard;if(recording())recorder.stop();else releaseMic()}
+ function stopRecording(discard=false){discardRecording=discard;if(recording()){recorder.stop();controls()}else if(!recorder)releaseMic()}
  async function startRecording(){
-  if(recordPending||recording()||sending||blocked||attachment)return;
+  if(recordPending||recorder||sending||blocked||attachment)return;
   recordPending=true;controls();
   try{
    stream=await navigator.mediaDevices.getUserMedia({audio:true});
@@ -61,14 +62,14 @@
  document.addEventListener('change',e=>{if(e.target.matches('.tenant-reply-form [data-attachment-file]')&&e.target.files?.[0])setAttachment(e.target.files[0])});
  document.addEventListener('submit',async e=>{
   if(!e.target.matches('.tenant-reply-form'))return;
-  if(blocked||sending||recordPending||recording()){e.preventDefault();return}
+  if(blocked||sending||recordPending||recorder){e.preventDefault();return}
   if(!attachment)return; // Preserve the existing normal text POST.
   e.preventDefault();
   const field=find('textarea'),csrf=find('[name="csrf"]').value,chosen=attachment;
   const audio=chosen.voice||chosen.file.type.startsWith('audio/');
   const caption=audio?'':field.value;
   if(caption.length>1000){status('La descripción del archivo admite hasta 1000 caracteres. Envía el resto como mensaje de texto.');return}
-  const form=new FormData();form.append('file',chosen.file,chosen.file.name);form.append('body',caption);form.append('voice',chosen.voice?'1':'0');if(audio)form.append('audioMode',find('[data-audio-mode]')?.value||'mp3');
+  const form=new FormData();form.append('file',chosen.file,chosen.file.name);form.append('body',caption);form.append('voice',chosen.voice?'1':'0');if(audio)form.append('audioMode',find('[data-audio-mode]')?.value||(chosen.voice?'ptt':'mp3'));
   sending=true;controls();status('Enviando adjunto…');
   try{
    const response=await fetch(location.pathname+location.search,{method:'POST',headers:{'X-CSRF-Token':csrf},body:form,credentials:'same-origin'});
