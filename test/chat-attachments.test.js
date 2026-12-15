@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Readable} from 'node:stream';
+import {EventEmitter} from 'node:events';
+import {createServer} from 'node:http';
+import {readChatAttachment,prepareChatAttachment,attachmentLimit,encodeVoice} from '../src/chat-attachments.js';
+import {createMultiBot} from '../src/multibot.js';
+import {createAdmin} from '../src/admin.js';
+import {hashPassword} from '../src/access.js';
+import {inboxView} from '../src/customer-inbox.js';
+import {spawnSync} from 'node:child_process';
+
+const jpeg=Buffer.from([255,216,255,0,1,2]),png=Buffer.from([137,80,78,71,13,10,26,10,1]),mp4=Buffer.from('0000ftypisom00000000'),ogg=Buffer.from('OggS0000');
+const person='123@lid';
+test('attachment payloads use dedicated WhatsApp formats with safe document fallback',async()=>{
+ for(const [bytes,mime,field] of [[jpeg,'image/jpeg','image'],[png,'image/png','image'],[mp4,'video/mp4','video'],[Buffer.from('pdf'),'application/pdf','document']]){
+  const v=await prepareChatAttachment({bytes,mime,name:'../prueba.pdf',caption:'Hola'});
+  assert.equal(v.payload[field],bytes);assert.equal(v.payload.caption,'Hola');assert.match(v.history,/prueba.pdf.*\nHola/);if(field==='document')assert.equal(v.payload.fileName,'prueba.pdf');
+ }
+ const f=await prepareChatAttachment({bytes:Buffer.from('html'),mime:'text/html',name:'evil.html'});
+ assert.equal(f.payload.mimetype,'application/octet-stream');
+ assert.ok((await prepareChatAttachment({bytes:Buffer.from('not an image'),mime:'image/png',name:'x.png'})).payload.document);
+ await assert.rejects(prepareChatAttachment({bytes:Buffer.alloc(attachmentLimit+1)}),/attachment_too_large/);
+ await assert.rejects(prepareChatAttachment({bytes:ogg,voice:true,caption:'text'}),/voice_caption/);
+ const voice=await prepareChatAttachment({bytes:ogg,voice:true},{convert:async()=>ogg});
+ assert.deepEqual(voice.payload,{audio:ogg,mimetype:'audio/ogg; codecs=opus',ptt:true});
+});
+test('bounded multipart parser accepts a file and rejects oversized or ambiguous payloads',async()=>{
+ const form=new FormData();form.append('file',new Blob([jpeg],{type:'image/jpeg'}),'photo.jpg');form.append('body','hola');
+ const req=new Request('http://localhost',{method:'POST',body:form});
+ const stream=Readable.from([Buffer.from(await req.arrayBuffer())]);stream.headers={'content-type':req.headers.get('content-type')};
+ const input=await readChatAttachment(stream);assert.deepEqual(input.bytes,jpeg);assert.equal(input.caption,'hola');
+ const large=Readable.from([]);large.headers={'content-type':req.headers.get('content-type'),'content-length':String(attachmentLimit+100000)};
+ await assert.rejects(readChatAttachment(large),/attachment_too_large/);
+ const double=new FormData();double.append('file',new Blob(['a']),'a.txt');double.append('file',new Blob(['b']),'b.txt');
+ const request=new Request('http://localhost',{method:'POST',body:double});const body=Readable.from([Buffer.from(await request.arrayBuffer())]);body.headers={'content-type':request.headers.get('content-type')};
+ await assert.rejects(readChatAttachment(body),/invalid_attachment/);
+});
+test('real audio conversion produces Opus voice note when ffmpeg is installed',async(t)=>{
+ if(spawnSync('ffmpeg',['-version']).status!==0){t.skip('ffmpeg unavailable');return}
+ const source=spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=400:duration=0.25','-c:a','libopus','-f','webm','pipe:1']);
+ assert.equal(source.status,0,source.stderr.toString());
+ const ogg=await encodeVoice(source.stdout);assert.equal(ogg.subarray(0,4).toString(),'OggS');assert.ok(ogg.includes(Buffer.from('OpusHead')));
+ await assert.rejects(encodeVoice(Buffer.from('not audio')),/invalid_voice/);
+});
+test('runtime sends attachments only to an existing authorized connected contact and preserves text path',async()=>{
+ const ev=new EventEmitter(),calls=[];let allowed=true,historyFailure=false;
+ const socket={ev,end(){},sendMessage:async(contact,payload)=>{calls.push(['send',contact,payload]);return {key:{id:'out'+calls.length}}}};
+ const db={runtimeWanted:async()=>[{id:1}],runtimeSecret:async()=>null,runtimeSecrets:async()=>{},runtimeStatus:async()=>{},runtimeAllowed:async()=>allowed,runtimeChat:async(id,contact)=>contact===person?[{body:'Hi'}]:[],runtimeSetManual:async(...args)=>calls.push(['manual',...args]),runtimeMessage:async(...args)=>calls.push(['textHistory',...args]),runtimeOutgoingAttachment:async(...args)=>{if(historyFailure)throw Error('db');calls.push(['mediaHistory',...args])}};
+ const bot=createMultiBot({db,key:'a'.repeat(64),load:async()=>({BufferJSON:{replacer:(k,v)=>v,reviver:(k,v)=>v},initAuthCreds:()=>({}),makeWASocket:()=>socket})});
+ const input={bytes:jpeg,mime:'image/jpeg',name:'photo.jpg'};
+ await bot.tick();await assert.rejects(bot.sendAttachment(1,person,input),/disconnected/);
+ ev.emit('connection.update',{connection:'open'});await new Promise(setImmediate);
+ await assert.rejects(bot.sendAttachment(1,'456@lid',input),/invalid_chat/);
+ await assert.rejects(bot.sendAttachment(2,person,input),/disconnected/);
+ allowed=false;await assert.rejects(bot.sendAttachment(1,person,input),/inactive/);allowed=true;assert.equal(calls.length,0);
+ assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true});assert.equal(calls[0][0],'manual');assert.equal(calls[1][2].image,jpeg);assert.match(calls[2].at(-1),/Imagen: photo.jpg/);
+ await bot.send(1,person,'hola');assert.equal(calls.find(c=>c[0]==='send'&&c[2].text)[2].text,'hola');
+ historyFailure=true;assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:false});
+});
+test('portal attachment route checks session, bot, role and CSRF before sending',async()=>{
+ const hash=await hashPassword('password-test-12345');let role='agent',allowed=true;
+ const row=()=>({bot_id:'1',revision:'1',enabled:true,password_hash:hash,role,local_runtime:true,allowed});
+ const sent=[];
+ const multibot={ready:()=>true,chats:async()=>[{contact:person,body:'hello'}],chat:async(id,contact)=>contact===person?[{id:1,body:'Hi',direction:'in',created_at:new Date()}]:[],view:async()=>({status:'connected'}),manual:async()=>false,tenant:async(method)=>method==='brandVersions'?{}:false,sendAttachment:async(...args)=>{sent.push(args);return {historySaved:true}}};
+ const admin=createAdmin({db:{},env:{ADMIN_EMAIL:'admin@example.invalid',ADMIN_PASSWORD:'long-admin-password-123',SAAS_ADMIN_ENABLED:'true'},commercial:{ready:()=>true,portalCandidates:async()=>[row()],portalBots:async()=>[row()]},multibot});
+ const server=createServer((req,res)=>admin(req,res).catch(e=>{res.writeHead(500);res.end(String(e))}));await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ try{
+  const base='http://127.0.0.1:'+server.address().port,login=await fetch(base+'/login',{method:'POST',body:new URLSearchParams({email:'agent@example.invalid',password:'password-test-12345'}),redirect:'manual'});assert.equal(login.status,303);
+  const cookie=login.headers.get('set-cookie').split(';')[0],url=base+'/customer-inbox?bot=1&contact='+encodeURIComponent(person);
+  const page=await fetch(url,{headers:{cookie}});const markup=await page.text();assert.equal(page.status,200);assert.match(page.headers.get('content-security-policy'),/media-src 'self' blob:/);const csrf=markup.match(/name="csrf" value="([^"]+)"/)[1];
+  const upload=(target=url,token=csrf,extra={})=>{const form=new FormData();form.append('file',new Blob([jpeg],{type:'image/jpeg'}),'photo.jpg');form.append('body','caption');return fetch(target,{method:'POST',headers:{cookie,'X-CSRF-Token':token,...extra},body:form,redirect:'manual'})};
+  assert.equal((await upload(url,'wrong')).status,403);
+  assert.equal((await upload(url,csrf,{'Sec-Fetch-Site':'cross-site'})).status,403);
+  assert.equal((await upload(base+'/customer-inbox?bot=2&contact='+person)).status,403);
+  assert.equal((await upload(base+'/customer-inbox?bot=1&contact=456@lid')).status,403);
+  role='viewer';assert.equal((await upload()).status,403);role='agent';allowed=false;assert.equal((await upload()).status,403);allowed=true;
+  assert.equal(sent.length,0);const result=await upload();assert.equal(result.status,200);assert.equal((await result.json()).sent,true);assert.equal(sent.length,1);assert.equal(sent[0][0],'1');assert.equal(sent[0][1],person);
+ }finally{await new Promise(r=>server.close(r))}
+});
+test('composer exposes controls only in active authorized chats',()=>{
+ const args={bot:'1',role:'agent',contacts:[],messages:[],contact:person,csrf:'t',connected:true,allowed:true};assert.match(inboxView(args),/data-attach[^]*?data-record/);assert.doesNotMatch(inboxView({...args,role:'viewer'}),/data-attach/);assert.doesNotMatch(inboxView({...args,connected:false}),/data-attach/);
+});

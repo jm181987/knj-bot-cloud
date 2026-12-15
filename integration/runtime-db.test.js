@@ -197,6 +197,15 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await db.runtimeSecret(ids[0], 'creds'), saved);
     assert.equal((await db.runtimeHistory(ids[0])).length, 1);
 
+    // An outgoing WhatsApp event may arrive first. Store the attachment reference once.
+    const mediaContact='59800000004@s.whatsapp.net';
+    await db.runtimeMessage(ids[8],mediaContact,'out-attachment','out','[Imagen]');
+    await db.runtimeOutgoingAttachment(ids[8],mediaContact,'out-attachment','[Imagen: foto.jpg]\nHola');
+    await db.runtimeMessage(ids[8],mediaContact,'out-attachment','out','duplicate event');
+    await db.runtimeOutgoingAttachment(ids[9],mediaContact,'out-attachment','[Archivo: prueba.pdf]');
+    assert.deepEqual((await db.runtimeChat(ids[8],mediaContact)).map(m=>m.body),['[Imagen: foto.jpg]\nHola']);
+    assert.deepEqual((await db.runtimeChat(ids[9],mediaContact)).map(m=>m.body),['[Archivo: prueba.pdf]']);
+
     // Prior authorization is a per-bot fallback, not a bulk rewrite of consent.
     const followupContact = '59800000001@s.whatsapp.net';
     const optedOutContact = '59800000002@s.whatsapp.net';

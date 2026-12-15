@@ -362,3 +362,28 @@ label input[type=checkbox],label input[type=radio]{flex:0 0 auto;margin:0}
 @media(min-width:64rem){
  :root[data-theme=light] .sidebar-collapsed .desktop-nav .sidebar-usage-mini.warning{color:#805a13;border-color:#805a13}
 }
+
+/* Compact upload/record controls; preview appears only for a selected file. */
+.tenant-attachment-tools{display:flex;gap:.25rem;flex:none;align-items:center}
+.tenant-reply-row .tenant-attachment-tools>button{display:grid;place-items:center;padding:.4rem;min-width:40px;min-height:44px;margin:0}
+.tenant-attachment-tools [data-record].is-recording{color:var(--danger);border-color:var(--danger)}
+.tenant-attachment-preview{display:flex;align-items:center;gap:.5rem;min-width:0;background:var(--surface-alt);border:1px solid var(--line);border-radius:.6rem;padding:.4rem .55rem}
+.tenant-attachment-preview>span{min-width:0;flex:1;font-size:.78rem;overflow-wrap:anywhere}
+.tenant-attachment-preview>img,.tenant-attachment-preview>video{max-width:100px;max-height:64px;object-fit:contain;border-radius:.35rem}
+.tenant-attachment-preview>audio{width:min(12rem,45%);height:36px;min-width:0}
+.tenant-attachment-preview>button{flex:none;min-height:36px;min-width:36px;padding:.25rem;font-size:1rem}
+.tenant-attachment-status{margin:0;font-size:.75rem;line-height:1.35}
+@media(max-width:520px){
+ .tenant-reply-row{flex-wrap:wrap;gap:.35rem}
+ .tenant-reply-row .tenant-attachment-tools{flex:0 0 100%;justify-content:flex-start}
+ .tenant-inbox .tenant-reply-row textarea{flex:1 1 0;width:auto}
+}
+.tenant-attachment-preview>img,.tenant-attachment-preview>video{flex:none;inline-size:auto}
+.tenant-attachment-preview>span{flex:1 1 0}
+.tenant-inbox .tenant-attachment-preview>button{flex:0 0 36px;width:36px;max-width:36px}
+.tenant-inbox .tenant-attachment-tools>button{flex:0 0 40px;width:40px;max-width:40px}
+@media(max-width:520px){
+ .tenant-inbox.has-contact .tenant-thread:has(.tenant-attachment-preview:not([hidden])) .tenant-messages{max-height:32dvh}
+ .tenant-attachment-preview>audio{flex:1 1 100%;width:100%;max-width:100%}
+ .tenant-attachment-preview:has(audio){flex-wrap:wrap}
+}

@@ -59,6 +59,6 @@ test('polling refreshes toolbar and preserves disclosures and draft',()=>{
   const js=readFileSync(new URL('../src/customer-inbox-ui.js',import.meta.url),'utf8');
   assert.match(js,/'tenant-chat-actions'/);
   assert.match(js,/old\?\.open&&fresh/);
-  assert.match(js,/field\.value=value/);
-  assert.match(js,/draft\?\.value&&!newDraft/);
+  assert.match(js,/Never replace an existing composer/);
+  assert.match(js,/blocked=!newDraft/);
 });
