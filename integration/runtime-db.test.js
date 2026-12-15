@@ -5,6 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
 import {createDatabase} from '../src/db.js';
 import {createMultiBot, vault} from '../src/multibot.js';
+import {createRuntimeLeases} from '../src/runtime-leases.js';
 
 const url = process.env.KNJ_TEST_DB_URL;
 if (process.env.KNJ_REQUIRE_TEST_DB === '1' && !url) throw Error('KNJ_TEST_DB_URL is required for the integration job');
@@ -116,6 +117,75 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     const reservations = await Promise.all(Array.from({length: 5}, () => db.runtimeReserve(ids[0])));
     assert.equal(reservations.filter(Boolean).length, 2);
     assert.equal(await db.runtimeReserve(ids[1]), true);
+
+    // Two independent worker pools contend for the same bot (no real sockets).
+    const tls = {rejectUnauthorized: true, ca: Buffer.from(process.env.DATABASE_CA_BASE64, 'base64').toString('utf8')};
+    const pools = [new pg.Pool({connectionString: url, ssl: tls, max: 2}), new pg.Pool({connectionString: url, ssl: tls, max: 2})];
+    const workers = pools.map(pool => createRuntimeLeases(pool));
+    const write = async (client, id, external, body) => client.query(
+      'INSERT INTO public.knj_runtime_messages(bot_id,contact,external_id,direction,body) VALUES($1,$2,$3,$4,$5)',
+      [id,contact,external,'in',body]);
+    try {
+      await workers[0].init();
+      const claims = await Promise.all(workers.map(worker => worker.claim(ids[2])));
+      assert.equal(claims.filter(Boolean).length, 1);
+      const winnerIndex = claims.findIndex(Boolean), loserIndex = 1-winnerIndex;
+      const winner = workers[winnerIndex], loser = workers[loserIndex], first = claims[winnerIndex];
+      assert.equal((await loser.owner(ids[2])).workerId,winner.workerId);
+      assert.equal(await loser.claim(ids[2]),null);
+      assert.equal(await winner.claim(ids[2]),null,'same worker cannot claim twice');
+      const different = await loser.claim(ids[3]);
+      assert.equal(different.workerId,loser.workerId,'different bot can be owned concurrently');
+      assert.equal((await winner.renew(first)).generation,first.generation);
+      assert.equal((await winner.withLease(first, client => write(client,ids[2],'fenced-ok','owned'))).accepted,true);
+      await assert.rejects(winner.withLease(first,async client => {
+        await write(client,ids[2],'failed-event','must not persist');
+        throw Error('deliberate transaction failure');
+      }),/deliberate transaction failure/);
+      assert.equal(await winner.release(first),true);
+      const second = await loser.claim(ids[2]);
+      assert.equal(BigInt(second.generation),BigInt(first.generation)+1n);
+      assert.equal(await winner.renew(first),null);
+      assert.equal(await winner.release(first),false);
+      let staleRan = false;
+      assert.deepEqual(await winner.withLease(first,() => {staleRan = true;}),{accepted:false});
+      assert.equal(staleRan,false);
+      assert.equal(await loser.release(second),true);
+      const third = await winner.claim(ids[2]);
+      assert.equal(BigInt(third.generation),BigInt(second.generation)+1n);
+      assert.equal(await winner.renew(first),null,'old generation of same worker stays invalid');
+      assert.deepEqual((await db.runtimeChat(ids[2],contact)).map(m => m.body),['owned']);
+      await db.managedBotToggle(ids[3],false);
+      assert.equal(await loser.owner(ids[3]),null);
+      assert.equal(await loser.renew(different),null);
+      assert.equal(await winner.claim(ids[3]),null);
+      await db.managedBotToggle(ids[3],true);
+
+      // A crashed worker stops renewing; DB time expires its ownership.
+      const short = createRuntimeLeases(pools[0],{ttlMs:1000});
+      const abandoned = await short.claim(ids[4]);
+      assert.ok(abandoned);
+      await eventually(async () => !await workers[1].owner(ids[4]));
+      assert.equal(await short.renew(abandoned),null);
+      const recovered = await workers[1].claim(ids[4]);
+      assert.equal(BigInt(recovered.generation),BigInt(abandoned.generation)+1n);
+      assert.equal(await short.release(abandoned),false);
+
+      // Transaction rolls back if its lease expires during the work.
+      const expiring = await short.claim(ids[5]);
+      let began = false;
+      const result = await short.withLease(expiring,async client => {
+        began = true;
+        await write(client,ids[5],'rollback-event','must not persist');
+        await client.query('SELECT pg_sleep(1.1)');
+      });
+      assert.equal(began,true);
+      assert.deepEqual(result,{accepted:false});
+      assert.equal((await db.runtimeChat(ids[5],contact)).length,0);
+      assert.ok(await workers[1].claim(ids[5]));
+    } finally {
+      await Promise.all(pools.map(pool => pool.end()));
+    }
 
     // Releasing a slot does not reset credentials, messages or other bots.
     const saved = await db.runtimeSecret(ids[0], 'creds');
