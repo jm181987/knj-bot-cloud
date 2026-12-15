@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {Readable} from 'node:stream';
 import {EventEmitter} from 'node:events';
 import {createServer} from 'node:http';
-import {readChatAttachment,prepareChatAttachment,attachmentLimit,encodeVoice} from '../src/chat-attachments.js';
+import {readChatAttachment,prepareChatAttachment,attachmentLimit,encodeVoice,verifySentAudio} from '../src/chat-attachments.js';
 import {createMultiBot} from '../src/multibot.js';
 import {createAdmin} from '../src/admin.js';
 import {hashPassword} from '../src/access.js';
 import {inboxView} from '../src/customer-inbox.js';
 import {spawnSync} from 'node:child_process';
+import {readFile} from 'node:fs/promises';
+import {createHash,createHmac,createDecipheriv} from 'node:crypto';
 
 const jpeg=Buffer.from([255,216,255,0,1,2]),png=Buffer.from([137,80,78,71,13,10,26,10,1]),mp4=Buffer.from('0000ftypisom00000000'),ogg=Buffer.from('OggS0000');
 const person='123@lid';
@@ -22,7 +24,7 @@ test('attachment payloads use dedicated WhatsApp formats with safe document fall
  assert.ok((await prepareChatAttachment({bytes:Buffer.from('not an image'),mime:'image/png',name:'x.png'})).payload.document);
  await assert.rejects(prepareChatAttachment({bytes:Buffer.alloc(attachmentLimit+1)}),/attachment_too_large/);
  await assert.rejects(prepareChatAttachment({bytes:ogg,voice:true,caption:'text'}),/voice_caption/);
- const voice=await prepareChatAttachment({bytes:ogg,voice:true},{convert:async()=>({bytes:ogg,seconds:1})});
+ const voice=await prepareChatAttachment({bytes:ogg,voice:true,audioMode:'ptt'},{convert:async()=>({bytes:ogg,seconds:1})});
  assert.deepEqual(voice.payload,{audio:ogg,mimetype:'audio/ogg; codecs=opus',ptt:true,seconds:1});
 });
 test('bounded multipart parser accepts a file and rejects oversized or ambiguous payloads',async()=>{
@@ -40,13 +42,16 @@ test('real audio conversion produces Opus voice note when ffmpeg is installed',a
  if(spawnSync('ffmpeg',['-version']).status!==0){t.skip('ffmpeg unavailable');return}
  const source=spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=400:duration=0.25','-c:a','libopus','-f','webm','pipe:1']);
  assert.equal(source.status,0,source.stderr.toString());
- const prepared=await prepareChatAttachment({bytes:source.stdout,voice:true});
+ const prepared=await prepareChatAttachment({bytes:source.stdout,voice:true,audioMode:'ptt'});
  const ogg=prepared.payload.audio;assert.equal(ogg.subarray(0,4).toString(),'OggS');assert.ok(ogg.includes(Buffer.from('OpusHead')));assert.equal(prepared.payload.seconds,1);
  const decoded=spawnSync('ffmpeg',['-v','error','-f','ogg','-i','pipe:0','-f','s16le','pipe:1'],{input:ogg});
  assert.equal(decoded.status,0,decoded.stderr.toString());assert.ok(decoded.stdout.length>10000);assert.ok(decoded.stdout.some(b=>b!==0));
  const mp3=spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=650:duration=1.2','-f','mp3','pipe:1']);
  assert.equal(mp3.status,0);const attached=await prepareChatAttachment({bytes:mp3.stdout,mime:'audio/mpeg',name:'audio.mp3'});
- assert.equal(attached.payload.ptt,false);assert.equal(attached.payload.seconds,2);assert.equal(attached.archive.name,'audio.ogg');assert.equal(attached.archive.mime,'audio/ogg');
+ assert.equal(attached.payload.ptt,false);assert.equal(attached.payload.seconds,2);assert.equal(attached.archive.name,'audio.mp3');assert.equal(attached.archive.mime,'audio/mpeg');
+ const recorded=await prepareChatAttachment({bytes:source.stdout,voice:true});assert.equal(recorded.payload.ptt,false);assert.equal(recorded.payload.mimetype,'audio/mpeg');assert.equal(recorded.archive.name,'nota-de-voz.mp3');assert.equal(recorded.payload.seconds,1);
+ const alternative=await prepareChatAttachment({bytes:source.stdout,voice:true,audioMode:'document'});assert.ok(alternative.payload.document);assert.equal(alternative.payload.fileName,'nota-de-voz.mp3');
+ await assert.rejects(prepareChatAttachment({bytes:source.stdout,voice:true,audioMode:'bad'}),/invalid_attachment/);
  await assert.rejects(encodeVoice(source.stdout,{maxSeconds:0.1}),/invalid_voice/);
  await assert.rejects(encodeVoice(Buffer.from('not audio')),/invalid_voice/);
 });
@@ -98,4 +103,48 @@ test('portal attachment route checks session, bot, role and CSRF before sending'
 });
 test('composer exposes controls only in active authorized chats',()=>{
  const args={bot:'1',role:'agent',contacts:[],messages:[],contact:person,csrf:'t',connected:true,allowed:true};assert.match(inboxView(args),/data-attach[^]*?data-record/);assert.doesNotMatch(inboxView({...args,role:'viewer'}),/data-attach/);assert.doesNotMatch(inboxView({...args,connected:false}),/data-attach/);
+});
+
+test('real Baileys preparation encrypts an audio and document with the matching media type and hashes',async(t)=>{
+ if(spawnSync('ffmpeg',['-version']).status!==0){t.skip('ffmpeg unavailable');return}
+ const source=spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=500:duration=0.5','-metadata','title=Private original title','-c:a','libopus','-f','webm','pipe:1']);
+ assert.equal(source.status,0);
+ const {prepareWAMessageMedia,getMediaKeys}=await import('@whiskeysockets/baileys');
+ const logger={level:'silent',trace(){},debug(){},info(){},warn(){},error(){},fatal(){},child(){return this}};
+ for(const audioMode of ['mp3','ptt','document']){
+  const {payload,archive}=await prepareChatAttachment({bytes:source.stdout,voice:true,audioMode});
+  assert.ok(!archive.bytes.includes(Buffer.from('Private original title')));
+  let encrypted;const type=audioMode==='document'?'document':'audio';
+  const message=await prepareWAMessageMedia(payload,{logger,upload:async(path,metadata)=>{
+   encrypted=await readFile(path);assert.equal(metadata.mediaType,type);assert.equal(metadata.fileEncSha256B64,createHash('sha256').update(encrypted).digest('base64'));
+   return {mediaUrl:'https://mmg.whatsapp.net/media.enc',directPath:'/media.enc'};
+  }});
+  const media=message[type+'Message'];
+  assert.equal(media.mimetype,payload.mimetype);assert.equal(Number(media.fileLength),archive.bytes.length);assert.deepEqual(Buffer.from(media.fileSha256),createHash('sha256').update(archive.bytes).digest());
+  const {cipherKey,iv,macKey}=await getMediaKeys(media.mediaKey,type);
+  const ciphertext=encrypted.subarray(0,-10);assert.deepEqual(encrypted.subarray(-10),createHmac('sha256',macKey).update(iv).update(ciphertext).digest().subarray(0,10));
+  const decipher=createDecipheriv('aes-256-cbc',cipherKey,iv);assert.deepEqual(Buffer.concat([decipher.update(ciphertext),decipher.final()]),archive.bytes);
+ }
+});
+test('verifies audio only when actual decrypted download matches exactly and is available',async()=>{
+ const data=Buffer.from('audio'),sent={message:{audioMessage:{}}};
+ assert.equal(await verifySentAudio(sent,data,async(msg,type,opts)=>{assert.equal(msg,sent);assert.equal(type,'stream');assert.ok(opts.options.signal);return Readable.from([data])}),true);
+ assert.equal(await verifySentAudio(sent,data,async()=>Readable.from([Buffer.from('other')])),false);
+ assert.equal(await verifySentAudio(sent,data,async()=>Readable.from([Buffer.alloc(100)])),false);
+ assert.equal(await verifySentAudio(sent,data,async()=>{throw Error('download unavailable')}),false);
+ assert.equal(await verifySentAudio(sent,data,undefined),false);
+ assert.equal(await verifySentAudio(sent,data,async()=>{await new Promise(r=>setTimeout(r,50));return Readable.from([data])},{timeoutMs:5}),false);
+});
+
+test('recorded voice sends only once and keeps archive even if media download fails',async(t)=>{
+ if(spawnSync('ffmpeg',['-version']).status!==0){t.skip('ffmpeg unavailable');return}
+ const source=spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=500:duration=0.3','-c:a','libopus','-f','webm','pipe:1']);assert.equal(source.status,0);
+ const ev=new EventEmitter();let attempts=0,archive,actual,available=false;
+ const socket={ev,end(){},sendMessage:async(contact,payload)=>{attempts++;actual=payload.audio;return {key:{id:'audio'+attempts},message:{audioMessage:{}}}}};
+ const db={runtimeWanted:async()=>[{id:1}],runtimeSecret:async()=>null,runtimeSecrets:async()=>{},runtimeStatus:async()=>{},runtimeAllowed:async()=>true,runtimeChat:async()=>[{body:'Hi'}],runtimeSetManual:async()=>{},runtimeOutgoingAttachment:async()=>{},runtimeStoreAttachment:async(...args)=>{archive=args.at(-1);return true}};
+ const bot=createMultiBot({db,key:'a'.repeat(64),load:async()=>({BufferJSON:{replacer:(k,v)=>v,reviver:(k,v)=>v},initAuthCreds:()=>({}),makeWASocket:()=>socket,downloadMediaMessage:async()=>{if(!available)throw Error('404');return Readable.from([actual])}})});
+ await bot.tick();ev.emit('connection.update',{connection:'open'});await new Promise(setImmediate);
+ const input={bytes:source.stdout,voice:true};
+ assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true,mediaVerified:false});assert.equal(attempts,1);assert.equal(archive.mime,'audio/mpeg');assert.deepEqual(archive.bytes,actual);
+ available=true;assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true,mediaVerified:true});assert.equal(attempts,2);
 });

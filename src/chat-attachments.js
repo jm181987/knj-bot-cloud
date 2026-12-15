@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
@@ -10,6 +11,7 @@ const requestLimit=attachmentLimit+65536;
 const fail=code=>Object.assign(Error(code),{code});
 export const safeAttachmentName=name=>String(name||'archivo').split(/[\\/]/).at(-1).replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,180)||'archivo';
 const allowedDocuments=new Set(['application/pdf','text/plain','text/csv','application/zip','application/msword','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','audio/mpeg','audio/ogg','audio/wav','audio/mp4']);
+const audioModes=new Set(['mp3','ptt','document']);
 const mimeOf=value=>String(value||'').split(';')[0].trim().toLowerCase();
 
 export async function readChatAttachment(req){
@@ -21,26 +23,26 @@ export async function readChatAttachment(req){
  for await(const chunk of req){size+=chunk.length;if(size>requestLimit)throw fail('attachment_too_large');chunks.push(Buffer.from(chunk))}
  let form;
  try{form=await new Response(Buffer.concat(chunks),{headers:{'content-type':type}}).formData()}catch{throw fail('invalid_attachment')}
- const file=form.get('file'),caption=form.get('body')??'',voice=form.get('voice')==='1';
- if(form.getAll('file').length!==1||!file||typeof file.arrayBuffer!=='function'||!file.size||typeof caption!=='string'||caption.length>1000)throw fail('invalid_attachment');
+ const file=form.get('file'),caption=form.get('body')??'',voice=form.get('voice')==='1',audioMode=form.get('audioMode')??'mp3';
+ if(!audioModes.has(audioMode)||form.getAll('audioMode').length>1||form.getAll('file').length!==1||!file||typeof file.arrayBuffer!=='function'||!file.size||typeof caption!=='string'||caption.length>1000)throw fail('invalid_attachment');
  if(file.size>(voice?voiceLimit:attachmentLimit))throw fail('attachment_too_large');
- return {bytes:Buffer.from(await file.arrayBuffer()),name:safeAttachmentName(file.name),mime:mimeOf(file.type),caption:caption.trim(),voice};
+ return {bytes:Buffer.from(await file.arrayBuffer()),name:safeAttachmentName(file.name),mime:mimeOf(file.type),caption:caption.trim(),voice,audioMode};
 }
 
 const exec=promisify(execFile);
-export async function encodeVoice(bytes,{run=exec,maxSeconds=120}={}){
+export async function encodeVoice(bytes,{run=exec,maxSeconds=120,format='ogg'}={}){
  const dir=await mkdtemp(join(tmpdir(),'knj-chat-voice-'));
  try{
-  const input=join(dir,'input'),output=join(dir,'voice.ogg');
+  const mp3=format==='mp3',input=join(dir,'input'),output=join(dir,mp3?'voice.mp3':'voice.ogg');
   await writeFile(input,bytes,{mode:0o600});
   // Limit input protocols, CPU, duration and output size; never interpret a file as a remote URL.
-  await run('ffmpeg',['-nostdin','-v','error','-threads','1','-protocol_whitelist','file,pipe','-f',voiceFormat(bytes),'-i',input,'-map','0:a:0','-t',String(maxSeconds+1),'-vn','-ac','1','-ar','48000','-c:a','libopus','-application','voip','-frame_duration','20','-b:a','48k','-fs',String(voiceLimit),'-f','ogg',output],{timeout:20000,maxBuffer:65536});
+  await run('ffmpeg',['-nostdin','-v','error','-threads','1','-protocol_whitelist','file,pipe','-f',voiceFormat(bytes),'-i',input,'-map','0:a:0','-map_metadata','-1','-map_chapters','-1','-t',String(maxSeconds+1),'-vn','-ac','1',...(mp3?['-ar','44100','-c:a','libmp3lame','-b:a','64k']:['-ar','48000','-c:a','libopus','-application','voip','-frame_duration','20','-b:a','48k']),'-fs',String(voiceLimit),'-f',mp3?'mp3':'ogg',output],{timeout:20000,maxBuffer:65536});
   const result=await readFile(output);
-  if(result.length<32||result.length>voiceLimit||result.subarray(0,4).toString()!=='OggS')throw fail('invalid_voice');
+  if(result.length<32||result.length>voiceLimit||(!mp3&&result.subarray(0,4).toString()!=='OggS'))throw fail('invalid_voice');
   // Check the produced stream, rather than relying on WhatsApp to infer its duration.
   const {stdout}=await run('ffprobe',['-v','error','-select_streams','a:0','-show_entries','stream=codec_name,channels,duration,sample_rate','-of','json',output],{timeout:5000,maxBuffer:65536});
   const audio=JSON.parse(stdout).streams?.[0],duration=Number(audio?.duration);
-  if(audio?.codec_name!=='opus'||audio.channels!==1||Number(audio.sample_rate)!==48000||!Number.isFinite(duration)||duration<0.1||duration>maxSeconds+0.12)throw fail('invalid_voice');
+  if(audio?.codec_name!==(mp3?'mp3':'opus')||audio.channels!==1||Number(audio.sample_rate)!==(mp3?44100:48000)||!Number.isFinite(duration)||duration<0.1||duration>maxSeconds+0.12)throw fail('invalid_voice');
   return {bytes:result,seconds:Math.max(1,Math.ceil(duration-0.02))};
  }catch{throw fail('invalid_voice')}finally{await rm(dir,{recursive:true,force:true})}
 }
@@ -54,14 +56,17 @@ function voiceFormat(bytes){
 }
 
 export async function prepareChatAttachment(input,{convert=encodeVoice}={}){
- const {bytes,voice=false}=input||{},name=safeAttachmentName(input?.name),caption=String(input?.caption||'').trim(),mime=mimeOf(input?.mime);
- if(!Buffer.isBuffer(bytes)||!bytes.length||caption.length>1000)throw fail('invalid_attachment');
+ const {bytes,voice=false,audioMode='mp3'}=input||{},name=safeAttachmentName(input?.name),caption=String(input?.caption||'').trim(),mime=mimeOf(input?.mime);
+ if(!audioModes.has(audioMode)||!Buffer.isBuffer(bytes)||!bytes.length||caption.length>1000)throw fail('invalid_attachment');
  if(bytes.length>(voice?voiceLimit:attachmentLimit))throw fail('attachment_too_large');
  if(voice||mime.startsWith('audio/')){
   if(caption)throw fail('voice_caption');
   voiceFormat(bytes);
-  const {bytes:audio,seconds}=await convert(bytes,{maxSeconds:voice?120:600});
-  return {payload:{audio,mimetype:'audio/ogg; codecs=opus',ptt:voice,seconds},history:voice?'[Nota de voz]':'[Audio: '+name+']',archive:{bytes:audio,name:voice?'nota-de-voz.ogg':name.replace(/\.[^.]+$/,'')+'.ogg',mime:'audio/ogg',kind:'audio'}};
+  const ptt=audioMode==='ptt',document=audioMode==='document',format=ptt?'ogg':'mp3';
+  const {bytes:audio,seconds}=await convert(bytes,{maxSeconds:voice?120:600,format});
+  const filename=(voice?'nota-de-voz':name.replace(/\.[^.]+$/,''))+'.'+format,mimetype=ptt?'audio/ogg; codecs=opus':'audio/mpeg';
+  const payload=document?{document:audio,mimetype,fileName:filename}:{audio,mimetype,ptt,seconds};
+  return {payload,history:voice?'[Nota de voz]':'[Audio: '+name+']',archive:{bytes:audio,name:filename,mime:mimeOf(mimetype),kind:'audio'}};
  }
  const jpeg=bytes.length>3&&bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff;
  const png=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
@@ -127,4 +132,23 @@ export function attachmentRange(value,length){
  if(first===null){if(!last)return false;start=Math.max(0,length-last);end=length-1}
  else{start=first;end=last===null?length-1:Math.min(last,length-1)}
  return start>=0&&start<length&&end>=start?{start,end}:false;
+}
+
+// Validate the actual message's uploaded media, not just its local copy.
+// Baileys checks the encrypted stream MAC; compare plaintext SHA-256 as well.
+export async function verifySentAudio(sent,bytes,download,{timeoutMs=8000}={}){
+ if(typeof download!=='function'||!sent?.message||!Buffer.isBuffer(bytes)||!bytes.length)return false;
+ const signal=AbortSignal.timeout(timeoutMs);
+ let stream,abort;
+ try{
+  const check=async()=>{
+   stream=await download(sent,'stream',{options:{signal,timeout:timeoutMs}});
+   if(signal.aborted){stream.destroy?.();return false}
+   const hash=createHash('sha256');let size=0;
+   for await(const part of stream){size+=part.length;if(size>bytes.length){stream.destroy?.();return false}hash.update(part)}
+   return size===bytes.length&&hash.digest().equals(createHash('sha256').update(bytes).digest());
+  };
+  const timedOut=new Promise(resolve=>{abort=()=>{stream?.destroy?.();resolve(false)};signal.addEventListener('abort',abort,{once:true})});
+  return await Promise.race([check(),timedOut]);
+ }catch{return false}finally{signal.removeEventListener('abort',abort);stream?.destroy?.()}
 }

@@ -17,7 +17,7 @@
   find('[data-attachment-file]').disabled=attach.disabled;
   send.disabled=blocked||sending||recordPending||recording();
   field.required=!attachment;
-  const remove=find('[data-remove-attachment]');if(remove)remove.disabled=sending;
+  const remove=find('[data-remove-attachment]');if(remove)remove.disabled=sending;const mode=find('[data-audio-mode]');if(mode)mode.disabled=sending||blocked;
  }
  function clearAttachment(){if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl='';attachment=null;const preview=find('[data-attachment-preview]');if(preview){preview.replaceChildren();preview.hidden=true}const input=find('[data-attachment-file]');if(input)input.value='';controls()}
  function setAttachment(file,voice=false){
@@ -29,6 +29,11 @@
   preview.append(info,remove);
   const type=file.type.split(';')[0];const tag=voice||type.startsWith('audio/')?'audio':['image/jpeg','image/png','image/webp','image/gif'].includes(type)?'img':type==='video/mp4'||type==='video/webm'?'video':null;
   if(tag){const media=document.createElement(tag);previewUrl=URL.createObjectURL(file);media.src=previewUrl;if(tag==='img')media.alt='Vista previa del adjunto';else{media.controls=true;media.preload='metadata';if(tag==='video')media.playsInline=true}preview.prepend(media)}
+  if(tag==='audio'){
+   const mode=document.createElement('select');mode.dataset.audioMode='';mode.setAttribute('aria-label','Formato de envío de audio');mode.title='Formato de envío de audio';
+   for(const [value,label] of [['mp3','Audio MP3 (compatible)'],['ptt','Nota de voz (Opus)'],['document','Archivo MP3 (alternativo)']]){const option=document.createElement('option');option.value=value;option.textContent=label;mode.append(option)}
+   preview.append(mode);
+  }
   preview.hidden=false;status(voice||type.startsWith('audio/')?'Escucha el audio antes de enviarlo. El texto del borrador se conserva.':'Adjunto listo. Puedes añadir una descripción de hasta 1000 caracteres.');controls();
  }
  function releaseMic(){clearTimeout(recordTimer);clearInterval(recordClock);stream?.getTracks().forEach(t=>t.stop());stream=null}
@@ -63,12 +68,13 @@
   const audio=chosen.voice||chosen.file.type.startsWith('audio/');
   const caption=audio?'':field.value;
   if(caption.length>1000){status('La descripción del archivo admite hasta 1000 caracteres. Envía el resto como mensaje de texto.');return}
-  const form=new FormData();form.append('file',chosen.file,chosen.file.name);form.append('body',caption);form.append('voice',chosen.voice?'1':'0');
+  const form=new FormData();form.append('file',chosen.file,chosen.file.name);form.append('body',caption);form.append('voice',chosen.voice?'1':'0');if(audio)form.append('audioMode',find('[data-audio-mode]')?.value||'mp3');
   sending=true;controls();status('Enviando adjunto…');
   try{
    const response=await fetch(location.pathname+location.search,{method:'POST',headers:{'X-CSRF-Token':csrf},body:form,credentials:'same-origin'});
    const result=await response.json();
    if(!response.ok||!result.sent){status(result.message||'No se confirmó el envío. Comprueba WhatsApp antes de reintentar.');return}
+   if(result.mediaVerified===false){status(result.message);void refresh();return}
    clearAttachment();if(!audio&&field.value===caption)field.value='';status(result.message||'Adjunto enviado.');void refresh();
   }catch{status('No se pudo confirmar el envío. Comprueba WhatsApp antes de reintentar.')}
   finally{sending=false;controls()}
