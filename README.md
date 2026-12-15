@@ -73,7 +73,7 @@ flowchart LR
 | IA | Gateway y modelo centralizados; prompt por bot | Configuración propia |
 | Persistencia | PostgreSQL compartido con datos de runtime separados por bot | Base de datos y volumen propios |
 
-En la plataforma central, `LEGACY_WHATSAPP_ENABLED=false` evita iniciar el motor independiente. El runtime local admite hasta **10 sesiones en ejecución por proceso**; los bots externos ya inscritos pueden seguir funcionando. No ejecutar réplicas concurrentes sobre las mismas sesiones.
+En la plataforma central, `LEGACY_WHATSAPP_ENABLED=false` evita iniciar el motor independiente. El runtime local conserva **10 sesiones en ejecución por proceso por defecto**, configurable mediante `MULTIBOT_MAX_SESSIONS` (1–100). Los bots externos ya inscritos pueden seguir funcionando. Este rango es un límite de configuración, no una capacidad de carga certificada. No ejecutar réplicas concurrentes sobre las mismas sesiones.
 
 ## Despliegue con Coolify
 
@@ -114,6 +114,7 @@ El archivo `.env.example` contiene la configuración básica; [`compose.yaml`](c
 | `ADMIN_EMAIL` | Correo del propietario de la instalación. |
 | `ADMIN_PASSWORD` | Contraseña del propietario, mínimo 16 caracteres. |
 | `MASTER_ENCRYPTION_KEY` | Clave de 64 caracteres hexadecimales para el runtime local multi-bot. |
+| `MULTIBOT_MAX_SESSIONS` | Máximo de sesiones locales por proceso (1–100; por defecto 10). Un valor incorrecto conserva 10. |
 | `COMPANY_NAME` | Nombre de la instalación. |
 | `SERVICE_URL_BOT_3000` | Dominio del servicio y puerto interno para Coolify. |
 
@@ -280,7 +281,7 @@ knj-bot-cloud/
 
 ## Limitaciones
 
-- Runtime multi-bot limitado a diez sesiones activas por proceso; sin escalado horizontal coordinado.
+- Capacidad multi-bot configurable por proceso; todavía sin escalado horizontal coordinado. Validar CPU, memoria y latencia antes de aumentar el valor predeterminado de 10.
 - No hay cobro recurrente automático, emisión de facturas fiscales ni aprovisionamiento automático de infraestructura externa.
 - El CRM avanzado heredado y algunas integraciones no están migrados por completo al espacio multiempresa local.
 - La recuperación del historial depende de WhatsApp; no se garantiza la importación retroactiva completa.
@@ -289,6 +290,7 @@ knj-bot-cloud/
 ## Documentación y licencias
 
 - [Configuración Docker Compose](compose.yaml)
+- [Guía de capacidad y escalado gradual](docs/runtime-scaling.md)
 - [Variables de ejemplo](.env.example)
 - [Comprobaciones de CI](.github/workflows/check.yml)
 - [Patrón histórico de despliegues independientes](docs/tenant-deployment.md)

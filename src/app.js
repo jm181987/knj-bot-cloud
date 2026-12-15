@@ -1,5 +1,6 @@
 import {startTyping} from './typing-presence.js';
 import {createMultiBot} from './multibot.js';
+import {runtimeCapacity} from './runtime-capacity.js';
 import {authenticateAccount} from './central-accounts.js';
 import {initializeBinding} from './bot-binding.js';
 import {createEntitlements,validToken,tokenHash} from './entitlements.js';
@@ -69,7 +70,7 @@ async function initialize(){
  try{if(inboxReady){await database.initMedia();mediaReady=true;console.log('Media storage ready')}}catch(e){console.error('Media initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady){await database.initWorkspace();await database.initRules();await database.initCrmTasks();workspaceReady=true;console.log('Workspace ready')}}catch(e){console.error('Workspace initialization failed:',e?.code||e?.name||'unknown')}
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
- try{if(workspaceReady){await database.initCommercial();await database.initAdvanced();await database.initCentralAccounts();await database.initRuntime();await database.initRuntimeInbox();await database.initTenantWorkspace();await database.initTenantNames();await database.initTenantMedia();await database.initProfitability();await database.initConversationEnhancements();commercialReady=true;if(process.env.SAAS_ADMIN_ENABLED==='true'){multi=createMultiBot({db:database,key:process.env.MASTER_ENCRYPTION_KEY,sharedAI:studio});const timer=setInterval(()=>void multi.tick().catch(()=>console.error('Multibot reconciliation failed')),10000);timer.unref();void multi.tick().catch(()=>{})};console.log('Commercial CRM ready')}}catch(e){console.error('Commercial CRM initialization failed:',e?.code||e?.name||'unknown')}
+ try{if(workspaceReady){await database.initCommercial();await database.initAdvanced();await database.initCentralAccounts();await database.initRuntime();await database.initRuntimeInbox();await database.initTenantWorkspace();await database.initTenantNames();await database.initTenantMedia();await database.initProfitability();await database.initConversationEnhancements();commercialReady=true;if(process.env.SAAS_ADMIN_ENABLED==='true'){multi=createMultiBot({db:database,key:process.env.MASTER_ENCRYPTION_KEY,sharedAI:studio,max:runtimeCapacity(process.env.MULTIBOT_MAX_SESSIONS,{warn:console.warn})});const timer=setInterval(()=>void multi.tick().catch(()=>console.error('Multibot reconciliation failed')),10000);timer.unref();void multi.tick().catch(()=>{})};console.log('Commercial CRM ready')}}catch(e){console.error('Commercial CRM initialization failed:',e?.code||e?.name||'unknown')}
  await refreshBinding();const bindingTimer=setInterval(()=>void refreshBinding(),30000);bindingTimer.unref();
  try{await database.initSubscription();usageReady=true;console.log('Subscription usage ready')}catch(e){console.error('Usage initialization failed:',e?.code||e?.name||'unknown')}
  try{if(inboxReady)await database.repairIdentities()}catch(e){console.error('Contact repair failed:',e?.code||e?.name||'unknown')}
