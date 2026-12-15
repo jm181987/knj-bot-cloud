@@ -1,5 +1,79 @@
 (()=>{
  let busy=false;
+ const maxFile=16*1024*1024,maxVoice=8*1024*1024;
+ let attachment=null,previewUrl='',recorder=null,stream=null,recordTimer=null,recordClock=null,recordStart=0,recordPending=false,sending=false,blocked=false,discardRecording=false;
+ const composer=()=>document.querySelector('.tenant-reply-form');
+ const find=selector=>composer()?.querySelector(selector);
+ const status=message=>{const el=find('[data-attachment-status]');if(el){el.textContent=message;el.hidden=!message}};
+ const recording=()=>recorder?.state==='recording';
+ function controls(){
+  const form=composer();if(!form)return;
+  const tools=find('[data-attachment-tools]');if(!tools)return;tools.hidden=false;
+  const record=find('[data-record]'),attach=find('[data-attach]'),field=find('textarea'),send=find('button[value="send"]');
+  record.hidden=!window.MediaRecorder||!navigator.mediaDevices?.getUserMedia;
+  record.disabled=blocked||sending||recordPending||(!recording()&&!!attachment);
+  record.setAttribute('aria-label',recording()?'Detener grabación':'Grabar audio');record.title=record.getAttribute('aria-label');record.classList.toggle('is-recording',recording());
+  attach.disabled=blocked||sending||recordPending||recording();
+  find('[data-attachment-file]').disabled=attach.disabled;
+  send.disabled=blocked||sending||recordPending||recording();
+  field.required=!attachment;
+  const remove=find('[data-remove-attachment]');if(remove)remove.disabled=sending;
+ }
+ function clearAttachment(){if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl='';attachment=null;const preview=find('[data-attachment-preview]');if(preview){preview.replaceChildren();preview.hidden=true}const input=find('[data-attachment-file]');if(input)input.value='';controls()}
+ function setAttachment(file,voice=false){
+  if(!file?.size){status('Selecciona un archivo no vacío.');return}
+  if(file.size>(voice?maxVoice:maxFile)){status('El archivo supera el límite (16 MB; grabación 8 MB).');return}
+  clearAttachment();attachment={file,voice};const preview=find('[data-attachment-preview]');if(!preview)return;
+  const info=document.createElement('span');info.textContent=(voice?'Nota de voz':file.name)+' · '+(file.size<1024?file.size+' B':file.size<1048576?(file.size/1024).toFixed(1)+' KB':(file.size/1048576).toFixed(2)+' MB');
+  const remove=document.createElement('button');remove.type='button';remove.className='secondary';remove.dataset.removeAttachment='';remove.setAttribute('aria-label','Quitar adjunto');remove.textContent='×';
+  preview.append(info,remove);
+  const type=file.type.split(';')[0];const tag=voice?'audio':['image/jpeg','image/png','image/webp','image/gif'].includes(type)?'img':type==='video/mp4'||type==='video/webm'?'video':null;
+  if(tag){const media=document.createElement(tag);previewUrl=URL.createObjectURL(file);media.src=previewUrl;if(tag==='img')media.alt='Vista previa del adjunto';else{media.controls=true;media.preload='metadata';if(tag==='video')media.playsInline=true}preview.prepend(media)}
+  preview.hidden=false;status(voice?'Escucha la nota antes de enviarla. El texto del borrador se conserva.':'Adjunto listo. Puedes añadir una descripción de hasta 1000 caracteres.');controls();
+ }
+ function releaseMic(){clearTimeout(recordTimer);clearInterval(recordClock);stream?.getTracks().forEach(t=>t.stop());stream=null}
+ function stopRecording(discard=false){discardRecording=discard;if(recording())recorder.stop();else releaseMic()}
+ async function startRecording(){
+  if(recordPending||recording()||sending||blocked||attachment)return;
+  recordPending=true;controls();
+  try{
+   stream=await navigator.mediaDevices.getUserMedia({audio:true});
+   if(blocked||!composer()){releaseMic();return}
+   const supported=['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/mp4'].find(t=>MediaRecorder.isTypeSupported(t));
+   recorder=new MediaRecorder(stream,supported?{mimeType:supported}:undefined);const chunks=[];let size=0;discardRecording=false;
+   recorder.ondataavailable=e=>{if(e.data.size){size+=e.data.size;if(size>maxVoice){stopRecording(true);status('La grabación supera el límite de 8 MB.')}else chunks.push(e.data)}};
+   recorder.onerror=()=>{stopRecording(true);status('No se pudo grabar audio.');releaseMic();controls()};
+   recorder.onstop=()=>{const type=recorder.mimeType||chunks[0]?.type||'audio/webm',ext=type.includes('ogg')?'ogg':type.includes('mp4')?'m4a':'webm';releaseMic();recorder=null;if(!discardRecording&&chunks.length)setAttachment(new File(chunks,'nota-de-voz.'+ext,{type}),true);else if(!discardRecording)status('No se grabó audio. Intenta nuevamente.');controls()};
+   recorder.start(250);recordStart=Date.now();recordClock=setInterval(()=>{const seconds=Math.floor((Date.now()-recordStart)/1000);status('Grabando '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · Pulsa el micrófono para detener.');},250);recordTimer=setTimeout(()=>stopRecording(),120000);status('Grabando 0:00 · Pulsa el micrófono para detener.');
+  }catch{releaseMic();recorder=null;status('No se pudo acceder al micrófono. Comprueba los permisos del navegador.')}
+  finally{recordPending=false;controls()}
+ }
+ document.addEventListener('click',e=>{
+  if(e.target.closest('.tenant-reply-form [data-attach]'))find('[data-attachment-file]')?.click();
+  else if(e.target.closest('.tenant-reply-form [data-record]')){if(recording())stopRecording();else void startRecording()}
+  else if(e.target.closest('.tenant-reply-form [data-remove-attachment]')){clearAttachment();status('')}
+ });
+ document.addEventListener('change',e=>{if(e.target.matches('.tenant-reply-form [data-attachment-file]')&&e.target.files?.[0])setAttachment(e.target.files[0])});
+ document.addEventListener('submit',async e=>{
+  if(!e.target.matches('.tenant-reply-form'))return;
+  if(blocked||sending||recordPending||recording()){e.preventDefault();return}
+  if(!attachment)return; // Preserve the existing normal text POST.
+  e.preventDefault();
+  const field=find('textarea'),csrf=find('[name="csrf"]').value,chosen=attachment;
+  const caption=chosen.voice?'':field.value;
+  if(caption.length>1000){status('La descripción del archivo admite hasta 1000 caracteres. Envía el resto como mensaje de texto.');return}
+  const form=new FormData();form.append('file',chosen.file,chosen.file.name);form.append('body',caption);form.append('voice',chosen.voice?'1':'0');
+  sending=true;controls();status('Enviando adjunto…');
+  try{
+   const response=await fetch(location.pathname+location.search,{method:'POST',headers:{'X-CSRF-Token':csrf},body:form,credentials:'same-origin'});
+   const result=await response.json();
+   if(!response.ok||!result.sent){status(result.message||'No se confirmó el envío. Comprueba WhatsApp antes de reintentar.');return}
+   clearAttachment();if(!chosen.voice&&field.value===caption)field.value='';status(result.message||'Adjunto enviado.');void refresh();
+  }catch{status('No se pudo confirmar el envío. Comprueba WhatsApp antes de reintentar.')}
+  finally{sending=false;controls()}
+ });
+ window.addEventListener('pagehide',()=>{stopRecording(true);releaseMic();if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=''}});
+ controls();
  const history=document.getElementById('tenant-messages');
  if(history)history.scrollTop=history.scrollHeight;
  function filterChats(){
@@ -46,17 +120,18 @@
     const bottom=current.scrollHeight-current.scrollTop-current.clientHeight<60;
     if(id==='tenant-compose'){
      const draft=current.querySelector('textarea'),newDraft=next.querySelector('textarea');
-     if(draft?.value&&!newDraft){
-      for(const button of current.querySelectorAll('button'))button.disabled=true;
+     if(draft){
+      // Never replace an existing composer: the user may be typing, recording or uploading.
+      blocked=!newDraft;
+      if(blocked){if(recording())stopRecording();status(next.textContent.trim())}
+      else if(current.querySelector('[data-compose-blocked]'))status('');
       let notice=current.querySelector('[data-compose-blocked]');
-      if(!notice){notice=document.createElement('p');notice.dataset.composeBlocked='yes';current.append(notice)}
-      notice.textContent=next.textContent.trim();
-      continue;
+      if(blocked&&!notice){notice=document.createElement('span');notice.dataset.composeBlocked='yes';notice.hidden=true;current.append(notice)}
+      if(!blocked)notice?.remove();
+      controls();continue;
      }
-     const value=draft?.value||'',focused=document.activeElement===draft,start=draft?.selectionStart,end=draft?.selectionEnd;
      current.replaceChildren(...Array.from(next.childNodes).map(n=>document.importNode(n,true)));
-     const field=current.querySelector('textarea');
-     if(field){field.value=value;if(focused){field.focus();field.setSelectionRange(start,end)}}
+     blocked=false;controls();
     }else{
      preserveDisclosures(current,next,id);
      const focused=current.contains(document.activeElement);
