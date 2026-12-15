@@ -7,6 +7,12 @@ export function displayContact(contact,name){return name||(contact?.endsWith('@l
 const mediaLabels={queued:'En cola',history:'Histórico (sin análisis automático)',busy:'Cola llena',manual:'Atención humana',inactive:'IA del bot o suscripción inactiva',processing:'Procesando',done:'Analizado',error:'No se pudo analizar',unsupported:'Formato o tamaño no compatible',disabled:'Análisis multimedia desactivado',quota:'Cuota agotada',skipped:'Sin respuesta automática'};
 const replyLabels={queued:'En cola',processing:'Procesando',sent:'Enviada',history:'Histórico',busy:'Cola llena',manual:'Modo humano',disconnected:'Desconectado',bot_disabled:'IA del bot desactivada',subscription:'Suscripción inactiva',gateway_disabled:'IA central desactivada',quota:'Cuota agotada',skipped:'Cancelada por estado del bot',changed:'Prompt cambiado durante la respuesta',media_unsupported:'Archivo no compatible',media_disabled:'IA multimedia desactivada',error:'Error de procesamiento'};
 
+function waTicks(m){
+ if(m.direction!=='out'||m.wa_status==null)return '';
+ const status=Number(m.wa_status),labels=['Error de envío','Pendiente','Enviado','Entregado','Leído','Reproducido'],symbols=['!','◷','✓','✓✓','✓✓','✓✓'];
+ if(!Number.isInteger(status)||status<0||status>5)return '';
+ return ' <span role="img" aria-label="'+labels[status]+'" title="'+labels[status]+'" style="font-weight:700;color:'+(status===0?'#ef4444':status>=4?'#38bdf8':'inherit')+'">'+symbols[status]+'</span>';
+}
 function messageBody(m){
  const body=String(m.body??'');
  const visible=m.attachment_name?body.replace(/^\[(?:audio|nota de voz|documento|archivo|video|vídeo|imagen|foto|sticker)(?::[^\]\r\n]*)?\](?:[ \t]*\r?\n|[ \t]*$)/i,''):body;
@@ -31,7 +37,7 @@ function messageView(m,index,bot,contact,central){
  const reply=m.reply_status?(replyLabels[m.reply_status]||m.reply_status):'';
  const diagnostic=m.direction==='in'&&m.reply_status!=='sent'?(reply||media):media;
  const details=media||reply||m.interpretation||m.reply_prompt_at&&m.reply_source==='ai';
- return '<article class="tenant-message '+(m.direction==='out'?'out':'in')+'" data-message-key="'+esc(m.id??index)+'"><small>'+esc(m.direction==='out'?'Empresa':'Cliente')+' · '+esc(new Date(m.created_at).toLocaleString('es-UY'))+'</small>'+messageBody(m)+archivedAttachment(m,bot,contact,central)+
+ return '<article class="tenant-message '+(m.direction==='out'?'out':'in')+'" data-message-key="'+esc(m.id??index)+'"><small>'+esc(m.direction==='out'?'Empresa':'Cliente')+' · '+esc(new Date(m.created_at).toLocaleString('es-UY'))+waTicks(m)+'</small>'+messageBody(m)+archivedAttachment(m,bot,contact,central)+
  (details?'<details class="message-diagnostics"><summary>Detalles'+(diagnostic?' · '+esc(diagnostic):'')+'</summary>'+(media?'<small>Archivo: '+esc(media)+'</small>':'')+(reply?'<small>Respuesta automática: '+esc(reply)+(m.reply_source?' · '+esc(({ai:'IA personalizada',rule:'Regla automática',media:'Multimedia'}[m.reply_source]||m.reply_source)):'')+'</small>':'')+(m.reply_prompt_at&&m.reply_source==='ai'?'<small>Versión del prompt: '+esc(new Date(m.reply_prompt_at).toLocaleString('es-UY'))+'</small>':'')+(m.interpretation?'<details><summary>Interpretación o transcripción</summary><p>'+esc(m.interpretation)+'</p></details>':'')+'</details>':'')+'</article>';
 }
 
