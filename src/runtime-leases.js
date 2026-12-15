@@ -44,6 +44,7 @@ export function createRuntimeLeases(pool, {workerId = randomUUID(), ttlMs = 1500
   };
   return {
     workerId,
+    ttlMs,
     async init() {
       await pool.query(`CREATE TABLE IF NOT EXISTS public.knj_runtime_leases (
         bot_id bigint PRIMARY KEY REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,

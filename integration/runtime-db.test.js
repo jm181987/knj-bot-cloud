@@ -6,6 +6,7 @@ import pg from 'pg';
 import {createDatabase} from '../src/db.js';
 import {createMultiBot, vault} from '../src/multibot.js';
 import {createRuntimeLeases} from '../src/runtime-leases.js';
+import {createRuntimeWorker} from '../src/runtime-worker.js';
 
 const url = process.env.KNJ_TEST_DB_URL;
 if (process.env.KNJ_REQUIRE_TEST_DB === '1' && !url) throw Error('KNJ_TEST_DB_URL is required for the integration job');
@@ -183,6 +184,50 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
       assert.deepEqual(result,{accepted:false});
       assert.equal((await db.runtimeChat(ids[5],contact)).length,0);
       assert.ok(await workers[1].claim(ids[5]));
+
+      // Supervisors on two independent worker pools distribute simulated bot jobs.
+      const selected = new Set(ids.slice(6,10).map(String));
+      const wanted = async () => (await db.runtimeWanted()).filter(row => selected.has(String(row.id)));
+      const running = new Map(), observed = [];
+      const run = label => (id,context) => {
+        context.assertActive();
+        assert.ok(!running.has(id),'no duplicate running bot');
+        running.set(id,context);
+        observed.push(['start',label,id]);
+        return new Promise(resolve => context.signal.addEventListener('abort',() => {
+          running.delete(id);
+          observed.push(['stop',label,id]);
+          resolve();
+        },{once:true}));
+      };
+      const a = createRuntimeWorker({leases:workers[0],wanted,run:run('a'),capacity:2});
+      const b = createRuntimeWorker({leases:workers[1],wanted,run:run('b'),capacity:3});
+      try {
+        await a.tick();
+        await b.tick();
+        assert.equal(running.size,4);
+        assert.equal(a.activeIds().length,2);
+        assert.equal(b.activeIds().length,2);
+        const owned = a.activeIds();
+        const stale = running.get(owned[0]);
+        await stale.withLease(client => write(client,owned[0],'supervisor-event','supervisor owned'));
+        await a.shutdown();
+        assert.ok(owned.every(id => !running.has(id)));
+        await b.tick();
+        const recoveredId = owned.find(id => b.activeIds().includes(id));
+        assert.ok(recoveredId);
+        assert.equal(b.activeIds().length,3);
+        assert.equal((await workers[1].owner(recoveredId)).workerId,workers[1].workerId);
+        assert.throws(()=>stale.assertActive(),/shutting down/);
+        await assert.rejects(stale.withLease(()=>assert.fail('stale write')),/shutting down/);
+        const stopped = observed.findIndex(e=>e[0]==='stop'&&e[2]===recoveredId);
+        const restarted = observed.findIndex(e=>e[0]==='start'&&e[1]==='b'&&e[2]===recoveredId);
+        assert.ok(stopped>=0 && restarted>stopped);
+      } finally {
+        await Promise.all([a.shutdown(),b.shutdown()]);
+      }
+      assert.equal(running.size,0);
+
     } finally {
       await Promise.all(pools.map(pool => pool.end()));
     }
