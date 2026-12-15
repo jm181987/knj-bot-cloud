@@ -145,7 +145,8 @@ El archivo `.env.example` contiene la configuración básica; [`compose.yaml`](c
 | `LEGACY_WHATSAPP_ENABLED` | Inicia también el motor WhatsApp independiente en la instalación central, si es `true`. |
 | `SAAS_PUBLIC_URL` | Origen HTTPS de la instancia central. |
 | `SAAS_PUBLIC_SIGNUP` | Habilita solicitudes públicas desde `/plans` en la central. |
-| `PLAN_TELEGRAM_TOKEN`, `PLAN_TELEGRAM_CHAT_ID` | Bot y chat de Telegram para avisos de solicitudes de ampliación. |
+| `PLAN_TELEGRAM_TOKEN`, `PLAN_TELEGRAM_CHAT_ID` | Bot y chat privado de Telegram para avisos de solicitudes de ampliación y conexión de WhatsApp. |
+| `RUNTIME_TELEGRAM_ALERTS` | Activo por defecto cuando Telegram está configurado; `false` desactiva solo los avisos de conexión de WhatsApp. |
 | `SAAS_CONTROL_URL`, `SAAS_BOT_TOKEN` | Inscripción heredada de bots externos; no son necesarios para bots locales nuevos. |
 | `BOT_PLAN`, `BOT_SUBSCRIPTION_STATUS` | Plan y estado local del despliegue independiente. |
 | `BOT_SUBSCRIPTION_EXPIRES` | Vencimiento local (YYYY-MM-DD). |
@@ -206,6 +207,7 @@ No hay OCR ni interpretación continua de vídeo. Los modelos de voz se descarga
 - Los planes permiten cuotas mensuales de respuestas automáticas y límites de usuarios. Los intentos pueden consumir cupo aunque fallen; las respuestas humanas no equivalen a llamadas de IA.
 - El operador puede suspender, activar, renovar y consultar uso. El cálculo de rentabilidad es una estimación a partir de tarifas y costes configurados; las llamadas sin precio conocido no se deben interpretar como coste cero.
 - Las solicitudes de ampliación pueden notificarse por Telegram y revisarse desde el panel. No modifican automáticamente el plan ni cobran al cliente.
+- El runtime local envía avisos de desconexión inesperada, desvinculación (nuevo QR) y reconexión de Baileys al mismo destino central de Telegram. Evita repetir avisos durante un mismo corte; no informa paradas manuales ni el reinicio normal del emparejamiento. Comprueba la configuración y envía una prueba desde Superadministración → Avisos. Los avisos son de mejor esfuerzo y la deduplicación vive en memoria: no detectan una caída completa del proceso o servidor, y no sustituyen un monitor externo.
 - Los pagos se registran manualmente; no hay pasarela de cobro recurrente ni facturación fiscal.
 
 ### Integraciones del despliegue independiente
