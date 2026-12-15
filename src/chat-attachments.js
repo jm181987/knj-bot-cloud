@@ -43,7 +43,7 @@ export async function encodeVoice(bytes,{run=exec,maxSeconds=120,format='ogg'}={
   const {stdout}=await run('ffprobe',['-v','error','-select_streams','a:0','-show_entries','stream=codec_name,channels,duration,sample_rate','-of','json',output],{timeout:5000,maxBuffer:65536});
   const audio=JSON.parse(stdout).streams?.[0],duration=Number(audio?.duration);
   if(audio?.codec_name!==(mp3?'mp3':'opus')||audio.channels!==1||Number(audio.sample_rate)!==(mp3?44100:48000)||!Number.isFinite(duration)||duration<0.1||duration>maxSeconds+0.12)throw fail('invalid_voice');
-  return {bytes:result,seconds:Math.max(1,Math.ceil(duration-0.02))};
+  let waveform;if(!mp3){const {stdout:pcm}=await run('ffmpeg',['-nostdin','-v','error','-i',output,'-map','0:a:0','-ac','1','-ar','8000','-f','s16le','pipe:1'],{encoding:'buffer',timeout:10000,maxBuffer:Math.ceil((maxSeconds+2)*16000)});const samples=Math.floor(pcm.length/2),levels=Array.from({length:64},(_,i)=>{const start=Math.floor(i*samples/64),end=Math.floor((i+1)*samples/64);let sum=0;for(let j=start;j<end;j++)sum+=Math.abs(pcm.readInt16LE(j*2));return sum/Math.max(1,end-start)}),peak=Math.max(1,...levels);waveform=Uint8Array.from(levels,v=>Math.round(100*v/peak));}return {bytes:result,seconds:Math.max(1,Math.ceil(duration-0.02)),...(waveform?{waveform}:{})};
  }catch{throw fail('invalid_voice')}finally{await rm(dir,{recursive:true,force:true})}
 }
 function voiceFormat(bytes){
@@ -63,9 +63,9 @@ export async function prepareChatAttachment(input,{convert=encodeVoice}={}){
   if(caption)throw fail('voice_caption');
   voiceFormat(bytes);
   const ptt=audioMode==='ptt',document=audioMode==='document',format=ptt?'ogg':'mp3';
-  const {bytes:audio,seconds}=await convert(bytes,{maxSeconds:voice?120:600,format});
+  const {bytes:audio,seconds,waveform}=await convert(bytes,{maxSeconds:voice?120:600,format});
   const filename=(voice?'nota-de-voz':name.replace(/\.[^.]+$/,''))+'.'+format,mimetype=ptt?'audio/ogg; codecs=opus':'audio/mpeg';
-  const payload=document?{document:audio,mimetype,fileName:filename}:{audio,mimetype,ptt,seconds};
+  const payload=document?{document:audio,mimetype,fileName:filename}:{audio,mimetype,ptt,seconds,...(ptt&&waveform?.length===64?{waveform}:{})};
   return {payload,history:voice?'[Nota de voz]':'[Audio: '+name+']',archive:{bytes:audio,name:filename,mime:mimeOf(mimetype),kind:'audio'}};
  }
  const jpeg=bytes.length>3&&bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff;
