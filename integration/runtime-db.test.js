@@ -65,6 +65,7 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     await db.initAdvanced();
     await db.initRuntime();
     await db.initRuntimeInbox();
+    await db.initRuntimeAttachments();
     await db.initTenantWorkspace();
     await db.initTenantNames();
     await db.initTenantMedia();
@@ -205,6 +206,29 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     await db.runtimeOutgoingAttachment(ids[9],mediaContact,'out-attachment','[Archivo: prueba.pdf]');
     assert.deepEqual((await db.runtimeChat(ids[8],mediaContact)).map(m=>m.body),['[Imagen: foto.jpg]\nHola']);
     assert.deepEqual((await db.runtimeChat(ids[9],mediaContact)).map(m=>m.body),['[Archivo: prueba.pdf]']);
+
+    // Copies are private to a message/bot/contact. At day 30 only the bytes expire.
+    const copy={name:'foto.jpg',mime:'image/jpeg',kind:'image',bytes:Buffer.from('attachment-test')};
+    assert.equal(await db.runtimeStoreAttachment(ids[8],mediaContact,'out-attachment','out',copy),true);
+    assert.equal(await db.runtimeStoreAttachment(ids[8],mediaContact,'out-attachment','out',copy),true);
+    const savedAttachment=(await db.runtimeChat(ids[8],mediaContact))[0];
+    assert.equal(savedAttachment.attachment_name,'foto.jpg');
+    assert.equal(savedAttachment.attachment_available,true);
+    assert.ok(new Date(savedAttachment.attachment_expires_at)-Date.now()>29*86400000);
+    assert.deepEqual((await db.runtimeAttachment(ids[8],mediaContact,savedAttachment.id)).content,copy.bytes);
+    assert.equal(await db.runtimeAttachment(ids[9],mediaContact,savedAttachment.id),undefined);
+    assert.equal(await db.runtimeAttachment(ids[8],contact,savedAttachment.id),undefined);
+    const expiryClient=new pg.Client({connectionString:url,ssl:tls});await expiryClient.connect();
+    try {
+      await expiryClient.query("UPDATE public.knj_runtime_attachments SET expires_at=now()-interval '1 second' WHERE message_id=$1",[savedAttachment.id]);
+      assert.equal(await db.runtimeAttachment(ids[8],mediaContact,savedAttachment.id),undefined);
+      assert.equal(await db.runtimeExpireAttachments(),1);
+      const expired=(await expiryClient.query("SELECT filename,content FROM public.knj_runtime_attachments WHERE message_id=$1",[savedAttachment.id])).rows[0];
+      assert.equal(expired.content,null);assert.equal(expired.filename,'foto.jpg');
+      const chat=(await db.runtimeChat(ids[8],mediaContact))[0];assert.equal(chat.attachment_expired,true);assert.equal(chat.attachment_available,false);assert.match(chat.body,/Hola/);
+      assert.equal(await db.runtimeExpireAttachments(),0);
+    } finally {await expiryClient.end()}
+
 
     // Prior authorization is a per-bot fallback, not a bulk rewrite of consent.
     const followupContact = '59800000001@s.whatsapp.net';
