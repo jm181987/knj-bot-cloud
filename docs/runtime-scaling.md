@@ -21,11 +21,19 @@ No levantar réplicas concurrentes con las mismas sesiones usando esta configura
 
 El workflow `Runtime PostgreSQL integration` crea una base PostgreSQL 16 desechable, habilita TLS verificado y ejecuta `integration/runtime-db.test.js`. Comprueba 12 sockets simulados, persistencia cifrada y reconexión, espera de capacidad, separación de conversaciones y cupos entre dos empresas, deduplicación y recuperación de una plaza. No utiliza cuentas reales, gateway de IA ni secretos de producción. Se ejecuta adicionalmente a las pruebas unitarias. Las pruebas reales con WhatsApp y de carga siguen siendo necesarias.
 
-## Fase 2: escalado horizontal (pendiente de implementación)
+## Fase 2A: coordinación de propiedad de bots
+
+`src/runtime-leases.js` incorpora una capa PostgreSQL de concesiones temporales de propiedad (*leases*) con identificador de trabajador, vencimiento determinado por el reloj de PostgreSQL y generación monotónica por bot. Una asignación activa impide otra simultánea; al vencer, otro trabajador puede adquirirla. Las renovaciones/liberaciones requieren el mismo trabajador y generación. `withLease` permite transacciones cortas de base de datos sujetas a validación inicial y final, y revierte escrituras si vence la concesión.
+
+El módulo **no se inicializa ni se utiliza por el runtime productivo todavía**. No añade migraciones al arranque actual. Las pruebas inicializan su tabla únicamente en la base PostgreSQL desechable de CI y verifican dos trabajadores concurrentes, retirada de elegibilidad, caducidad, recuperación y rechazo de una generación anterior.
+
+Este mecanismo protege las escrituras que pasen específicamente por `withLease`; no protege de forma automática las escrituras existentes ni garantiza que WhatsApp no acepte un mensaje iniciado antes de un fallo. No permite todavía desplegar réplicas concurrentes con las mismas sesiones.
+
+## Fase 2B: conexión de los trabajadores y enrutamiento (pendiente)
 
 Antes de distribuir el runtime entre procesos, deben diseñarse y probarse:
 
-- Propiedad exclusiva de cada socket y recuperación segura tras la pérdida de un trabajador.
+- Integrar la concesión de propiedad al ciclo de vida del socket y detenerlo al perderla, con recuperación segura tras la pérdida de un trabajador.
 - Protección de escrituras de autenticación y envíos frente a un propietario anterior.
 - Enrutamiento de mensajes manuales, acciones y estado/QR al trabajador propietario, con control de acceso y deduplicación.
 - Coordinación de cupos, tareas de seguimiento y reconexiones sin duplicar mensajes.
