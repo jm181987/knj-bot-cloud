@@ -36,7 +36,7 @@ export async function encodeVoice(bytes,{run=exec,maxSeconds=120,format='ogg'}={
   const mp3=format==='mp3',input=join(dir,'input'),output=join(dir,mp3?'voice.mp3':'voice.ogg');
   await writeFile(input,bytes,{mode:0o600});
   // Limit input protocols, CPU, duration and output size; never interpret a file as a remote URL.
-  await run('ffmpeg',['-nostdin','-v','error','-threads','1','-protocol_whitelist','file,pipe','-f',voiceFormat(bytes),'-i',input,'-map','0:a:0','-map_metadata','-1','-map_chapters','-1','-t',String(maxSeconds+1),'-vn','-ac','1',...(mp3?['-ar','44100','-c:a','libmp3lame','-b:a','64k']:['-ar','48000','-c:a','libopus','-application','voip','-frame_duration','20','-b:a','48k']),'-fs',String(voiceLimit),'-f',mp3?'mp3':'ogg',output],{timeout:20000,maxBuffer:65536});
+  await run('ffmpeg',['-nostdin','-v','error','-threads','1','-protocol_whitelist','file,pipe','-f',voiceFormat(bytes),'-i',input,'-map','0:a:0','-map_metadata','-1','-map_chapters','-1','-t',String(maxSeconds+1),'-vn','-ac','1',...(mp3?['-ar','44100','-c:a','libmp3lame','-b:a','64k']:['-ar','48000','-c:a','libopus','-application','voip','-frame_duration','20','-b:a','16k','-vbr','on','-compression_level','10','-page_duration','20000']),'-fs',String(voiceLimit),'-f',mp3?'mp3':'ogg',output],{timeout:20000,maxBuffer:65536});
   const result=await readFile(output);
   if(result.length<32||result.length>voiceLimit||(!mp3&&result.subarray(0,4).toString()!=='OggS'))throw fail('invalid_voice');
   // Check the produced stream, rather than relying on WhatsApp to infer its duration.
