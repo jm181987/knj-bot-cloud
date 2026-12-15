@@ -196,6 +196,47 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.ok(active.slice(1).every(s => !s.ended));
     assert.equal(await db.runtimeSecret(ids[0], 'creds'), saved);
     assert.equal((await db.runtimeHistory(ids[0])).length, 1);
+
+    // Prior authorization is a per-bot fallback, not a bulk rewrite of consent.
+    const followupContact = '59800000001@s.whatsapp.net';
+    const optedOutContact = '59800000002@s.whatsapp.net';
+    const explicitlyAllowed = '59800000003@s.whatsapp.net';
+    for (const id of [ids[10], ids[11]]) {
+      for (const person of [followupContact, optedOutContact, explicitlyAllowed]) {
+        await db.runtimeMessage(id, person, 'followup-'+person, 'out', 'Propuesta');
+        await db.tenantContactSave(id,{contact:person,name:'',stage:'negociacion',tags:[],notes:''});
+      }
+    }
+    const firstBot=ids[10], secondBot=ids[11];
+    await db.followupConsent(firstBot,optedOutContact,false);
+    await db.followupConsent(firstBot,explicitlyAllowed,true);
+    assert.equal(await db.followupConsentStatus(firstBot,followupContact),false);
+    assert.deepEqual((await db.followupCandidates(firstBot,0)).map(c=>c.contact),[explicitlyAllowed]);
+    await db.conversationSettingsSave(firstBot,{followupEnabled:true,followupConsentDefault:true});
+    assert.equal(await db.followupConsentStatus(firstBot,followupContact),true);
+    assert.equal(await db.followupConsentStatus(firstBot,optedOutContact),false);
+    assert.equal(await db.followupConsentStatus(secondBot,followupContact),false);
+    const candidates=await db.followupCandidates(firstBot,0);
+    assert.deepEqual(candidates.map(c=>c.contact).sort(),[followupContact,explicitlyAllowed].sort());
+    const candidate=candidates.find(c=>c.contact===followupContact);
+    const deniedCandidate=(await db.runtimeChat(firstBot,optedOutContact)).at(-1);
+    assert.equal(await db.claimFollowup(firstBot,optedOutContact,deniedCandidate.id),false);
+    const attempts=await Promise.all(Array.from({length:5},()=>db.claimFollowup(firstBot,followupContact,candidate.id)));
+    assert.equal(attempts.filter(Boolean).length,1);
+    assert.equal(await db.followupConsentStatus(firstBot,followupContact),true);
+    assert.equal((await db.followupCandidates(firstBot,0)).some(c=>c.contact===followupContact),false);
+    // Turning off the default doesn't turn an implicit claim into explicit consent.
+    await db.conversationSettingsSave(firstBot,{followupConsentDefault:false});
+    assert.equal(await db.followupConsentStatus(firstBot,followupContact),false);
+    assert.equal(await db.followupConsentStatus(firstBot,explicitlyAllowed),true);
+    await db.conversationSettingsSave(firstBot,{followupConsentDefault:true});
+    await db.followupConsent(firstBot,followupContact,false);
+    assert.equal(await db.followupConsentStatus(firstBot,followupContact),false);
+    assert.equal(await db.claimFollowup(firstBot,followupContact,candidate.id),false);
+    await db.followupConsent(firstBot,followupContact,true);
+    assert.equal(await db.followupConsentStatus(firstBot,followupContact),true);
+    assert.equal(await db.claimFollowup(firstBot,followupContact,candidate.id),false,'reactivation does not reset the sent marker');
+
   } finally {
     for (const id of ids) await bot.action(id, 'stop').catch(() => {});
     await db.close();

@@ -14,6 +14,8 @@ test('compact conversation toolbar and composer retain action values',()=>{
   const manual=inboxView({...args,manual:true,followupConsent:true});
   assert.match(manual,/value="auto"/);
   assert.match(manual,/value="followup-revoke"/);
+  assert.match(manual,/Seguimientos permitidos/);
+  assert.match(html,/Seguimientos desactivados/);
   const disabled=inboxView({...args,allowed:false});
   assert.doesNotMatch(disabled,/class="tenant-reply-form"|value="followup-allow"/);
   assert.match(disabled,/disabled name="action" value="manual"/);

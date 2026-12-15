@@ -220,6 +220,7 @@ Los bots externos preexistentes pueden seguir sincronizando su estado con el con
 - Mantener `AI_SETTINGS_KEY` y `MASTER_ENCRYPTION_KEY` estables, diferentes y respaldadas fuera de la base de datos. No rotarlas sin un procedimiento de migración de los datos cifrados.
 - Utilizar roles, secretos de runtime, permisos mínimos de base de datos y copias de seguridad de PostgreSQL y volúmenes. Definir retención de conversaciones y auditar los accesos.
 - Solo conectar cuentas de WhatsApp autorizadas. Respetar las condiciones de WhatsApp, del gateway y el consentimiento de los clientes. Baileys no es la API oficial de WhatsApp Business.
+- En WhatsApp e IA → Experiencia de conversación, el propietario puede activar la autorización previa por defecto únicamente si todos los contactos del bot ya autorizaron el seguimiento comercial. La opción está desactivada inicialmente; las bajas individuales y la palabra BAJA prevalecen siempre. No cambia los límites ni la frecuencia de seguimiento.
 - No utilizar el servicio para campañas masivas no solicitadas. Limitar acceso a credenciales, QR, logs y datos de clientes.
 - Mantener `DATABASE_TLS_MODE=verify-full`. Si se usa una CA privada, cargarla en `DATABASE_CA_BASE64`; `require` cifra pero no verifica la identidad del servidor, por lo que no es adecuado para producción.
 
