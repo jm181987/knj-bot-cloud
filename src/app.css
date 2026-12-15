@@ -460,3 +460,6 @@ label input[type=checkbox],label input[type=radio]{flex:0 0 auto;margin:0}
 .archive-doc summary{cursor:pointer;font-size:.8rem}
 .archive-document{display:block;width:min(100%,420px);height:280px;border:0;background:var(--surface);margin-block:.4rem}
 .archive-doc>a{font-size:.76rem}
+
+.tenant-attachment-preview>[data-audio-mode]{width:auto;max-width:100%;min-width:0;flex:1 1 10rem;min-height:36px;font-size:.78rem;padding:.3rem .45rem}
+.tenant-attachment-preview:has([data-audio-mode]){flex-wrap:wrap}
