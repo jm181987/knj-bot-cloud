@@ -29,7 +29,13 @@ El módulo **no se inicializa ni se utiliza por el runtime productivo todavía**
 
 Este mecanismo protege las escrituras que pasen específicamente por `withLease`; no protege de forma automática las escrituras existentes ni garantiza que WhatsApp no acepte un mensaje iniciado antes de un fallo. No permite todavía desplegar réplicas concurrentes con las mismas sesiones.
 
-## Fase 2B: conexión de los trabajadores y enrutamiento (pendiente)
+## Fase 2B.1: supervisor de trabajadores
+
+`src/runtime-worker.js` incorpora un supervisor con reconciliación serializada, cupo por trabajador, renovación periódica, fecha límite local conservadora y señal de cancelación. Al perder propiedad o conectividad con PostgreSQL cancela el trabajo; no libera una concesión hasta que el trabajo confirme el cierre. Si el cierre falla, deja expirar la concesión. Las pruebas de integración distribuyen cuatro bots simulados entre dos supervisores y transfieren una plaza tras apagar uno, con PostgreSQL real.
+
+El adaptador de cada bot debe deshabilitar sincrónicamente nuevos efectos al recibir la cancelación, comprobar `assertActive()` y utilizar `withLease()` en escrituras protegidas. Debe resolver su promesa únicamente cuando los recursos estén cerrados. El supervisor sigue sin estar conectado a los sockets reales ni al arranque de la aplicación.
+
+## Fase 2B.2: conexión de los sockets y enrutamiento (pendiente)
 
 Antes de distribuir el runtime entre procesos, deben diseñarse y probarse:
 
