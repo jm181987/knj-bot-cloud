@@ -81,6 +81,9 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
       await db.runtimeDesired(created.bot, true);
     }
 
+    const wantedRows=await db.runtimeWanted();
+    assert.equal(wantedRows[0].name,'Test bot 1');
+    assert.equal(wantedRows[0].company_name,'Test company 1');
     await bot.tick();
     assert.equal(sockets.length, 12);
     assert.equal((await db.runtimeConfig(ids[12])).runtime_status, 'capacity_wait');
