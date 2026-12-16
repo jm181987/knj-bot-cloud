@@ -23,10 +23,11 @@ export async function readChatAttachment(req){
  for await(const chunk of req){size+=chunk.length;if(size>requestLimit)throw fail('attachment_too_large');chunks.push(Buffer.from(chunk))}
  let form;
  try{form=await new Response(Buffer.concat(chunks),{headers:{'content-type':type}}).formData()}catch{throw fail('invalid_attachment')}
- const file=form.get('file'),caption=form.get('body')??'',voice=form.get('voice')==='1',audioMode=form.get('audioMode')??'mp3';
+ const file=form.get('file'),caption=form.get('body')??'',voice=form.get('voice')==='1',audioMode=form.get('audioMode')??'mp3',quoteId=form.get('quoteId');
+ if(form.getAll('quoteId').length>1||(quoteId!==null&&(typeof quoteId!=='string'||!/^\d{1,19}$/.test(quoteId)||BigInt(quoteId)<1n||BigInt(quoteId)>9223372036854775807n)))throw fail('invalid_chat');
  if(!audioModes.has(audioMode)||form.getAll('audioMode').length>1||form.getAll('file').length!==1||!file||typeof file.arrayBuffer!=='function'||!file.size||typeof caption!=='string'||caption.length>1000)throw fail('invalid_attachment');
  if(file.size>(voice?voiceLimit:attachmentLimit))throw fail('attachment_too_large');
- return {bytes:Buffer.from(await file.arrayBuffer()),name:safeAttachmentName(file.name),mime:mimeOf(file.type),caption:caption.trim(),voice,audioMode};
+ return {bytes:Buffer.from(await file.arrayBuffer()),name:safeAttachmentName(file.name),mime:mimeOf(file.type),caption:caption.trim(),voice,audioMode,...(quoteId!==null?{quoteId}:{})};
 }
 
 const exec=promisify(execFile);

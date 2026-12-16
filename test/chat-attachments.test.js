@@ -81,13 +81,16 @@ test('portal attachment route checks session, bot, role and CSRF before sending'
   const base='http://127.0.0.1:'+server.address().port,login=await fetch(base+'/login',{method:'POST',body:new URLSearchParams({email:'agent@example.invalid',password:'password-test-12345'}),redirect:'manual'});assert.equal(login.status,303);
   const cookie=login.headers.get('set-cookie').split(';')[0],url=base+'/customer-inbox?bot=1&contact='+encodeURIComponent(person);
   const page=await fetch(url,{headers:{cookie}});const markup=await page.text();assert.equal(page.status,200);assert.match(page.headers.get('content-security-policy'),/media-src 'self' blob:/);const csrf=markup.match(/name="csrf" value="([^"]+)"/)[1];
-  const upload=(target=url,token=csrf,extra={})=>{const form=new FormData();form.append('file',new Blob([jpeg],{type:'image/jpeg'}),'photo.jpg');form.append('body','caption');return fetch(target,{method:'POST',headers:{cookie,'X-CSRF-Token':token,...extra},body:form,redirect:'manual'})};
+  const upload=(target=url,token=csrf,extra={},quoteId=null)=>{const form=new FormData();form.append('file',new Blob([jpeg],{type:'image/jpeg'}),'photo.jpg');form.append('body','caption');if(quoteId!==null)form.append('quoteId',quoteId);return fetch(target,{method:'POST',headers:{cookie,'X-CSRF-Token':token,...extra},body:form,redirect:'manual'})};
   assert.equal((await upload(url,'wrong')).status,403);
   assert.equal((await upload(url,csrf,{'Sec-Fetch-Site':'cross-site'})).status,403);
   assert.equal((await upload(base+'/customer-inbox?bot=2&contact='+person)).status,403);
   assert.equal((await upload(base+'/customer-inbox?bot=1&contact=456@lid')).status,403);
   role='viewer';assert.equal((await upload()).status,403);role='agent';allowed=false;assert.equal((await upload()).status,403);allowed=true;
   assert.equal(sent.length,0);const result=await upload();assert.equal(result.status,200);assert.equal((await result.json()).sent,true);assert.equal(sent.length,1);assert.equal(sent[0][0],'1');assert.equal(sent[0][1],person);
+  assert.equal((await upload(url,csrf,{},'2')).status,400);assert.equal(sent.length,1);
+  assert.equal((await upload(url,csrf,{},'invalid')).status,400);assert.equal(sent.length,1);
+  assert.equal((await upload(url,csrf,{},'1')).status,200);assert.equal(sent.length,2);assert.equal(sent[1][2].quoteId,'1');
   const download=base+'/customer-attachment?bot=1&contact='+encodeURIComponent(person)+'&message=1';
   const response=await fetch(download,{headers:{cookie}});assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'application/octet-stream');assert.match(response.headers.get('content-disposition'),/attachment;.*foto.jpg/);assert.deepEqual(Buffer.from(await response.arrayBuffer()),jpeg);
   const inline=await fetch(download+'&view=1',{headers:{cookie,Range:'bytes=1-3'}});
