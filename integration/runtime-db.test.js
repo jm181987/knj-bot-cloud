@@ -1,3 +1,4 @@
+import {defaultFlow,normalizeFlow} from '../src/visual-flow.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
@@ -475,6 +476,20 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await db.runtimeReserve(ba.id),true);
     await db.initProfitability();
     await db.saveEconomics({bot:ba.id,server:1,support:2,other:3,audio:4,revenue:50});
+    const visual=normalizeFlow(defaultFlow(),{publish:true});
+    const initial=await db.visualFlowState(ba.id);
+    assert.equal(initial.published,null);
+    const first=await db.visualFlowWrite(ba.id,{action:'save',graph:visual,revision:initial.revision},'owner@example.invalid');
+    assert.equal(first.published,null);assert.deepEqual(first.draft,visual);
+    assert.equal(await db.visualFlowWrite(ba.id,{action:'publish',graph:visual,revision:initial.revision},'conflict'),undefined);
+    const published=await db.visualFlowWrite(ba.id,{action:'publish',graph:visual,revision:first.revision},'owner@example.invalid');
+    assert.deepEqual(published.published,visual);
+    assert.equal((await db.visualFlowState(bb.id)).published,null);
+    assert.equal(await db.visualFlowContactStage(ba.id,cloneContact),'nuevo');
+    const changed=structuredClone(visual);changed.nodes[2].text='Borrador distinto';
+    const draft=await db.visualFlowWrite(ba.id,{action:'save',graph:changed,revision:published.revision},'owner@example.invalid');
+    assert.deepEqual(draft.published,visual);assert.deepEqual(draft.draft,changed);
+    assert.ok((await db.tenantAudit(ba.id)).some(a=>a.action==='visual_flow:publish'));
     const cloned=await db.managedBotDuplicate({id:ba.id,name:'API Bot Copia'},'owner@example.invalid');
     assert.notEqual(cloned.id,ba.id);assert.equal(cloned.company_id,ca.id);
     const orig=await store.bot(ba.id,ca.id),copy=await store.bot(cloned.id,ca.id);
@@ -482,6 +497,11 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(copy.desired_running,false);assert.equal(copy.runtime_status,'stopped');assert.equal(copy.last_seen,null);
     assert.equal((await db.runtimeWanted()).some(b=>String(b.id)===cloned.id),false);
     const originalConfig=await db.runtimeConfig(ba.id),clonedConfig=await db.runtimeConfig(cloned.id);
+    assert.deepEqual(clonedConfig.visual_flow,visual);
+    const clonedFlow=await db.visualFlowState(cloned.id);
+    assert.deepEqual(clonedFlow.draft,changed);assert.deepEqual(clonedFlow.published,visual);assert.equal(clonedFlow.revision,0);
+    assert.equal((await db.visualFlowWrite(cloned.id,{action:'pause',graph:null,revision:0},'test')).published,null);
+    assert.deepEqual((await db.visualFlowState(ba.id)).published,visual);
     assert.equal(clonedConfig.prompt,originalConfig.prompt);assert.equal(clonedConfig.ai_enabled,true);assert.equal(clonedConfig.ai_secret,null);
     assert.deepEqual(clonedConfig.conversation_settings,{...originalConfig.conversation_settings,followupConsentDefault:false});
     assert.equal(originalConfig.conversation_settings.followupConsentDefault,true);

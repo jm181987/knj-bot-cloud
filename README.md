@@ -185,7 +185,21 @@ No se necesita un dominio o contenedor por cada bot local nuevo. La facturación
 
 En **Superadministración → Bots e instancias**, en la ficha de cliente o en la configuración central de una instancia local, abre **Duplicar bot**, escribe el nombre de la copia y confirma. Se crea un bot con nuevo ID y credenciales independientes dentro de la misma empresa, detenido hasta que se inicie.
 
-La duplicación copia prompt y activación de IA, ajustes de voz, memoria, análisis de documentos, experiencia de conversación, conocimiento, reglas (incluida prioridad y estado), límites, habilitación y vencimiento. Hereda la configuración central compartida. No transfiere QR, claves de WhatsApp, secretos de IA, chats, adjuntos, contactos, tareas, usuarios, cuotas consumidas, costos/ingresos ni historial. No se transfiere consentimiento de seguimiento y se desactiva el consentimiento predeterminado en la copia. Crea las cuentas que necesites y vincula WhatsApp con su propio QR; luego podrás modificar la configuración de forma independiente. La operación es transaccional, auditable y no modifica el bot original. Las instancias externas antiguas no se pueden duplicar desde este panel.
+La duplicación copia prompt y activación de IA, ajustes de voz, memoria, análisis de documentos, experiencia de conversación, conocimiento, reglas (incluida prioridad y estado), borrador y versión publicada del constructor visual, límites, habilitación y vencimiento. Hereda la configuración central compartida. No transfiere QR, claves de WhatsApp, secretos de IA, chats, adjuntos, contactos, tareas, usuarios, cuotas consumidas, costos/ingresos ni historial. No se transfiere consentimiento de seguimiento y se desactiva el consentimiento predeterminado en la copia. Crea las cuentas que necesites y vincula WhatsApp con su propio QR; luego podrás modificar la configuración de forma independiente. La operación es transaccional, auditable y no modifica el bot original. Las instancias externas antiguas no se pueden duplicar desde este panel.
+
+### Constructor visual de flujos
+
+Disponible para el operador central en **Constructor de flujos** (también desde **Bots e instancias**) y para los propietarios autorizados de cada bot local en su propio panel.
+
+1. Selecciona una instancia. El ejemplo inicial es solo un borrador; no se activa automáticamente.
+2. Añade nodos de condición, respuesta o continuación con reglas e IA. Arrastra los nodos en el lienzo. Selecciona una salida y después el nodo de destino, o utiliza los selectores del panel lateral.
+3. Las condiciones pueden evaluar si el texto contiene, coincide exactamente o comienza con una frase (sin distinguir mayúsculas), o comprobar la etapa comercial del contacto.
+4. Usa **Probar ruta** con un mensaje y etapa de ejemplo: muestra los nodos recorridos y la respuesta, sin enviar WhatsApp, consultar el gateway ni consumir cuota.
+5. Guarda el borrador tantas veces como quieras. Solo **Publicar** sustituye la versión activa; **Pausar** desactiva la versión publicada sin borrar el borrador. Los cambios se aplican sin reiniciar la instancia.
+   
+El flujo publicado se ejecuta antes de las reglas y la IA para mensajes de texto entrantes (si se agrupan mensajes, usa el texto combinado); un nodo de respuesta termina el recorrido, mientras que un nodo **Reglas e IA** continúa con el comportamiento habitual. Respeta la habilitación de respuestas automáticas, atención manual, suscripción y cuota. Cada bot conserva sus flujos en PostgreSQL; las publicaciones y pausas quedan auditadas. Se rechazan versiones obsoletas, ciclos, rutas incompletas y nodos inaccesibles al publicar. Máximo 30 nodos y 12 KB por grafo. No se necesitan nuevas variables de entorno. 
+
+Esta primera versión procesa cada mensaje de forma independiente: no mantiene un cursor conversacional de varios turnos, no ejecuta webhooks ni modifica etapas automáticamente. Los audios y documentos conservan su motor de análisis existente. La API de gestión REST mantiene sus endpoints actuales; la edición de flujos se realiza en el panel web.
 
 ### Cliente y equipo
 
@@ -200,6 +214,7 @@ El propietario del bot configura el asistente y gestiona los usuarios. Los agent
 | `/companies`, `/managed-bots` | Registro y administración de empresas y bots. |
 | `/client-accounts` | Cuentas del portal asociadas a bots. |
 | `/runtime-admin`, `/runtime-conversations` | Configuración y consulta de conversaciones de bots locales por el operador. |
+| `/visual-flows?bot=ID` | Constructor visual, borrador, publicación, pausa y simulación sin envío. Operador o propietario autorizado del bot local. |
 | `/ai-studio` | IA central: gateway, modelo, prompt maestro y prueba. |
 | `/profitability` | Consumo por modelo, bot y empresa; estimaciones económicas. |
 | `/telegram-settings`, `/applications` | Avisos de ampliación y solicitudes de contratación. |
