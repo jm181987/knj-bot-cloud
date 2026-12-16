@@ -115,6 +115,21 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await db.runtimeMessage(ids[1], contact, 'same-event', 'in', 'company two'), true);
     assert.deepEqual((await db.runtimeChat(ids[0], contact)).map(m => m.body), ['company one']);
     assert.deepEqual((await db.runtimeChat(ids[1], contact)).map(m => m.body), ['company two']);
+    // Reactions update only the original row, with separate author state and monotonic timestamps.
+    const change={contacts:[contact],external:'same-event',direction:'in',own:false,emoji:'❤️',timestamp:1000};
+    assert.equal(await db.runtimeReaction(ids[0],change),true);
+    await db.runtimeOwnReaction(ids[0],contact,'same-event','👍','in',1001);
+    assert.equal(await db.runtimeReaction(ids[0],{...change,emoji:'',timestamp:1002}),true);
+    assert.equal(await db.runtimeReaction(ids[0],change),false,'an old replay must not restore a removed reaction');
+    assert.equal(await db.runtimeReaction(ids[0],{...change,direction:'out',timestamp:1003}),false);
+    assert.equal(await db.runtimeReaction(ids[0],{...change,contacts:['999@lid'],timestamp:1003}),false);
+    const [reacted]=await db.runtimeChat(ids[0],contact);
+    assert.equal(reacted.own_reaction,'👍');
+    assert.equal(reacted.contact_reaction,null);
+    const [otherTenant]=await db.runtimeChat(ids[1],contact);
+    assert.equal(otherTenant.own_reaction,null);
+    assert.equal(otherTenant.contact_reaction,null);
+
     await db.runtimeSetManual(ids[0], contact, true);
     assert.equal(await db.runtimeManual(ids[0], contact), true);
     assert.equal(await db.runtimeManual(ids[1], contact), false);
