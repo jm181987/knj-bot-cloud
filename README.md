@@ -22,6 +22,7 @@ KNJ BOT CLOUD reúne conexiones de WhatsApp, asistentes IA, atención humana, CR
 - [Variables de entorno](#variables-de-entorno)
 - [Primeros pasos](#primeros-pasos)
 - [Paneles y rutas](#paneles-y-rutas)
+- [Bandeja de entrada y atención humana](#bandeja-de-entrada-y-atención-humana)
 - [IA, voz y multimedia](#ia-voz-y-multimedia)
 - [Planes e integraciones](#planes-e-integraciones)
 - [Seguridad y operación](#seguridad-y-operación)
@@ -34,14 +35,14 @@ KNJ BOT CLOUD reúne conexiones de WhatsApp, asistentes IA, atención humana, CR
 | --- | --- |
 | WhatsApp | Vinculación mediante QR, estado de sesión, reconexión y revinculación controlada mediante Baileys. |
 | Asistente IA | Gateway compatible con Chat Completions, prompt maestro, instrucciones por bot, contexto conversacional, conocimiento y simulador. |
-| Bandeja de entrada | Conversaciones, respuestas manuales, modo humano/IA, identificación de contactos y avisos de actividad. |
+| Bandeja de entrada | Historial con actualización periódica, respuestas citadas, reacciones, edición, eliminación, reenvío, búsqueda, destacados y mensaje fijado; modo humano/IA. |
 | CRM | Contactos, etiquetas, notas, etapas comerciales, seguimiento y tareas. |
 | Automatización | Reglas de texto y agrupación configurable de mensajes antes de responder; presencia de escritura. |
-| Audio y multimedia | Transcripción de notas de voz, respuestas de voz locales, imágenes, documentos y vídeo muestreado. |
+| Audio y multimedia | Captura de fotos y videos desde la cámara, adjuntos, grabación de notas de voz, reproducción en el chat, transcripción y voz local. |
 | Multiempresa | Empresas, bots, cuentas por bot, roles, portal común y sesiones de WhatsApp separadas por instancia lógica. |
 | Suscripciones | Activación, vencimientos, renovaciones, suspensión, cupos mensuales, usuarios y solicitudes de ampliación. |
 | Rentabilidad | Consumo de IA por bot y empresa, tarifas de modelos, costes estimados e ingresos configurables. |
-| Interfaz | Diseño responsive, tema claro/oscuro, PWA instalable e identidad visual configurable. |
+| Interfaz | Diseño responsive, menú contextual por mensaje, navegación lateral colapsable, tema claro/oscuro, PWA instalable e identidad visual configurable. |
 
 ## Arquitectura
 
@@ -79,7 +80,7 @@ En la plataforma central, `LEGACY_WHATSAPP_ENABLED=false` evita iniciar el motor
 
 ### Requisitos
 
-- Servidor con Docker y Coolify, red externa `coolify` y un dominio HTTPS.
+- Servidor con Docker y Coolify, red externa `coolify` y un dominio HTTPS. La cámara y el micrófono del navegador requieren un contexto seguro y permisos del usuario.
 - PostgreSQL accesible desde el contenedor, base de datos dedicada y permisos de creación/actualización de tablas e índices propios.
 - Espacio de disco y acceso saliente para descargar dependencias y modelos de voz durante la construcción; el servicio de transcripción puede descargar su modelo en el primer uso.
 - Un gateway HTTPS compatible con Chat Completions si se desea utilizar IA.
@@ -99,6 +100,16 @@ En la plataforma central, `LEGACY_WHATSAPP_ENABLED=false` evita iniciar el motor
 5. Desplegar, revisar logs privados, verificar `/health` y `/ready` y abrir el login.
 
 No publicar directamente los puertos de `bot`, PostgreSQL ni `speech`. Compose no crea un contenedor PostgreSQL. Conserva los volúmenes persistentes `bot_data` y `speech_cache`.
+
+### Actualizar una instalación existente
+
+1. Respaldar PostgreSQL, los volúmenes y las claves de cifrado antes de actualizar.
+2. Redesplegar la rama `main` en Coolify. Las nuevas columnas, tablas e índices se inicializan al arrancar; no es necesario crear manualmente las tablas del chat.
+3. Comprobar `/health`, `/ready`, el estado de los bots y los logs de inicialización. Puede ocurrir una reconexión temporal de WhatsApp.
+4. Recargar la interfaz (por ejemplo, `Ctrl+F5` en escritorio) o actualizar la PWA instalada si ofrece una actualización.
+5. Probar con un contacto autorizado el envío de texto, cita, reacción, archivo, foto y video, además de la búsqueda y las marcas internas. Confirmar la recepción desde el teléfono.
+
+No borrar el volumen ni revincular una sesión válida para aplicar cambios de interfaz.
 
 ## Variables de entorno
 
@@ -186,10 +197,58 @@ El propietario del bot configura el asistente y gestiona los usuarios. Los agent
 | `/telegram-settings`, `/applications` | Avisos de ampliación y solicitudes de contratación. |
 | `/branding-settings`, `/trash` | Identidad visual y restauración de empresas/bots eliminados lógicamente. |
 | `/customer-portal`, `/customer-bot` | Mis bots, QR y configuración del cliente. |
-| `/customer-inbox` | Bandeja de entrada del bot local. |
+| `/customer-inbox` | Bandeja de entrada del bot local, acciones de mensajes, búsqueda y organización del historial. |
+| `/customer-attachment` | Descarga y vista previa autorizada de adjuntos del bot local. |
 | `/customer-workspace` | Panel, CRM, tareas, conocimiento, reglas, simulador, equipo, suscripción y auditoría. |
 
 Las instalaciones independientes conservan rutas como `/my-bot`, `/connections`, `/inbox`, `/crm`, `/team`, `/knowledge-docs`, `/automation`, `/flows`, `/crm-tools`, `/crm-advanced` y `/sales`. Las funciones avanzadas heredadas (importación/exportación, cotizaciones PDF, biblioteca documental y flujos condicionales) no equivalen a módulos multiempresa disponibles en todos los bots locales.
+
+## Bandeja de entrada y atención humana
+
+Las funciones de esta sección corresponden a la bandeja de los bots locales de la plataforma central (`/customer-inbox`). Los administradores y agentes autorizados pueden responder, adjuntar archivos y ejecutar acciones de WhatsApp cuando el bot está conectado y habilitado. El rol Consulta conserva el acceso de lectura; la vista de superadministración es de supervisión.
+
+### Mensajería y organización
+
+| Función | Comportamiento y alcance |
+| --- | --- |
+| Estado de envío | Indicadores de pendiente, enviado, entregado, leído o reproducido cuando WhatsApp comunica el estado; no se inventan confirmaciones faltantes. |
+| Responder y citar | Seleccionar un mensaje, previsualizar la cita, responder con texto o multimedia y cancelar la selección. Se muestran las referencias de respuestas recibidas y se puede saltar al original si está cargado. Las citas multimedia dependen de la disponibilidad del mensaje original. |
+| Reacciones | Acceso a seis emojis rápidos desde el menú contextual, cambio o eliminación de la reacción propia y sincronización de las reacciones recibidas. |
+| Editar | Texto propio enviado en los últimos 15 minutos, con hora de envío verificada. La edición recibida actualiza la burbuja original. |
+| Eliminar para todos | Mensajes propios enviados en las últimas 48 horas con hora verificada. Se envía una solicitud de revocación a WhatsApp; las revocaciones recibidas retiran el contenido, adjuntos y marcas locales del historial visible. |
+| Reenviar | Texto y multimedia disponible a otra conversación existente del mismo bot. No se reenvían mensajes revocados, efímeros o de visualización única; el contenido protegido o caducado puede no estar disponible. |
+| Buscar mensajes | Búsqueda literal sin distinción de mayúsculas/minúsculas en texto y nombres de adjuntos del historial guardado de un contacto (hasta 160 caracteres; páginas de 50 resultados). Resalta las coincidencias cargadas y muestra una vista previa de las más antiguas. |
+| Destacados | Destacar, quitar destacado y consultar desde la cabecera del chat. Las marcas persistentes se comparten entre los agentes del mismo bot, limitadas a la conversación. |
+| Mensaje fijado | Una fijación por conversación, visible en la cabecera; puede reemplazarse o quitarse. Pulsar el mensaje salta a la burbuja si está cargada o permite ampliar su vista previa. |
+| Acceso a acciones | Menú contextual compacto por mensaje, adaptable a escritorio y móvil. Las acciones disponibles dependen del contenido, los permisos y el estado del bot. |
+
+La vista habitual carga los últimos 200 mensajes de la conversación. Buscar y consultar destacados recupera coincidencias anteriores del historial local, pero no descarga mensajes nuevos desde WhatsApp ni reconstruye automáticamente todo el contexto antiguo.
+
+**Destacados y fijados son funciones internas de KNJ**, guardadas en PostgreSQL y compartidas por el equipo. No modifican las estrellas o fijaciones del teléfono. Se pueden consultar sin una conexión activa de WhatsApp; los propietarios y agentes pueden administrar estas marcas locales aun sin conexión a WhatsApp. El rol Consulta no puede cambiarlas.
+
+### Adjuntos, cámara y notas de voz
+
+En el área de escritura se encuentran el clip de adjuntos, la cámara y el micrófono. También se pueden arrastrar y soltar archivos. El archivo seleccionado se revisa en una vista previa y puede quitarse antes de pulsar **Enviar**. El borrador de texto se conserva al grabar o capturar contenido.
+
+| Entrada | Límites y formatos |
+| --- | --- |
+| Foto | Cámara del navegador, selección de cámara delantera/trasera y captura JPEG; también se pueden adjuntar imágenes JPEG/PNG. |
+| Video | Grabación directa de hasta 60 s con micrófono y vista previa; opción de usar la cámara nativa del dispositivo según el navegador. Los videos capturados y los formatos WebM, MOV y 3GP compatibles se convierten con FFmpeg a MP4 (H.264/AAC si hay audio), con hasta 120 s de duración para la conversión. |
+| Archivo o multimedia | Hasta 16 MiB por envío y descripción opcional de hasta 1000 caracteres, cuando el tipo de archivo admite descripción. |
+| Nota de voz | Grabación de hasta 2 minutos y 8 MiB. Escuchar antes del envío; MP3 mono compatible, Ogg/Opus PTT nativo o archivo MP3 alternativo. |
+| Audio adjunto | MP3, WAV, Ogg, WebM y M4A compatibles, hasta 16 MiB y 10 minutos de conversión. El texto del borrador no se envía como descripción de audio. |
+
+El acceso a la cámara/micrófono requiere HTTPS y permisos explícitos. El navegador no envía las capturas automáticamente: la cámara se cierra antes de adjuntar la foto o video y las pistas se detienen al cancelar, salir del chat, detectar que el bot deja de estar disponible o finalizar la captura. Si la captura en directo no está disponible, se ofrece la cámara/selector nativo del dispositivo. La compatibilidad concreta depende del navegador, sistema operativo, permisos y hardware.
+
+El visor de imágenes permite ampliar las fotos, los audios tienen controles de velocidad (1x, 1.5x, 2x) y los videos compatibles se reproducen en el chat. Los PDF/textos disponibles cuentan con vista previa y los demás archivos se pueden descargar.
+
+### Historial y retención de multimedia
+
+- Los adjuntos enviados desde el panel y los nuevos recibidos que pueden archivarse tienen una copia privada en PostgreSQL por hasta **30 días**, con un máximo de **512 MiB activos por bot**.
+- Esta retención es independiente de los límites de análisis de IA. No se archivan los binarios de mensajes efímeros o de visualización única.
+- Al vencer, el adjunto deja de estar disponible y la limpieza elimina los bytes en lotes cada 15 minutos; se conserva la referencia y el texto del historial. Alcanzar el cupo puede impedir conservar una copia.
+- Los adjuntos se sirven mediante rutas autenticadas con verificación de bot, contacto y mensaje. La vista central de supervisión muestra referencias, no habilita la descarga de archivos de clientes desde ese panel.
+- El servidor intenta verificar la descarga del audio enviado comparando los bytes; si no logra confirmarla, informa al operador sin reenviar automáticamente. Las capacidades de WhatsApp dependen de la sesión y los eventos de Baileys.
 
 ## IA, voz y multimedia
 
@@ -198,7 +257,7 @@ Las instalaciones independientes conservan rutas como `/my-bot`, `/connections`,
 - **Notas de voz:** transcripción mediante faster-whisper en el servicio privado o proveedor remoto; Whisper small incorporado en la imagen como respaldo. El código permite audio por separado de la interpretación general de multimedia (la variable `AI_AUDIO_ENABLED` existe en AI Studio, pero Compose no la pasa actualmente al contenedor).
 - **Respuestas de voz:** Piper local, con muestras de voces de español (incluida Daniela de Argentina) y portugués de Brasil, velocidad de 0,65x a 1,25x y opción de responder con voz solo a mensajes de audio. Configuración por bot.
 - **Multimedia entrante:** imágenes JPEG/PNG/WebP, audio, PDF de texto, DOCX, XLSX, TXT/CSV/JSON y vídeos compatibles. Los límites dependen del formato; hasta 10 MiB por adjunto, PDF de hasta 20 páginas para extracción, primeros 300 s de audio y muestreo de los primeros 60 s de vídeo.
-- **Privacidad:** no se procesan archivos de visualización única. El runtime local guarda interpretación/transcripción y estado asociados al bot, no los archivos binarios originales. El historial no recupera necesariamente archivos o mensajes que WhatsApp no entregue.
+- **Privacidad:** no se procesan archivos de visualización única. La interpretación/transcripción y el estado se asocian al bot; las copias de adjuntos ordinarios se conservan según la [retención de multimedia](#historial-y-retención-de-multimedia). El historial no recupera necesariamente archivos o mensajes que WhatsApp no entregue.
 
 No hay OCR ni interpretación continua de vídeo. Los modelos de voz se descargan de sus repositorios durante la construcción; revisar sus respectivas licencias y las de las dependencias.
 
@@ -222,7 +281,7 @@ Los bots externos preexistentes pueden seguir sincronizando su estado con el con
 - Mantener `AI_SETTINGS_KEY` y `MASTER_ENCRYPTION_KEY` estables, diferentes y respaldadas fuera de la base de datos. No rotarlas sin un procedimiento de migración de los datos cifrados.
 - Utilizar roles, secretos de runtime, permisos mínimos de base de datos y copias de seguridad de PostgreSQL y volúmenes. Definir retención de conversaciones y auditar los accesos.
 - Solo conectar cuentas de WhatsApp autorizadas. Respetar las condiciones de WhatsApp, del gateway y el consentimiento de los clientes. Baileys no es la API oficial de WhatsApp Business.
-- En Conversaciones, propietarios y agentes pueden adjuntar fotos JPEG/PNG, videos MP4 y documentos de hasta 16 MiB por envío, con descripción opcional de hasta 1000 caracteres. Las notas de voz se graban hasta 2 minutos, se envían inicialmente como audio MP3 mono compatible; puede elegirse una nota de voz Ogg/Opus nativa o un archivo MP3 alternativo si el destinatario no puede descargar el audio. Los audios adjuntos compatibles (MP3, WAV, Ogg, WebM, M4A) admiten los mismos formatos hasta 10 minutos. La conversión elimina metadatos y capítulos, y el servidor intenta verificar la descarga real del audio enviado, comparando los bytes; si no puede confirmarla, avisa sin reenviar automáticamente. Los adjuntos enviados desde el panel y los nuevos recibidos (excepto mensajes efímeros/de visualización única) tienen una copia descargable privada por 30 días, con un máximo de 512 MiB activos por bot. Las imágenes, audios y videos compatibles se muestran o reproducen dentro de la conversación; los PDF y textos tienen vista previa, y los demás documentos se pueden descargar. Al vencer, el archivo deja de estar disponible inmediatamente y un proceso de limpieza elimina los bytes en lotes cada 15 minutos; se conserva la referencia y el texto del historial. No se recuperan retroactivamente los archivos anteriores.
+- Los archivos de conversaciones se almacenan temporalmente y su acceso está restringido al bot y contacto autorizados. Revisar la [retención de multimedia](#historial-y-retención-de-multimedia) y respaldar PostgreSQL conforme a la política de protección de datos de la empresa.
 - En WhatsApp e IA → Experiencia de conversación, el propietario puede activar la autorización previa por defecto únicamente si todos los contactos del bot ya autorizaron el seguimiento comercial. La opción está desactivada inicialmente; las bajas individuales y la palabra BAJA prevalecen siempre. No cambia los límites ni la frecuencia de seguimiento.
 - No utilizar el servicio para campañas masivas no solicitadas. Limitar acceso a credenciales, QR, logs y datos de clientes.
 - Mantener `DATABASE_TLS_MODE=verify-full`. Si se usa una CA privada, cargarla en `DATABASE_CA_BASE64`; `require` cifra pero no verifica la identidad del servidor, por lo que no es adecuado para producción.
@@ -235,6 +294,8 @@ Los bots externos preexistentes pueden seguir sincronizando su estado con el con
 | `GET /ready` | Comprueba PostgreSQL; devuelve 200 o 503. No certifica el estado de todo el runtime. |
 | Estado del bot y QR | Estado de la conexión real de WhatsApp; verificar en el panel del bot. |
 | AI Studio → Probar | Comprueba la configuración de IA; puede generar consumo. |
+| Conversaciones → Cámara | Comprueba permisos del navegador, uso de HTTPS y cámara/micrófono disponibles. La opción de cámara del dispositivo permite intentar una captura alternativa. |
+| Adjuntos y video | Si el envío falla, comprobar el límite de 16 MiB, duración y logs privados de conversión FFmpeg; si el envío no se confirmó, revisar WhatsApp antes de reintentar. |
 
 Desde el contenedor:
 
@@ -256,7 +317,17 @@ npm test
 
 Para arrancar la aplicación fuera de Compose, exportar las variables de runtime requeridas y ejecutar `npm start` (Node.js 22 o superior). Para ejecutar todas las funciones de voz y multimedia se requieren las dependencias y modelos instalados por el Dockerfile.
 
-GitHub Actions ejecuta comprobaciones de sintaxis JavaScript, importación de módulos, pruebas unitarias mediante `node --test` y compilación sintáctica de Python en cada push y pull request. Este pipeline no sustituye las pruebas de vinculación real con WhatsApp, gateway, voz y cargas concurrentes.
+GitHub Actions ejecuta comprobaciones de sintaxis JavaScript, importación de módulos, pruebas unitarias mediante `node --test` y compilación sintáctica de Python en cada push y pull request. El workflow [Runtime PostgreSQL integration](.github/workflows/runtime-integration.yml) usa PostgreSQL 16 desechable con TLS verificado y sockets simulados para probar persistencia, aislamiento y reglas del runtime. No utilizar una base de datos de producción para estas pruebas.
+
+Las pruebas de la bandeja cubren citas, reacciones, edición, revocación, reenvío, búsqueda, destacados, fijados, permisos, adjuntos y el ciclo de captura de cámara simulado. Si FFmpeg y sus códecs están disponibles, también se comprueban conversiones reales de audio y video. El Dockerfile instala FFmpeg/FFprobe y las dependencias de voz.
+
+Para una actualización de la bandeja, con Node.js y FFmpeg instalados:
+
+```bash
+node --test test/customer-inbox.test.js test/message-menu.test.js test/wa-quotes.test.js test/wa-reactions.test.js test/wa-edits.test.js test/wa-revocations.test.js test/wa-forward.test.js test/chat-search.test.js test/message-marks.test.js test/chat-attachments.test.js test/camera-capture.test.js
+```
+
+Estos pipelines no sustituyen las pruebas de vinculación real con WhatsApp, recepción en el teléfono, cámara/micrófono físicos, gateway, voz y cargas concurrentes en el entorno de despliegue.
 
 ### Estructura del repositorio
 
@@ -269,11 +340,17 @@ knj-bot-cloud/
 │   ├── multibot.js              # Sesiones locales por bot
 │   ├── studio.js                # Configuración central de IA
 │   ├── tenant-workspace.js      # CRM, tareas y operaciones por bot
-│   ├── customer-inbox.js        # Bandeja del cliente
+│   ├── customer-inbox.js        # Bandeja del cliente, menú y compositor
+│   ├── customer-inbox-ui.js     # Interacción del chat, cámara, búsqueda y acciones
+│   ├── chat-attachments.js      # Adjuntos, conversión de audio y video
+│   ├── chat-search.js           # Búsqueda de historial por bot y contacto
+│   ├── message-marks.js         # Destacados y mensaje fijado de equipo
+│   ├── wa-*.js                  # Citas, reacciones, edición, revocación y reenvío
 │   ├── profitability.js         # Costes y consumo
 │   └── speech.js                # Síntesis local
 ├── speech/                      # Servicio privado de transcripción
 ├── test/                        # Pruebas automatizadas
+├── integration/                 # Integración PostgreSQL desechable
 ├── docs/                        # Documentación histórica y operativa
 ├── licenses/                    # Licencia del motor incluido
 ├── .github/workflows/check.yml  # CI
@@ -288,7 +365,9 @@ knj-bot-cloud/
 - Capacidad multi-bot configurable por proceso; todavía sin escalado horizontal coordinado. Validar CPU, memoria y latencia antes de aumentar el valor predeterminado de 10.
 - No hay cobro recurrente automático, emisión de facturas fiscales ni aprovisionamiento automático de infraestructura externa.
 - El CRM avanzado heredado y algunas integraciones no están migrados por completo al espacio multiempresa local.
-- La recuperación del historial depende de WhatsApp; no se garantiza la importación retroactiva completa.
+- La recuperación del historial depende de WhatsApp; no se garantiza la importación retroactiva completa ni el acceso a adjuntos caducados o protegidos.
+- Las acciones de protocolo (reacciones, respuestas citadas, edición, revocación y reenvío) dependen de la sesión, la disponibilidad del mensaje y las restricciones de WhatsApp; la prueba local no certifica el éxito en el teléfono.
+- La captura de cámara/micrófono y reproducción de archivos dependen del navegador y del hardware. Las marcas de destacados/fijados no se sincronizan con WhatsApp.
 - Se requieren pruebas de integración, carga, aislamiento y recuperación antes de una operación crítica.
 
 ## Documentación y licencias
@@ -297,6 +376,7 @@ knj-bot-cloud/
 - [Guía de capacidad y escalado gradual](docs/runtime-scaling.md)
 - [Variables de ejemplo](.env.example)
 - [Comprobaciones de CI](.github/workflows/check.yml)
+- [Pruebas de integración PostgreSQL](.github/workflows/runtime-integration.yml)
 - [Patrón histórico de despliegues independientes](docs/tenant-deployment.md)
 - [Roadmap inicial (referencia histórica)](docs/roadmap.md)
 - [Licencia MIT del motor incluido](licenses/engine-MIT.txt)
