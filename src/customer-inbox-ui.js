@@ -561,7 +561,7 @@
  });
  // Opening a disclosure is local UI state, not a changed server response.
  function normalizedMarkup(node){
-  const copy=node.cloneNode(true);copy.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit','wa-mark-flash');
+  const copy=node.cloneNode(true);for(const avatar of copy.querySelectorAll('[data-profile-ready]'))avatar.removeAttribute('data-profile-ready');copy.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit','wa-mark-flash');
   for(const message of copy.querySelectorAll('.wa-quote-selected,.wa-quote-flash,.wa-search-hit,.wa-mark-flash'))message.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit','wa-mark-flash');
   for(const trigger of copy.querySelectorAll('[data-message-menu-trigger]'))trigger.setAttribute('aria-expanded','false');
   for(const panel of copy.querySelectorAll('[data-message-menu-panel]')){panel.hidden=true;panel.removeAttribute('popover');panel.removeAttribute('style')}
@@ -618,7 +618,7 @@
    for(const id of ['tenant-chat-list','tenant-messages','tenant-chat-title','tenant-chat-actions','tenant-pinned-message','tenant-connection-status','tenant-compose']){
     const current=document.getElementById(id),next=doc.getElementById(id);
     if(!current||!next||current.innerHTML===next.innerHTML)continue;
-    if((id==='tenant-chat-actions'||id==='tenant-messages'||id==='tenant-pinned-message')&&normalizedMarkup(current)===normalizedMarkup(next))continue;
+    if((id==='tenant-chat-list'||id==='tenant-chat-actions'||id==='tenant-messages'||id==='tenant-pinned-message')&&normalizedMarkup(current)===normalizedMarkup(next))continue;
     const bottom=current.scrollHeight-current.scrollTop-current.clientHeight<60;
     if(id==='tenant-compose'){
      const draft=current.querySelector('textarea'),newDraft=next.querySelector('textarea');
