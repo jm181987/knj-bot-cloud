@@ -1,0 +1,38 @@
+import {esc} from './central-accounts.js';
+
+const stages=[['nuevo','Nuevo'],['contactado','Contactado'],['negociacion','Negociación'],['ganado','Ganado'],['perdido','Perdido']];
+const stageLabel=Object.fromEntries(stages);
+const stageOf=c=>Object.hasOwn(stageLabel,c.stage)?c.stage:'nuevo';
+const normalize=v=>String(v||'').normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase();
+function identity(contact){
+ const phone=/^(\d+)(?::\d+)?@s\.whatsapp\.net$/.exec(contact);
+ if(phone)return '+'+phone[1];
+ const lid=/^(\d+)(?::\d+)?@lid$/.exec(contact);
+ return lid?'ID WhatsApp · '+lid[1]:contact;
+}
+function displayName(c){return String(c.name||'').trim()||identity(c.contact)}
+function avatar(c){const name=String(c.name||'').trim(),letters=name.split(/\s+/).slice(0,2).map(s=>Array.from(s)[0]||'').join('').toUpperCase();let hash=0;for(const x of c.contact)hash=(hash*31+x.charCodeAt(0))|0;return '<span class="contact-avatar contact-avatar--'+(Math.abs(hash)%5)+'" aria-hidden="true">'+esc(letters||'•')+'</span>'}
+function badge(c){const s=stageOf(c);return '<span class="contact-stage contact-stage--'+s+'">'+stageLabel[s]+'</span>'}
+function dateText(v){if(!v)return '—';const d=new Date(v);return Number.isNaN(d.getTime())?'—':'<time datetime="'+d.toISOString()+'" data-contact-date>'+esc(new Intl.DateTimeFormat('es',{dateStyle:'medium',timeZone:'UTC'}).format(d))+'</time>'}
+function tags(c,limit=Infinity){const t=Array.isArray(c.tags)?c.tags:[];return t.length?'<span class="contact-tags">'+t.slice(0,limit).map(v=>'<span class="contact-tag">'+esc(v)+'</span>').join('')+(t.length>limit?'<span class="contact-tag">+'+(t.length-limit)+'</span>':'')+'</span>':''}
+function urlFor(c,{bot,legacy},chat=false){
+ const p=new URLSearchParams(legacy?{contact:c.contact}:{bot:String(bot),...(chat?{}:{module:'contacts'}),contact:c.contact});
+ return (legacy?(chat?'/inbox':'/contacts'):(chat?'/customer-inbox':'/customer-workspace'))+'?'+p.toString()+(chat?'':'#contact-detail');
+}
+function chatLink(c,config){return '<a class="contact-chat-link" href="'+esc(urlFor(c,config,true))+'" aria-label="Abrir chat con '+esc(displayName(c))+'"><span aria-hidden="true">↗</span> Chat</a>'}
+function sheet(c,config){
+ const {legacy,csrf,canEdit,canViewNotes}=config;
+ const name=displayName(c);
+ const header='<div class="contact-sheet-top"><button type="button" class="contact-back secondary" data-contact-back>← Contactos</button><div class="contact-profile">'+avatar(c)+'<div><h2 tabindex="-1" data-contact-title>'+esc(name)+'</h2>'+(name!==identity(c.contact)?'<p>'+esc(identity(c.contact))+'</p>':'')+'</div></div><div class="contact-profile-actions">'+(!legacy?badge(c):'')+chatLink(c,config)+'</div></div>';
+ const metrics=c.messages!=null||c.last_seen?'<div class="contact-metadata"><div><span>Mensajes registrados</span><strong>'+esc(c.messages??'—')+'</strong></div><div><span>Última actividad</span><strong>'+dateText(c.last_seen)+'</strong></div></div>':'';
+ if(legacy)return header+metrics;
+ if(!canEdit)return header+metrics+'<div class="contact-readonly"><h3>Etiquetas</h3>'+(tags(c)||'<p>Sin etiquetas</p>')+(canViewNotes?'<h3>Notas</h3><p class="contact-notes">'+esc(c.notes||'Sin notas')+'</p>':'')+'</div>';
+ return header+metrics+'<form class="contact-edit-form" method="post" action="'+esc(urlFor(c,config).split('#')[0])+'" data-contact-form><input type="hidden" name="csrf" value="'+esc(csrf)+'"><input type="hidden" name="contact" value="'+esc(c.contact)+'"><h3>Información del contacto</h3><label>Nombre personalizado<input name="name" maxlength="120" value="'+esc(c.custom_name||'')+'" placeholder="Usar nombre de WhatsApp"></label><label>Etapa comercial<select name="stage">'+stages.map(([s,label])=>'<option value="'+s+'"'+(stageOf(c)===s?' selected':'')+'>'+label+'</option>').join('')+'</select></label><label>Etiquetas<input name="tags" maxlength="502" value="'+esc((c.tags||[]).join(', '))+'" placeholder="Ej. Cliente, seguimiento"><small>Separa las etiquetas con comas.</small></label><label>Notas internas<textarea name="notes" rows="5" maxlength="4000" placeholder="Añade información útil sobre el contacto…">'+esc(c.notes||'')+'</textarea></label><div class="contact-edit-actions"><button type="submit" name="action" value="save">Guardar cambios</button><button type="reset" class="secondary">Restablecer</button></div></form>';
+}
+export function contactDirectory({rows=[],bot='',csrf='',canEdit=false,canViewNotes=false,selectedContact='',legacy=false}){
+ const config={bot,csrf,canEdit,canViewNotes,legacy};
+ const contacts=rows.map(c=>({...c,contact:String(c.contact??c.contact_id??'')})).filter(c=>c.contact);
+ if(!contacts.length)return '<section class="card contact-directory-empty"><span class="contact-empty-icon" aria-hidden="true">◎</span><h2>Aún no hay contactos</h2><p>Los contactos aparecen a partir de las conversaciones del bot.</p></section>';
+ const active=contacts.find(c=>c.contact===selectedContact)||contacts[0],explicit=contacts.some(c=>c.contact===selectedContact);
+ return '<div class="contact-directory" data-contact-directory data-initial-detail="'+(explicit?'true':'false')+'"><section class="card contact-list-panel" aria-label="Directorio de contactos"><div class="contact-list-heading"><div><h2>Directorio</h2><p>'+contacts.length+' contacto'+(contacts.length===1?'':'s')+' reciente'+(contacts.length===1?'':'s')+'</p></div></div><div class="contact-controls"><label class="contact-search-label">Buscar contactos<input type="search" data-contact-search placeholder="Nombre, número o etiqueta" autocomplete="off"></label><div class="contact-filters">'+(!legacy?'<label>Etapa<select data-contact-stage-filter><option value="">Todas las etapas</option>'+stages.map(([s,label])=>'<option value="'+s+'">'+label+'</option>').join('')+'</select></label>':'')+'<label>Orden<select data-contact-sort><option value="recent">Recientes</option><option value="asc">Nombre A–Z</option><option value="desc">Nombre Z–A</option></select></label></div><div class="contact-results"><span data-contact-count role="status" aria-live="polite">'+contacts.length+' de '+contacts.length+' contactos</span><button type="button" data-contact-clear class="secondary" hidden>Limpiar filtros</button></div></div><ul class="contact-list" data-contact-list>'+contacts.map((c,i)=>{const name=displayName(c),id=identity(c.contact);return '<li class="contact-list-row'+(c===active?' is-selected':'')+'" data-contact-row data-contact-id="'+esc(c.contact)+'" data-contact-name="'+esc(name)+'" data-contact-stage="'+stageOf(c)+'" data-contact-order="'+i+'" data-contact-match="'+esc(normalize([name,id,c.contact,...(c.tags||[])].join(' ')))+'"><a class="contact-select" data-contact-select href="'+esc(urlFor(c,config))+'"'+(c===active?' aria-current="page"':'')+'>'+avatar(c)+'<span class="contact-summary"><strong>'+esc(name)+'</strong>'+(name!==id?'<span class="contact-identity">'+esc(id)+'</span>':'')+'<span class="contact-row-meta">'+(!legacy?badge(c):'')+(c.last_seen?'<span class="contact-row-date">'+dateText(c.last_seen)+'</span>':'')+'</span>'+(!legacy?tags(c,2):'')+'</span><span class="contact-chevron" aria-hidden="true">›</span></a>'+chatLink(c,config)+'</li>'}).join('')+'</ul><div class="contact-no-results" data-contact-empty hidden><h3>Sin coincidencias</h3><p>Prueba otro nombre, número o filtro.</p></div></section><section class="card contact-detail-panel" id="contact-detail" aria-label="Ficha del contacto" data-contact-detail>'+sheet(active,config)+'</section>'+contacts.map(c=>'<template data-contact-sheet="'+esc(c.contact)+'">'+sheet(c,config)+'</template>').join('')+'</div><script src="/assets/contact-directory.js?v=1" defer></script>';
+}

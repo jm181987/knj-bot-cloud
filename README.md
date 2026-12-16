@@ -36,7 +36,7 @@ KNJ BOT CLOUD reúne conexiones de WhatsApp, asistentes IA, atención humana, CR
 | WhatsApp | Vinculación mediante QR, estado de sesión, reconexión y revinculación controlada mediante Baileys. |
 | Asistente IA | Gateway compatible con Chat Completions, prompt maestro, instrucciones por bot, contexto conversacional, conocimiento y simulador. |
 | Bandeja de entrada | Historial con actualización periódica, respuestas citadas, reacciones, edición, eliminación, reenvío, búsqueda, destacados y mensaje fijado; modo humano/IA. |
-| CRM | Contactos, etiquetas, notas, etapas comerciales, seguimiento y tareas. |
+| CRM | Directorio adaptable de contactos con búsqueda por nombre, número o etiqueta, filtros por etapa y orden alfabético o reciente; ficha individual con chat, etiquetas, notas, actividad y edición según permisos. Seguimiento y tareas. |
 | Automatización | Reglas de texto y agrupación configurable de mensajes antes de responder; presencia de escritura. |
 | Audio y multimedia | Captura de fotos y videos desde la cámara, adjuntos, grabación de notas de voz, reproducción en el chat, transcripción y voz local. |
 | Multiempresa | Empresas, bots, cuentas por bot, roles, portal común y sesiones de WhatsApp separadas por instancia lógica. |
