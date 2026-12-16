@@ -781,3 +781,5 @@ a.ws-metric:hover{border-color:var(--ws-accent,var(--accent));color:var(--ink);t
 .ws-usage-values strong{font-size:clamp(1.05rem,2vw,1.45rem);line-height:1.2;font-variant-numeric:tabular-nums}
 @container(max-width:740px){.ws-metrics--4{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:390px){.ws-usage-values{gap:.3rem}.ws-usage-values>div{padding:.5rem .35rem}.ws-usage-values small{font-size:.7rem}}
+
+.wa-document-status{display:inline-flex;align-items:center;align-self:flex-start;gap:.3rem;margin-top:.3rem;padding:.18rem .45rem;border-radius:.4rem;color:var(--ink);font-size:.72rem;font-weight:650;background:var(--surface-alt);border:1px solid var(--line)}.wa-document-status:before{content:"✓";color:var(--success,#24956a);font-weight:800}.wa-document-status.is-partial:before{content:"!";color:#bc8424}

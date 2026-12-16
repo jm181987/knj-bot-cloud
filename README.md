@@ -141,6 +141,7 @@ El archivo `.env.example` contiene la configuración básica; [`compose.yaml`](c
 | `AI_SYSTEM_PROMPT` | Instrucciones iniciales del asistente. |
 | `BOT_FALLBACK_MESSAGE` | Respuesta de respaldo del modo independiente. |
 | `AI_MEDIA_ENABLED` | `true` para habilitar interpretación de contenido multimedia por IA; por defecto `false`. |
+| `AI_DOCUMENT_ENABLED` | Permite análisis documental por bot (`true` por defecto); `false` bloquea la función en la plataforma. En WhatsApp e IA se puede activar por bot; los bots sin ajuste explícito conservan el valor de multimedia. |
 | `AI_VISION_MODEL` | Modelo de visión opcional, compatible con entrada de imágenes. |
 | `AI_TRANSCRIPTION_PROVIDER` | `local` por defecto en Compose; `remote` para un proveedor compatible. |
 | `WHISPER_MODEL` | Modelo del servicio speech, `base` por defecto. |
@@ -256,7 +257,8 @@ El visor de imágenes permite ampliar las fotos, los audios tienen controles de 
 - **Continuidad:** se aprovecha contexto reciente y recuperación textual de conocimiento. No se requiere una base vectorial.
 - **Notas de voz:** transcripción mediante faster-whisper en el servicio privado o proveedor remoto; Whisper small incorporado en la imagen como respaldo. El código permite audio por separado de la interpretación general de multimedia (la variable `AI_AUDIO_ENABLED` existe en AI Studio, pero Compose no la pasa actualmente al contenedor).
 - **Respuestas de voz:** Piper local, con muestras de voces de español (incluida Daniela de Argentina) y portugués de Brasil, velocidad de 0,65x a 1,25x y opción de responder con voz solo a mensajes de audio. Configuración por bot.
-- **Multimedia entrante:** imágenes JPEG/PNG/WebP, audio, PDF de texto, DOCX, XLSX, TXT/CSV/JSON y vídeos compatibles. Los límites dependen del formato; hasta 10 MiB por adjunto, PDF de hasta 20 páginas para extracción, primeros 300 s de audio y muestreo de los primeros 60 s de vídeo.
+- **Multimedia entrante:** imágenes JPEG/PNG/WebP, audio y vídeos compatibles; hasta 10 MiB por adjunto, primeros 300 s de audio y primeros 60 s de vídeo.
+- **Análisis documental:** activa «Analizar documentos recibidos con IA» en WhatsApp e IA → Experiencia de conversación. Lee PDF (primeras 20 páginas; OCR de hasta 4 páginas con poco texto, español/portugués/inglés), DOCX, XLSX, PPTX, TXT, CSV, JSON y Markdown de hasta 10 MiB. Excel lee valores guardados (hasta 10 hojas, 200 filas y 30 celdas por fila), PowerPoint hasta 20 diapositivas; no recalcula fórmulas ni interpreta imágenes incrustadas de Office. Se conservan hasta 24.000 caracteres extraídos por documento durante 30 días para preguntas posteriores del mismo contacto y bot; se recuperan extractos de hasta 3 documentos con contexto total acotado. No se conserva extracción nueva de documentos efímeros ni se procesan los de visualización única. La revocación elimina el contexto documental. La IA recibe texto seleccionado, no el archivo completo; cada respuesta automática consume cuota y puede indicar límites de lectura.
 - **Privacidad:** no se procesan archivos de visualización única. La interpretación/transcripción y el estado se asocian al bot; las copias de adjuntos ordinarios se conservan según la [retención de multimedia](#historial-y-retención-de-multimedia). El historial no recupera necesariamente archivos o mensajes que WhatsApp no entregue.
 
 No hay OCR ni interpretación continua de vídeo. Los modelos de voz se descargan de sus repositorios durante la construcción; revisar sus respectivas licencias y las de las dependencias.

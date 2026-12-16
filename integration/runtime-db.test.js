@@ -344,6 +344,36 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     } finally {await expiryClient.end()}
 
 
+    // Extracted document context is scoped by bot, contact, original message and expiration.
+    const docContact='59800098765@s.whatsapp.net',otherDocContact='59800098766@s.whatsapp.net';
+    for(const id of [ids[8],ids[9]]){
+      await db.runtimeMessage(id,docContact,'doc-ctx','in','[Documento]');
+      await db.runtimeMessage(id,docContact,'doc-question','in','¿Cuál es el importe?');
+      await db.runtimeMessage(id,otherDocContact,'other-question','in','¿Cuál es el importe?');
+    }
+    const doc={text:'Factura privada: 1250 USD',name:'factura.pdf',scope:'PDF: 1 de 1 páginas.',partial:false};
+    assert.equal(await db.runtimeSaveDocumentText(ids[8],docContact,'doc-ctx',doc),true);
+    assert.equal(await db.runtimeSaveDocumentText(ids[8],otherDocContact,'doc-ctx',doc),false);
+    assert.equal((await db.runtimeDocumentContext(ids[8],docContact,'doc-question'))[0].text,doc.text);
+    assert.equal((await db.runtimeDocumentContext(ids[8],docContact,'doc-ctx')).length,0);
+    assert.equal((await db.runtimeDocumentContext(ids[8],docContact,'doc-question','missing')).length,0);
+    assert.equal((await db.runtimeDocumentContext(ids[9],docContact,'doc-question')).length,0);
+    assert.equal((await db.runtimeDocumentContext(ids[8],otherDocContact,'other-question')).length,0);
+    const docRow=(await db.runtimeChat(ids[8],docContact)).find(r=>r.external_id==='doc-ctx');
+    assert.equal(docRow.document_name,'factura.pdf');assert.equal(docRow.document_text,undefined);
+    await db.runtimeRevoke(ids[8],{contacts:[docContact],external:'doc-ctx',direction:'in',timestamp:Date.now()});
+    assert.equal((await db.runtimeDocumentContext(ids[8],docContact,'doc-question')).length,0);
+    assert.equal(await db.runtimeSaveDocumentText(ids[8],docContact,'doc-ctx',doc),false);
+    await db.runtimeSaveDocumentText(ids[9],docContact,'doc-ctx',doc);
+    const expiration=new pg.Client({connectionString:url,ssl:tls});await expiration.connect();
+    try{
+      await expiration.query("UPDATE public.knj_runtime_messages SET document_expires_at=now()-interval '1 second' WHERE bot_id=$1 AND contact=$2 AND external_id='doc-ctx'",[ids[9],docContact]);
+      assert.equal((await db.runtimeDocumentContext(ids[9],docContact,'doc-question')).length,0);
+      assert.equal(await db.runtimeExpireDocumentTexts(),1);
+      const saved=(await expiration.query("SELECT document_text FROM public.knj_runtime_messages WHERE bot_id=$1 AND contact=$2 AND external_id='doc-ctx'",[ids[9],docContact])).rows[0];
+      assert.equal(saved.document_text,null);
+    }finally{await expiration.end()}
+
     // Prior authorization is a per-bot fallback, not a bulk rewrite of consent.
     const followupContact = '59800000001@s.whatsapp.net';
     const optedOutContact = '59800000002@s.whatsapp.net';
