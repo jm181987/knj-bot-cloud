@@ -137,3 +137,37 @@ test('validation, payload limits, rate limit and readiness return safe errors',a
  assert.equal((await f.call(base)).status,429);
  const down=await system(t,{ready:()=>false});assert.equal((await down.call(base+'/bots')).status,503);
 });
+
+test('panel-managed keys authenticate without environment configuration, edit and revoke immediately',async t=>{
+ const token='e'.repeat(64),newToken='f'.repeat(64),logs=[];
+ let currentHash=hash(token),scopes=['companies:read'],revoked=false;
+ const keyStore={lookup:async digest=>!revoked&&digest===currentHash?{id:'panel-test',company_id:'1',scopes}:null,envRevoked:async()=>false,logRequest:async v=>logs.push(v)};
+ const f=await system(t,{env:{SAAS_ADMIN_ENABLED:'true',SAAS_MANAGEMENT_API_KEYS:''},getKeyStore:()=>keyStore});
+ const meta=await f.call(base,{token});assert.equal(meta.status,200);assert.equal(meta.body.data.company_id,'1');
+ assert.equal((await f.call(base+'/companies/1',{token})).status,200);
+ assert.equal((await f.call(base+'/companies/2',{token})).status,404);
+ assert.equal((await f.call(base+'/companies/1',{method:'PATCH',token,body:{name:'Changed'}})).status,403);
+ scopes=['companies:read','companies:write'];
+ assert.equal((await f.call(base+'/companies/1',{method:'PATCH',token,body:{name:'Changed'}})).status,200);
+ currentHash=hash(newToken);
+ assert.equal((await f.call(base,{token})).status,401);
+ assert.equal((await f.call(base,{token:newToken})).status,200);
+ revoked=true;
+ assert.equal((await f.call(base,{token:newToken})).status,401);
+ assert.ok(logs.some(l=>l.route==='/companies/{id}'&&l.status===403&&l.source==='panel'));
+ assert.doesNotMatch(JSON.stringify(logs),new RegExp(token+'|'+newToken+'|Changed'));
+});
+test('revoking an environment key persists in the authentication gate and rejects unavailable key store',async t=>{
+ let revoke=false;
+ const logs=[],keyStore={envRevoked:async digest=>revoke&&digest===hash(globalToken),lookup:async()=>null,logRequest:async v=>logs.push(v)};
+ const f=await system(t,{getKeyStore:()=>keyStore});
+ assert.equal((await f.call(base)).status,200);
+ revoke=true;
+ assert.equal((await f.call(base)).status,401);
+ assert.equal((await f.call(base,{token:tenantToken})).status,200);
+ await f.call(base+'/bots/10/accounts/secret%40example.com',{token:tenantToken});
+ assert.ok(logs.some(l=>l.route==='/bots/{id}/accounts/{email}'));
+ assert.doesNotMatch(JSON.stringify(logs),/secret|example\.com/);
+ const unavailable=await system(t,{getKeyStore:()=>null});
+ assert.equal((await unavailable.call(base)).status,503);
+});

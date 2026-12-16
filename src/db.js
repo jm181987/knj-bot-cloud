@@ -1,3 +1,4 @@
+import {createManagementKeyStore} from './management-key-store.js';
 import {createManagementStore} from './management-api-store.js';
 import {attachmentLimit,safeAttachmentName,inlineAttachmentMime} from './chat-attachments.js';
 import {canonicalJid} from './identity.js';
@@ -26,6 +27,7 @@ export function createDatabase(url=process.env.DATABASE_URL){
   pool.on('error',()=>console.error('Database idle connection error'));
   return {
     management:createManagementStore(pool),
+    managementKeys:createManagementKeyStore(pool),
     async init(){
       await pool.query(`CREATE TABLE IF NOT EXISTS public.knj_bot_messages (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

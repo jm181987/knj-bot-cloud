@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
+import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
 import {createDatabase} from '../src/db.js';
@@ -459,6 +460,51 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await store.bot(ba.id,ca.id),null);
     assert.equal(await store.account(ba.id,ca.id,apiOwner.email),null);
     await assert.rejects(store.patchSettings(ba.id,ca.id,{prompt:'Hidden'},'test-api',true),{status:404});
+
+    // API keys are persisted only as hashes, scoped, rotatable and immediately revocable.
+    const keyStore=db.managementKeys,hashToken=value=>createHash('sha256').update(value).digest('hex');
+    await keyStore.init();await keyStore.init();
+    const issued=await keyStore.create({name:'CRM API',company_id:ca.id,scopes:['bots:read'],expiryDays:90},'owner@example.invalid');
+    const oldHash=hashToken(issued.token);
+    assert.match(issued.token,/^[a-f0-9]{64}$/);assert.equal(issued.key.company_id,ca.id);assert.equal(issued.key.token_hash,undefined);
+    assert.equal((await keyStore.lookup(oldHash)).id,issued.key.id);
+    assert.equal((await keyStore.listKeys())[0].token_hash,undefined);
+    assert.doesNotMatch(JSON.stringify(await keyStore.listKeys()),new RegExp(issued.token+'|'+oldHash));
+    const updated=await keyStore.edit(issued.key.id,{name:'CRM updated',company_id:cb.id,scopes:['instances:read'],expiryDays:undefined},'owner@example.invalid');
+    assert.equal(updated.company_id,cb.id);assert.deepEqual((await keyStore.lookup(oldHash)).scopes,['instances:read']);
+    const rotated=await keyStore.rotate(issued.key.id,'owner@example.invalid');
+    assert.notEqual(rotated.token,issued.token);assert.equal(await keyStore.lookup(oldHash),null);
+    assert.equal((await keyStore.lookup(hashToken(rotated.token))).id,issued.key.id);
+    await keyStore.revoke(issued.key.id,'owner@example.invalid');
+    assert.equal(await keyStore.lookup(hashToken(rotated.token)),null);
+    assert.equal((await keyStore.listKeys()).find(k=>k.id===issued.key.id).status,'revoked');
+    await assert.rejects(keyStore.rotate(issued.key.id,'owner@example.invalid'),{status:409});
+    const envHash=hashToken('environment-test-token');
+    assert.equal(await keyStore.envRevoked(envHash),false);
+    await keyStore.revokeEnv('legacy-test',envHash,'owner@example.invalid');
+    assert.equal(await keyStore.envRevoked(envHash),true);assert.ok((await keyStore.envRevocations()).has(envHash));
+    await assert.rejects(keyStore.revokeEnv('legacy-test',envHash,'owner@example.invalid'),{status:409});
+    const requestId=randomUUID();
+    await keyStore.logRequest({key_id:issued.key.id,source:'panel',method:'GET',route:'/bots/{id}',status:200,duration_ms:42,request_id:requestId});
+    assert.equal((await keyStore.listRequests())[0].request_id,requestId);
+    await keyStore.expireRequests();assert.equal((await keyStore.listRequests())[0].request_id,requestId);
+    const scoped=await keyStore.create({name:'Company key',company_id:cb.id,scopes:['companies:read'],expiryDays:0},'owner@example.invalid');
+    assert.equal(scoped.key.expires_at,null);
+    await db.trashChange('company',cb.id,false);
+    assert.equal(await keyStore.lookup(hashToken(scoped.token)),null);
+    const expiring=await keyStore.create({name:'Expiry test',company_id:null,scopes:['bots:read'],expiryDays:30},'owner@example.invalid');
+    const keyProbe=new pg.Client({connectionString:url,ssl:tls});await keyProbe.connect();
+    try{
+      await keyProbe.query("UPDATE public.knj_management_api_keys SET expires_at=now()-interval '1 day' WHERE id=$1",[expiring.key.id]);
+      assert.equal(await keyStore.lookup(hashToken(expiring.token)),null);
+      await keyProbe.query("UPDATE public.knj_management_api_requests SET created_at=now()-interval '31 days' WHERE request_id=$1",[requestId]);
+      await keyStore.expireRequests();assert.equal((await keyStore.listRequests()).length,0);
+    }finally{await keyProbe.end()}
+    const logs=await keyStore.listAudits();
+    assert.ok(logs.some(r=>r.action==='management_api.key.rotate'&&r.target===issued.key.id));
+    assert.ok(logs.some(r=>r.action==='management_api.environment.revoke'&&r.target==='legacy-test'));
+    assert.doesNotMatch(JSON.stringify(logs),new RegExp(issued.token+'|'+rotated.token+'|'+envHash));
+
 
   } finally {
     for (const id of ids) await bot.action(id, 'stop').catch(() => {});

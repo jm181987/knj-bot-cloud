@@ -25,13 +25,17 @@ export function parseManagementKeys(raw){
     return {id:k.id,hash:Buffer.from(k.token_hash,'hex'),scopes:new Set(k.scopes),company_id:scope};
   });
 }
-function authenticate(header,keys){
+async function authenticate(header,keys,keyStore){
   if(typeof header!=='string'||!/^Bearer [a-f0-9]{64}$/.test(header))throw unauthorized();
   const digest=sha(header.slice(7));
   let match=null;
   for(const key of keys)if(timingSafeEqual(digest,key.hash))match=key;
-  if(!match)throw unauthorized();
-  return match;
+  if(match){if(keyStore&&await keyStore.envRevoked(digest.toString('hex')))throw unauthorized();return {...match,source:'environment'}}
+  if(keyStore){
+    const stored=await keyStore.lookup(digest.toString('hex'));
+    if(stored&&Array.isArray(stored.scopes)&&stored.scopes.length&&stored.scopes.every(scope=>managementScopes.includes(scope)))return {...stored,source:'panel',scopes:new Set(stored.scopes)};
+  }
+  throw unauthorized();
 }
 function requireScope(key,scope){if(!key.scopes.has(scope))throw forbidden()}
 function method(req,res,allowed){
@@ -80,15 +84,29 @@ function safeError(error){
   console.error('Management API request failed',typeof error?.code==='string'&&/^[A-Z0-9_]{1,30}$/.test(error.code)?error.code:'internal');
   return new ManagementError(500,'internal_error','No se pudo completar la operación.');
 }
-export function createManagementApi({env=process.env,ready,getStore,runtime,aiAvailable=()=>false,renderQr=defaultQr,now=Date.now}={}){
+// Never persist the caller's raw URL, query, e-mail, token or payload.
+export function managementRoute(path){
+  if(path===prefix||path===prefix+'/')return '/';
+  if(path===prefix+'/openapi.json')return '/openapi.json';
+  const tail=path.slice(prefix.length);
+  if(/^\/(companies|bots|instances)$/.test(tail))return tail;
+  if(/^\/(companies|bots|instances)\/\d{1,18}$/.test(tail))return '/'+tail.split('/')[1]+'/{id}';
+  if(/^\/bots\/\d{1,18}\/(settings|accounts)$/.test(tail))return '/bots/{id}/'+tail.split('/')[3];
+  if(/^\/bots\/\d{1,18}\/accounts\/[^/]+$/.test(tail))return '/bots/{id}/accounts/{email}';
+  if(/^\/instances\/\d{1,18}\/(actions|qr)$/.test(tail))return '/instances/{id}/'+tail.split('/')[3];
+  return '/unknown';
+}
+export function createManagementApi({env=process.env,ready,getStore,getKeyStore,runtime,aiAvailable=()=>false,renderQr=defaultQr,now=Date.now}={}){
   let keys=[];
-  try{keys=parseManagementKeys(env.SAAS_MANAGEMENT_API_KEYS)}catch{console.error('Management API configuration invalid; API disabled')}
-  const usage=new Map();let active=0;
+  try{keys=parseManagementKeys(env.SAAS_MANAGEMENT_API_KEYS)}catch{console.error('Management API environment keys invalid; environment keys disabled')}
+  const usage=new Map();let active=0,authActive=0;
   const acquire=key=>{
-    const time=now(),current=usage.get(key.id)||{start:time,count:0,active:0};
+    const time=now(),id=key.source+':'+key.id;
+    if(usage.size>128)for(const [k,v] of usage)if(v.active===0&&time-v.start>=60000)usage.delete(k);
+    const current=usage.get(id)||{start:time,count:0,active:0};
     if(time-current.start>=60000){current.start=time;current.count=0}
     if(current.count>=120||current.active>=2||active>=4)throw limited();
-    current.count++;current.active++;active++;usage.set(key.id,current);
+    current.count++;current.active++;active++;usage.set(id,current);
     return ()=>{current.active--;active--};
   };
   const getInstance=async(store,id,scope)=>{
@@ -106,15 +124,21 @@ export function createManagementApi({env=process.env,ready,getStore,runtime,aiAv
     res.setHeader('X-Request-Id',requestId);
     const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));return true};
     const result=(status,data)=>json(status,{data});
-    let release;
+    let release,authenticated,keyStore;
+    const started=Date.now();
     try{
-      if(env.SAAS_ADMIN_ENABLED!=='true'||!keys.length)throw missing();
+      if(env.SAAS_ADMIN_ENABLED!=='true'||!keys.length&&!getKeyStore)throw missing();
       // Coolify terminates TLS. Only trust the forwarded scheme on the private proxy network;
       // never publish the application port directly. Loopback supports local health/testing.
       const forwarded=req.headers['x-forwarded-proto'];
       const loopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
       if(forwarded!==undefined?forwarded!=='https':!req.socket.encrypted&&!loopback)throw new ManagementError(403,'https_required','Usa HTTPS para la API administrativa.');
-      const key=authenticate(req.headers.authorization,keys);release=acquire(key);
+      keyStore=getKeyStore?.();
+      if(getKeyStore&&!keyStore)throw unavailable();
+      if(authActive>=4)throw limited();
+      authActive++;
+      let key;try{key=await authenticate(req.headers.authorization,keys,keyStore)}finally{authActive--}
+      authenticated=key;release=acquire(key);
       const scope=key.company_id,actor=key.id,url=new URL(req.url,'http://localhost');
       const parts=path===prefix||path===prefix+'/'?[]:path.slice(prefix.length+1).split('/');
       if(!parts.length){
@@ -224,6 +248,10 @@ export function createManagementApi({env=process.env,ready,getStore,runtime,aiAv
     }catch(e){
       const err=safeError(e);if(err.status===401)res.setHeader('WWW-Authenticate','Bearer');if(err.status===429)res.setHeader('Retry-After','60');
       return json(err.status,{error:{code:err.code,message:err.message},request_id:requestId});
-    }finally{release?.()}
+    }finally{
+      try{
+        if(authenticated&&keyStore&&release)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,method:['GET','POST','PATCH'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
+      }catch{console.warn('Management API activity logging failed')}finally{release?.()}
+    }
   }};
 }

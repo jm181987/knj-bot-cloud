@@ -165,7 +165,7 @@ El archivo `.env.example` contiene la configuración básica; [`compose.yaml`](c
 | `BOT_MONTHLY_REPLIES`, `BOT_MAX_USERS` | Límites locales opcionales del modo independiente. |
 | `ENABLE_COMMERCE` | Habilita catálogo y cotizaciones del CRM heredado. |
 | `API_TOKEN` | Activa la API REST histórica de consulta (mínimo 32 caracteres). |
-| `SAAS_MANAGEMENT_API_KEYS` | JSON de claves administrativas con hash SHA-256, permisos y ámbito de empresa opcional. Vacío desactiva la API. |
+| `SAAS_MANAGEMENT_API_KEYS` | Claves administrativas heredadas de Coolify (JSON de hashes y permisos). Opcional: las claves nuevas se gestionan en el módulo API e Integraciones. |
 | `WEBHOOK_URL`, `WEBHOOK_SECRET` | Webhook HTTPS opcional y secreto HMAC (mínimo 32 caracteres). |
 
 ## Primeros pasos
@@ -274,7 +274,9 @@ No hay OCR ni interpretación continua de vídeo. Los modelos de voz se descarga
 
 ### API REST administrativa de la plataforma central
 
-Gestiona empresas, bots, planes/límites, ajustes de IA, cuentas de clientes e instancias de WhatsApp mediante `GET`, `POST` y `PATCH` en `/api/v1/admin`. Incluye estado, inicio/detención/reinicio/revinculación y QR actual (JSON o PNG). Usa claves dedicadas con ámbitos y permisos independientes, auditoría y HTTPS; está desactivada por defecto. No devuelve tokens internos ni credenciales de WhatsApp.
+Gestiona empresas, bots, planes/límites, ajustes de IA, cuentas de clientes e instancias de WhatsApp mediante `GET`, `POST` y `PATCH` en `/api/v1/admin`. Incluye estado, inicio/detención/reinicio/revinculación y QR actual (JSON o PNG). Usa claves dedicadas con ámbitos y permisos independientes, auditoría y HTTPS. Sin claves válidas no se permite acceso. No devuelve tokens internos ni credenciales de WhatsApp.
+
+Desde **Superadministración → Configuración central → API e Integraciones** (`/management-api`), el propietario central puede crear, editar, rotar y revocar claves sin redeploy, consultar endpoints, copiar cURL, descargar OpenAPI, probar solicitudes reales con un token y revisar actividad. Las claves se guardan con SHA-256; el token original se muestra una única vez. Las claves antiguas de Coolify se pueden revocar desde este panel.
 
 Consulta la [guía de activación, permisos y ejemplos](docs/management-api.md) y el [contrato OpenAPI](src/management-openapi.json). La API histórica de lectura no cambia.
 

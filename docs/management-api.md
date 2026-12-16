@@ -4,7 +4,20 @@ Integra la plataforma central con tu CRM, ERP, automatizaciones o panel externo.
 No sustituye la API histórica de lectura `/api/v1/contacts` ni el protocolo de bots externos `/control/v1/*`.
 Todas las rutas administrativas usan la misma base de datos, cuotas y runtime multi-bot que el panel.
 
-## Activación en Coolify
+## Gestionar desde el panel (recomendado)
+
+Entra como administrador central y abre **Configuración central → API e Integraciones**, en `/management-api`.
+No necesitas crear variables adicionales en Coolify para las claves gestionadas desde el panel: la base de datos se inicializa automáticamente al arrancar la versión actual.
+
+1. En **Claves API → Nueva clave API**, escribe un nombre, selecciona ámbito global o una empresa, vencimiento y permisos. La creación y cambios de claves requieren confirmar la contraseña del administrador central.
+2. Genera la clave y copia el token una sola vez a un gestor de secretos. En el listado no se vuelve a mostrar ni el token ni el hash.
+3. Edita, rota o revoca una clave del panel. Los cambios afectan nuevas solicitudes sin reiniciar; las solicitudes ya autorizadas pueden finalizar. Si rotas, el token anterior deja de funcionar. Las claves vencidas no se reactivan: genera una nueva. Una empresa borrada no puede autenticar su clave de ámbito empresarial mientras esté borrada.
+4. Las claves creadas anteriormente con `SAAS_MANAGEMENT_API_KEYS` aparecen como origen Coolify. El panel puede revocarlas de forma persistente sin cambiar la variable; no puede editar ni rotar el secreto de una variable de entorno. Si sustituyes su hash en Coolify, será una clave nueva. Usa el panel para futuras claves y retira las variables obsoletas.
+5. **Endpoints** permite copiar ejemplos cURL, abrir el explorador y descargar OpenAPI. **Probar API** usa un token original que introduces manualmente y llama solo a la API en el mismo dominio. POST/PATCH afectan datos reales y solicitan confirmación. **Actividad** muestra las últimas 100 solicitudes autenticadas admitidas por el limitador y los últimos 100 eventos de auditoría de cambios/QR. Las solicitudes guardan únicamente identificador de clave, origen, método, plantilla de ruta, HTTP, duración, ID de solicitud y fecha. No se guardan tokens, valores del QR, correos de rutas, query ni cuerpos. La tabla de solicitudes se limpia periódicamente (30 días y unas 10.000 entradas); los eventos de auditoría de cambios se mantienen en la auditoría central.
+
+Hay hasta 32 claves del panel activas más hasta 32 claves heredadas de Coolify. No existe un endpoint de gestión de claves API para otras claves API: el control pertenece únicamente al propietario central autenticado en el panel.
+
+## Activación mediante Coolify (opcional, configuración heredada)
 
 1. Configura `SAAS_ADMIN_ENABLED=true` y `MASTER_ENCRYPTION_KEY` según el README.
 2. Genera un token aleatorio de 32 bytes y su SHA-256 en una terminal privada:
@@ -34,7 +47,7 @@ Todas las rutas administrativas usan la misma base de datos, cuotas y runtime mu
    ]
    ```
 
-4. Redespliega. La API queda desactivada si no hay claves válidas. La aplicación almacena únicamente los hashes configurados; el token original se conserva en el sistema cliente. Para revocar o rotar una clave, modifica/elimina su entrada en Coolify y vuelve a desplegar.
+4. Redespliega. Sin claves válidas no se autoriza ninguna solicitud. El token original se conserva en el sistema cliente. Usa el panel para revocar esta clave sin redespliegue; modificar la entrada del entorno requiere redesplegar.
 5. Usa el dominio HTTPS del **servicio de KNJ BOT CLOUD**, no el puerto 8000 del panel Coolify. El puerto interno de la aplicación debe permanecer privado, detrás del proxy de Coolify, que establece la cabecera `X-Forwarded-Proto`. Se permiten solicitudes directas HTTP únicamente desde loopback para pruebas locales. No publiques el puerto interno ni confíes en cabeceras de proxy de clientes externos.
 
 ### Permisos e aislamiento
@@ -108,5 +121,5 @@ Las acciones responden HTTP 202: la operación fue solicitada, **no confirma la 
 
 ## Respuestas y límites
 
-`200` consulta o edición, `201` creación con Location, `202` acción de instancia aceptada. Errores JSON: `{"error":{"code":"not_found","message":"Recurso no encontrado."},"request_id":"..."}`. Códigos: 400 validación, 401 autenticación, 403 permisos/HTTPS, 404 no existe o está fuera del ámbito, 405 método, 409 conflicto, 413 cuerpo superior a 32 KiB, 415 tipo de contenido, 429 límite, 503 disponibilidad. Las respuestas no se cachean. Hay 120 solicitudes por minuto por clave, dos simultáneas por clave y cuatro simultáneas en el proceso. Una configuración admite hasta 32 claves; rotar/revocar requiere redeploy. Los límites son por proceso, no distribuidos.
+`200` consulta o edición, `201` creación con Location, `202` acción de instancia aceptada. Errores JSON: `{"error":{"code":"not_found","message":"Recurso no encontrado."},"request_id":"..."}`. Códigos: 400 validación, 401 autenticación, 403 permisos/HTTPS, 404 no existe o está fuera del ámbito, 405 método, 409 conflicto, 413 cuerpo superior a 32 KiB, 415 tipo de contenido, 429 límite, 503 disponibilidad. Las respuestas no se cachean. Hay 120 solicitudes por minuto por clave, dos simultáneas por clave y cuatro simultáneas en el proceso. La configuración heredada admite hasta 32 claves y el panel admite hasta 32 claves vigentes; las claves del panel se rotan o revocan en PostgreSQL sin redeploy. Los límites son por proceso, no distribuidos.
 Las creaciones POST no son idempotentes (la empresa tiene slug único; bots pueden compartir nombre); verifica la respuesta y el recurso antes de reintentar una creación tras un timeout.
