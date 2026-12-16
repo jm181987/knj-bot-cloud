@@ -154,6 +154,16 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(Number(edited.wa_edited_at),editAt);
     assert.equal((await db.runtimeChat(ids[1],quoteContact)).find(m=>m.external_id==='original').body,'Mensaje de otra empresa');
     assert.equal((await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply').quoted_body,'Mensaje actualizado');
+    // Forwardability is durable, private-message restrictions cannot be overwritten, and tenant labels stay isolated.
+    await db.runtimeStampForward(ids[0],quoteContact,'reply','in','text',true);
+    const forwardedRow=(await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply');
+    assert.equal(forwardedRow.wa_forward_kind,'text');assert.equal(forwardedRow.wa_forwarded,true);
+    await db.runtimeStampForward(ids[0],quoteContact,'reply','in','blocked',false);
+    await db.runtimeStampForward(ids[0],quoteContact,'reply','in','text',false);
+    const blockedRow=(await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply');
+    assert.equal(blockedRow.wa_forward_kind,'blocked');assert.equal(blockedRow.wa_forwarded,true);
+    assert.equal((await db.runtimeChat(ids[1],quoteContact)).find(m=>m.external_id==='original').wa_forwarded,false);
+
     // Revocation is irreversible locally and scoped to one bot/chat, yet leaves the original row in place.
     const revokeTime=Date.now();
     const revokedChange={contacts:[quoteContact],external:'original',direction:'out',timestamp:revokeTime};
