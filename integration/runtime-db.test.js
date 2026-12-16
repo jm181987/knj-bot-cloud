@@ -154,6 +154,33 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(Number(edited.wa_edited_at),editAt);
     assert.equal((await db.runtimeChat(ids[1],quoteContact)).find(m=>m.external_id==='original').body,'Mensaje de otra empresa');
     assert.equal((await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply').quoted_body,'Mensaje actualizado');
+    // Revocation is irreversible locally and scoped to one bot/chat, yet leaves the original row in place.
+    const revokeTime=Date.now();
+    const revokedChange={contacts:[quoteContact],external:'original',direction:'out',timestamp:revokeTime};
+    assert.equal(await db.runtimeRevoke(ids[0],revokedChange),true);
+    assert.equal(await db.runtimeRevoke(ids[0],revokedChange),false);
+    assert.equal(await db.runtimeEditText(ids[0],{...revokedChange,body:'restored',timestamp:revokeTime+1}),false);
+    assert.equal(await db.runtimeMessage(ids[0],quoteContact,'original','out','restored'),false);
+    await db.runtimeOutgoingAttachment(ids[0],quoteContact,'original','restored attachment');
+    const deleted=(await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='original');
+    assert.equal(deleted.id,edited.id);assert.equal(deleted.body,'[Mensaje eliminado]');assert.ok(deleted.wa_revoked_at);
+    assert.equal((await db.runtimeChat(ids[1],quoteContact)).find(m=>m.external_id==='original').body,'Mensaje de otra empresa');
+    assert.equal((await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply').quoted_body,'[Mensaje eliminado]');
+    // A revocation received before the original prevents an old message from reappearing.
+    assert.equal(await db.runtimeRevoke(ids[0],{...revokedChange,external:'never-seen',direction:'in'}),false);
+    assert.equal(await db.runtimeMessage(ids[0],quoteContact,'never-seen','in','old text'),false);
+    assert.equal(await db.runtimeMessage(ids[1],quoteContact,'never-seen','in','other tenant'),true);
+    // Removing a media message also removes its downloadable archive, without affecting other messages.
+    await db.runtimeMessage(ids[0],quoteContact,'revoked-file','out','[Imagen]');
+    const revokeImage=Buffer.from([255,216,255,0,1,2]);
+    assert.equal(await db.runtimeStoreAttachment(ids[0],quoteContact,'revoked-file','out',{bytes:revokeImage,kind:'image',mime:'image/jpeg',name:'private.jpg'}),true);
+    const fileRow=(await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='revoked-file');
+    assert.ok(await db.runtimeAttachment(ids[0],quoteContact,fileRow.id));
+    await db.runtimeRevoke(ids[0],{...revokedChange,external:'revoked-file'});
+    assert.equal(await db.runtimeAttachment(ids[0],quoteContact,fileRow.id),undefined);
+    assert.equal(await db.runtimeStoreAttachment(ids[0],quoteContact,'revoked-file','out',{bytes:revokeImage,kind:'image',mime:'image/jpeg',name:'private.jpg'}),false);
+
+
 
 
 

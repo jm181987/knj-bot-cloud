@@ -13,7 +13,7 @@ export function plainText(message){
 }
 export function canEditText(message,now=Date.now()){
  const sentAt=Number(message?.wa_text_sent_at);
- return message?.direction==='out'&&!message.attachment_name&&!message.interpretation&&typeof message.body==='string'&&!!message.body.trim()&&!!message.external_id&&Number.isSafeInteger(sentAt)&&sentAt>0&&now>=sentAt&&now-sentAt<editWindowMs;
+ return message?.direction==='out'&&!message.wa_revoked_at&&!message.attachment_name&&!message.interpretation&&typeof message.body==='string'&&!!message.body.trim()&&!!message.external_id&&Number.isSafeInteger(sentAt)&&sentAt>0&&now>=sentAt&&now-sentAt<editWindowMs;
 }
 function change(key,message,timestamp){
  if(!validDirectContact(key?.remoteJid)||typeof key.id!=='string'||!key.id||key.id.length>256)return null;

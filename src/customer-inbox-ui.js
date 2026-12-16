@@ -74,6 +74,23 @@
  document.addEventListener('keydown',e=>{const quote=e.target.closest?.('[data-quote-target]');if(quote&&(e.key==='Enter'||e.key===' ')){e.preventDefault();quote.click()}});
  document.addEventListener('click',e=>{const jump=e.target.closest('[data-quote-target]');if(jump){const target=Array.from(document.querySelectorAll('[data-message-key]')).find(m=>m.dataset.messageKey===jump.dataset.quoteTarget);if(target){target.scrollIntoView({block:'center',behavior:'smooth'});target.classList.add('wa-quote-flash');setTimeout(()=>target.classList.remove('wa-quote-flash'),1400)}return}const button=e.target.closest('[data-quote-message]');if(!button)return;const form=composer();if(!form||blocked||sending)return;const article=button.closest('[data-message-key]');let input=form.querySelector('[name="quoteId"]');if(!input){input=document.createElement('input');input.type='hidden';input.name='quoteId';form.prepend(input)}input.value=article.dataset.messageKey;form.querySelector('[data-quote-preview]')?.remove();const preview=document.createElement('div');preview.dataset.quotePreview='';preview.className='wa-quote-composer';const content=document.createElement('div');content.className='wa-quote-bubble';const author=document.createElement('strong');author.textContent=article.classList.contains('out')?'Tú':document.getElementById('tenant-chat-title')?.textContent||'Cliente';const text=document.createElement('span');text.textContent=(article.querySelector(':scope > p')?.textContent||article.querySelector('.tenant-archived-file strong')?.textContent||'Mensaje').slice(0,180);content.append(author,text);const img=article.querySelector('.archive-image');if(img){const thumb=document.createElement('img');thumb.src=img.src;thumb.alt='';content.append(thumb)}const close=document.createElement('button');close.type='button';close.className='wa-quote-close';close.textContent='×';close.setAttribute('aria-label','Cancelar cita');close.onclick=()=>{if(!sending)clearQuote()};document.querySelectorAll('.wa-quote-selected').forEach(m=>m.classList.remove('wa-quote-selected'));article.classList.add('wa-quote-selected');preview.append(content,close);form.prepend(preview);form.querySelector('textarea')?.focus()});
  document.addEventListener('click',e=>{
+  const button=e.target.closest('[data-revoke-message]');if(!button||blocked||sending||document.querySelector('.wa-revoke-dialog'))return;
+  const article=button.closest('[data-message-key]'),messageId=article?.dataset.messageKey,csrf=find('[name="csrf"]')?.value,contact=find('[name="contact"]')?.value;
+  if(!messageId||!csrf||!contact)return;
+  const dialog=document.createElement('dialog');dialog.className='wa-revoke-dialog';dialog.setAttribute('aria-label','Eliminar para todos');
+  const title=document.createElement('h2');title.textContent='¿Eliminar para todos?';
+  const explanation=document.createElement('p');explanation.textContent='Se solicitará a WhatsApp eliminar este mensaje. La copia del inbox y su archivo adjunto se eliminarán; esta acción no se puede deshacer.';
+  const feedback=document.createElement('p');feedback.hidden=true;feedback.setAttribute('role','status');
+  const actions=document.createElement('div');actions.className='wa-edit-actions';
+  const cancel=document.createElement('button');cancel.type='button';cancel.className='secondary';cancel.textContent='Cancelar';
+  const approve=document.createElement('button');approve.type='button';approve.className='wa-revoke-confirm';approve.textContent='Eliminar para todos';
+  let saving=false;cancel.onclick=()=>dialog.close();dialog.addEventListener('cancel',event=>{if(saving)event.preventDefault()});dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  actions.append(cancel,approve);dialog.append(title,explanation,feedback,actions);document.body.append(dialog);
+  approve.onclick=async()=>{if(saving)return;saving=true;cancel.disabled=approve.disabled=true;feedback.textContent='Enviando solicitud…';feedback.hidden=false;
+   try{const response=await fetch(location.pathname+location.search,{method:'POST',credentials:'same-origin',body:new URLSearchParams({action:'revoke',csrf,contact,messageId})});const result=await response.json().catch(()=>null);if(!response.ok||!result?.sent)throw Error(result?.message||'No se pudo confirmar la eliminación.');if(find('[name="quoteId"]')?.value===messageId)clearQuote();dialog.close();status(result.message||'Solicitud de eliminación enviada.');void refresh()}catch(error){feedback.textContent=error.message||'No se pudo eliminar.';feedback.hidden=false}finally{saving=false;cancel.disabled=approve.disabled=false}};
+  dialog.showModal();cancel.focus();
+ });
+ document.addEventListener('click',e=>{
   const button=e.target.closest('[data-edit-message]');if(!button||blocked||sending||document.querySelector('.wa-edit-dialog'))return;
   const article=button.closest('[data-message-key]'),messageId=article?.dataset.messageKey;
   const csrf=find('[name="csrf"]')?.value,contact=find('[name="contact"]')?.value;
@@ -201,7 +218,7 @@
      const focused=current.contains(document.activeElement);
      const action=focused?document.activeElement.getAttribute('value'):null;
      const summaryFocused=focused&&document.activeElement.tagName==='SUMMARY';
-     if(id==='tenant-messages')reconcileMessages(current,next);else current.replaceChildren(...Array.from(next.childNodes).map(n=>document.importNode(n,true)));
+     if(id==='tenant-messages'){reconcileMessages(current,next);const selected=find('[name="quoteId"]')?.value;if(selected&&Array.from(current.querySelectorAll('.wa-revoked')).some(m=>m.dataset.messageKey===selected))clearQuote()}else current.replaceChildren(...Array.from(next.childNodes).map(n=>document.importNode(n,true)));
      if(id==='tenant-chat-actions'&&focused){
       if(summaryFocused)current.querySelector('[data-consent-menu] summary')?.focus();
       else if(action)Array.from(current.querySelectorAll('button')).find(b=>b.value===action)?.focus();
