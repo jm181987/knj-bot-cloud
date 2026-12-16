@@ -199,7 +199,7 @@ El propietario del bot configura el asistente y gestiona los usuarios. Los agent
 | `/customer-portal`, `/customer-bot` | Mis bots, QR y configuración del cliente. |
 | `/customer-inbox` | Bandeja de entrada del bot local, acciones de mensajes, búsqueda y organización del historial. |
 | `/customer-attachment` | Descarga y vista previa autorizada de adjuntos del bot local. |
-| `/customer-workspace` | Panel, CRM, tareas, conocimiento, reglas, simulador, equipo, suscripción y auditoría. |
+| `/customer-workspace` | Panel general con actividad y tareas; directorio CRM; agenda con buscador y filtros; editor de conocimientos con contador; reglas de automatización, simulador con vista de conversación, gestión de equipo, consumo del plan e historial de auditoría filtrable. |
 
 Las instalaciones independientes conservan rutas como `/my-bot`, `/connections`, `/inbox`, `/crm`, `/team`, `/knowledge-docs`, `/automation`, `/flows`, `/crm-tools`, `/crm-advanced` y `/sales`. Las funciones avanzadas heredadas (importación/exportación, cotizaciones PDF, biblioteca documental y flujos condicionales) no equivalen a módulos multiempresa disponibles en todos los bots locales.
 
