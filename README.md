@@ -164,7 +164,8 @@ El archivo `.env.example` contiene la configuración básica; [`compose.yaml`](c
 | `BOT_SUBSCRIPTION_EXPIRES` | Vencimiento local (YYYY-MM-DD). |
 | `BOT_MONTHLY_REPLIES`, `BOT_MAX_USERS` | Límites locales opcionales del modo independiente. |
 | `ENABLE_COMMERCE` | Habilita catálogo y cotizaciones del CRM heredado. |
-| `API_TOKEN` | Activa la API REST de consulta (mínimo 32 caracteres). |
+| `API_TOKEN` | Activa la API REST histórica de consulta (mínimo 32 caracteres). |
+| `SAAS_MANAGEMENT_API_KEYS` | JSON de claves administrativas con hash SHA-256, permisos y ámbito de empresa opcional. Vacío desactiva la API. |
 | `WEBHOOK_URL`, `WEBHOOK_SECRET` | Webhook HTTPS opcional y secreto HMAC (mínimo 32 caracteres). |
 
 ## Primeros pasos
@@ -270,6 +271,12 @@ No hay OCR ni interpretación continua de vídeo. Los modelos de voz se descarga
 - Las solicitudes de ampliación pueden notificarse por Telegram y revisarse desde el panel. No modifican automáticamente el plan ni cobran al cliente.
 - El runtime local envía avisos de desconexión inesperada, desvinculación (nuevo QR) y reconexión de Baileys al mismo destino central de Telegram. Evita repetir avisos durante un mismo corte; no informa paradas manuales ni el reinicio normal del emparejamiento. Comprueba la configuración y envía una prueba desde Superadministración → Avisos. Los avisos son de mejor esfuerzo y la deduplicación vive en memoria: no detectan una caída completa del proceso o servidor, y no sustituyen un monitor externo.
 - Los pagos se registran manualmente; no hay pasarela de cobro recurrente ni facturación fiscal.
+
+### API REST administrativa de la plataforma central
+
+Gestiona empresas, bots, planes/límites, ajustes de IA, cuentas de clientes e instancias de WhatsApp mediante `GET`, `POST` y `PATCH` en `/api/v1/admin`. Incluye estado, inicio/detención/reinicio/revinculación y QR actual (JSON o PNG). Usa claves dedicadas con ámbitos y permisos independientes, auditoría y HTTPS; está desactivada por defecto. No devuelve tokens internos ni credenciales de WhatsApp.
+
+Consulta la [guía de activación, permisos y ejemplos](docs/management-api.md) y el [contrato OpenAPI](src/management-openapi.json). La API histórica de lectura no cambia.
 
 ### Integraciones del despliegue independiente
 

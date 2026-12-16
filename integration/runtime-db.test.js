@@ -6,6 +6,8 @@ import pg from 'pg';
 import {createDatabase} from '../src/db.js';
 import {createMultiBot, vault} from '../src/multibot.js';
 import {createRuntimeLeases} from '../src/runtime-leases.js';
+import {companyFields,botFields,settingsFields} from '../src/management-api-validation.js';
+import {hashPassword} from '../src/access.js';
 
 const url = process.env.KNJ_TEST_DB_URL;
 if (process.env.KNJ_REQUIRE_TEST_DB === '1' && !url) throw Error('KNJ_TEST_DB_URL is required for the integration job');
@@ -413,6 +415,50 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     await db.followupConsent(firstBot,followupContact,true);
     assert.equal(await db.followupConsentStatus(firstBot,followupContact),true);
     assert.equal(await db.claimFollowup(firstBot,followupContact,candidate.id),false,'reactivation does not reset the sent marker');
+
+    // Management API uses the same real database and runtime rows; never return secrets.
+    await db.initTeam();
+    await db.initCentralAccounts();
+    const store=db.management;
+    const ca=await store.createCompany(companyFields({name:'API A',slug:'api-company-a',status:'active'},{create:true}),'test-api');
+    const cb=await store.createCompany(companyFields({name:'API B',slug:'api-company-b'},{create:true}),'test-api');
+    assert.equal(typeof ca.id,'string');assert.equal(ca.fee_cents,0);
+    await assert.rejects(store.createCompany(companyFields({name:'Duplicate',slug:'api-company-a'},{create:true}),'test-api'),{code:'23505'});
+    assert.equal((await store.listCompanies(ca.id,'0',2)).length,1);
+    assert.equal(await store.company(cb.id,ca.id),null);
+    await assert.rejects(store.patchCompany(cb.id,ca.id,{name:'Cross'},'test-api'),{status:404});
+    assert.equal((await store.patchCompany(ca.id,ca.id,{fee_cents:1450},'test-api')).name,'API A');
+    const ba=await store.createBot(botFields({company_id:ca.id,name:'API bot A',user_limit:1},{create:true}),ca.id,'test-api');
+    const bb=await store.createBot(botFields({company_id:cb.id,name:'API bot B'},{create:true}),cb.id,'test-api');
+    assert.equal(ba.local_runtime,true);assert.equal(ba.desired_running,false);assert.equal(ba.allowed,true);
+    assert.equal(ba.token_hash,undefined);assert.equal(ba.runtime_qr,undefined);
+    assert.equal((await store.listBots(ca.id,cb.id,'0',10)).length,0);
+    assert.equal((await store.listBots(ca.id,null,'0',10,true))[0].id,ba.id);
+    await assert.rejects(store.createBot(botFields({company_id:cb.id,name:'Cross'},{create:true}),ca.id,'test-api'),{status:404});
+    await assert.rejects(store.patchBot(bb.id,ca.id,{enabled:false},'test-api'),{status:404});
+    assert.equal((await store.patchBot(ba.id,ca.id,{reply_limit:250},'test-api')).user_limit,1);
+    assert.equal((await store.patchSettings(ba.id,ca.id,settingsFields({prompt:'API prompt',conversation_settings:{voiceEnabled:true}}),'test-api',false)).prompt,'API prompt');
+    await assert.rejects(store.patchSettings(ba.id,ca.id,{ai_enabled:true},'test-api',false),{status:409});
+    const settings=await store.patchSettings(ba.id,ca.id,settingsFields({ai_enabled:true,conversation_settings:{documentAnalysisEnabled:true}}),'test-api',true);
+    assert.equal(settings.conversation_settings.voiceEnabled,true);assert.equal(settings.conversation_settings.documentAnalysisEnabled,true);assert.equal(settings.ai_secret,undefined);
+    assert.equal(await store.settings(bb.id,ca.id),null);
+    const pass=await hashPassword('disposable-api-password');
+    const apiOwner=await store.createAccount(ba.id,ca.id,{email:'api-owner@example.invalid',role:'owner'},pass,'test-api');
+    assert.equal(apiOwner.password_hash,undefined);
+    await assert.rejects(store.createAccount(ba.id,ca.id,{email:'second-owner@example.invalid',role:'owner'},pass,'test-api'),{status:409});
+    await store.createAccount(ba.id,ca.id,{email:'api-agent@example.invalid',role:'agent'},pass,'test-api');
+    await assert.rejects(store.createAccount(ba.id,ca.id,{email:'api-viewer@example.invalid',role:'viewer'},pass,'test-api'),{status:409});
+    assert.equal((await store.listAccounts(ba.id,ca.id,'',5)).length,2);
+    assert.equal(await store.account(ba.id,cb.id,apiOwner.email),null);
+    await assert.rejects(store.patchAccount(ba.id,ca.id,apiOwner.email,{role:'agent'},null,'test-api'),{status:409});
+    assert.equal((await store.patchAccount(ba.id,ca.id,'api-agent@example.invalid',{enabled:false},null,'test-api')).enabled,false);
+    const auditRows=await db.auditList();
+    assert.ok(auditRows.some(a=>a.actor==='api:test-api'&&a.action==='api.bot.create'&&a.target==='bot:'+ba.id));
+    assert.ok(!JSON.stringify(auditRows).includes(pass));
+    await db.trashChange('bot',ba.id,false);
+    assert.equal(await store.bot(ba.id,ca.id),null);
+    assert.equal(await store.account(ba.id,ca.id,apiOwner.email),null);
+    await assert.rejects(store.patchSettings(ba.id,ca.id,{prompt:'Hidden'},'test-api',true),{status:404});
 
   } finally {
     for (const id of ids) await bot.action(id, 'stop').catch(() => {});

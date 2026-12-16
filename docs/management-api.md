@@ -1,0 +1,112 @@
+# API REST administrativa de KNJ BOT CLOUD (v1)
+
+Integra la plataforma central con tu CRM, ERP, automatizaciones o panel externo.
+No sustituye la API histórica de lectura `/api/v1/contacts` ni el protocolo de bots externos `/control/v1/*`.
+Todas las rutas administrativas usan la misma base de datos, cuotas y runtime multi-bot que el panel.
+
+## Activación en Coolify
+
+1. Configura `SAAS_ADMIN_ENABLED=true` y `MASTER_ENCRYPTION_KEY` según el README.
+2. Genera un token aleatorio de 32 bytes y su SHA-256 en una terminal privada:
+
+   ```bash
+   TOKEN=$(openssl rand -hex 32)
+   TOKEN_HASH=$(printf '%s' "$TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+   printf 'Token del cliente (guardar en gestor de secretos): %s\n' "$TOKEN"
+   printf 'Hash para Coolify: %s\n' "$TOKEN_HASH"
+   ```
+
+3. En las variables de entorno del servicio central, crea `SAAS_MANAGEMENT_API_KEYS` como valor secreto. Pega un arreglo JSON; reemplaza `HASH_SHA256_DE_64_HEX` por el hash real. El ejemplo concede todos los permisos a una clave de administración central. Para una integración normal, concede solo los permisos necesarios.
+
+   ```json
+   [
+     {
+       "id": "integracion-admin",
+       "token_hash": "HASH_SHA256_DE_64_HEX",
+       "scopes": [
+         "companies:read", "companies:write",
+         "bots:read", "bots:write",
+         "settings:read", "settings:write",
+         "instances:read", "instances:write", "instances:qr",
+         "accounts:read", "accounts:write"
+       ]
+     }
+   ]
+   ```
+
+4. Redespliega. La API queda desactivada si no hay claves válidas. La aplicación almacena únicamente los hashes configurados; el token original se conserva en el sistema cliente. Para revocar o rotar una clave, modifica/elimina su entrada en Coolify y vuelve a desplegar.
+5. Usa el dominio HTTPS del **servicio de KNJ BOT CLOUD**, no el puerto 8000 del panel Coolify. El puerto interno de la aplicación debe permanecer privado, detrás del proxy de Coolify, que establece la cabecera `X-Forwarded-Proto`. Se permiten solicitudes directas HTTP únicamente desde loopback para pruebas locales. No publiques el puerto interno ni confíes en cabeceras de proxy de clientes externos.
+
+### Permisos e aislamiento
+
+Cada clave admite un `id` único, un hash único y una lista explícita de permisos. Añade `"company_id":"123"` para limitarla a una empresa existente. Una clave limitada no puede crear empresas ni ver o modificar registros de otras empresas; sí puede crear bots dentro de la suya si tiene el permiso. No reutilices `API_TOKEN` ni los tokens de vinculación de bots externos.
+
+Los permisos de QR y de usuarios son independientes de lectura/escritura general. Un QR permite vincular una cuenta de WhatsApp: solo dale acceso a operadores autorizados, no lo guardes ni lo publiques. Las contraseñas de cuentas se reciben exclusivamente por HTTPS y se guardan con hash scrypt; nunca aparecen en respuestas. Las escrituras en base de datos y sus registros de auditoría comparten una transacción. Las solicitudes de acciones de instancia y las lecturas de QR disponible se auditan antes de ejecutarlas.
+
+## Endpoints
+
+Base: `https://TU-DOMINIO/api/v1/admin`. Cabecera: `Authorization: Bearer <TOKEN>` y, para POST/PATCH, `Content-Type: application/json`.
+
+| Método / ruta relativa | Permiso | Descripción |
+|---|---|---|
+| GET / | Cualquier clave | Identificador, ámbito, permisos |
+| GET /openapi.json | Cualquier clave | OpenAPI 3.1 importable en Postman |
+| GET /companies | companies:read | Listar empresas |
+| POST /companies | companies:write (global) | Crear empresa |
+| GET /companies/{id} | companies:read | Consultar empresa |
+| PATCH /companies/{id} | companies:write | Editar plan, estado, nombre, slug, correo, cuota |
+| GET /bots | bots:read | Listar bots, opcional `company_id` |
+| POST /bots | bots:write | Crear bot local, sin iniciar la sesión |
+| GET /bots/{id} | bots:read | Consultar bot y límites |
+| PATCH /bots/{id} | bots:write | Editar bot, límites, vencimiento y habilitación |
+| GET/PATCH /bots/{id}/settings | settings:read / settings:write | Prompt, IA y ajustes de conversación |
+| GET/POST /bots/{id}/accounts | accounts:read / accounts:write | Listar/crear usuarios de acceso |
+| GET/PATCH /bots/{id}/accounts/{email} | accounts:read / accounts:write | Consultar/editar cuenta, contraseña y habilitación |
+| GET /instances | instances:read | Listar instancias locales |
+| GET /instances/{id} | instances:read | Estado observado y disponibilidad de QR |
+| POST /instances/{id}/actions | instances:write | Iniciar, detener, reiniciar, revincular |
+| GET /instances/{id}/qr | instances:qr | QR actual, JSON o PNG |
+
+Los identificadores se devuelven como cadenas decimales para evitar pérdida de precisión. `PATCH` modifica únicamente los campos enviados; se rechazan campos desconocidos. Las listas usan `?limit=50&after=ID`, hasta 100 registros; cuentas usan correo como cursor. Responden con `pagination.next_after` (null al final). Los recursos borrados desde el panel se excluyen. No hay DELETE o borrado permanente mediante esta API. Para suspender, usa cambios de estado/habilitación y para finalizar una sesión usa stop. No se gestionan contenedores Docker por API: cada instancia es una sesión lógica de WhatsApp existente en la plataforma.
+
+## Ejemplo de alta y vinculación
+
+En una terminal segura exporta el token original y la URL de tu plataforma; el hash no funciona como token de cliente. Los IDs de los ejemplos son ilustrativos: utiliza los IDs reales de las respuestas.
+
+```bash
+BASE='https://TU-DOMINIO/api/v1/admin'
+# TOKEN debe venir de tu gestor de secretos. No pegarlo en scripts versionados.
+curl -sS "$BASE" -H "Authorization: Bearer $TOKEN"
+curl -sS -X POST "$BASE/companies" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"Mi empresa","slug":"mi-empresa","plan":"pro","status":"active","currency":"USD","fee_cents":3000,"email":"admin@example.com"}'
+
+curl -sS -X POST "$BASE/bots" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"company_id":"123","name":"Asistente principal","reply_limit":1000,"user_limit":2,"expires":null}'
+
+curl -sS -X PATCH "$BASE/bots/456/settings" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"prompt":"Eres el asistente de mi empresa.","ai_enabled":true,"conversation_settings":{"memoryEnabled":true,"documentAnalysisEnabled":true}}'
+
+curl -sS -X POST "$BASE/instances/456/actions" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"action":"start"}'
+
+curl -sS "$BASE/instances/456" -H "Authorization: Bearer $TOKEN"
+curl -sS "$BASE/instances/456/qr" -H "Authorization: Bearer $TOKEN"
+```
+
+Las acciones responden HTTP 202: la operación fue solicitada, **no confirma la conexión**. Consulta el estado cada 3 segundos y muestra el QR si existe. En JSON `data.qr` es el contenido efímero para generar el código en tu interfaz, o null si todavía no está disponible. Para mostrar la imagen directamente, solicita `/instances/456/qr?format=png` con el mismo encabezado; devuelve PNG o 409 si el QR no está disponible. No guardes el QR en disco, logs o cachés. El usuario debe escanearlo en WhatsApp → Dispositivos vinculados. No es posible saltarse este paso. Para revincular, usa `{"action":"relink","confirm":true}` únicamente con la sesión desconectada del teléfono; el motor limpia sus credenciales anteriores. El plan, el vencimiento y la capacidad del runtime siguen aplicándose.
+
+### Campos y reglas
+
+- Empresa: `name`, `slug` requeridos al crear. `plan` (starter, pro, enterprise; starter por defecto), `status` (trial, active, past_due, suspended, cancelled; trial por defecto), `currency` (USD/UYU; USD por defecto), `fee_cents` entero en centavos, `email` opcional.
+- Bot: `company_id` y `name` requeridos al crear. `reply_limit` (0 a 999999999, valor inicial 1000), `user_limit` (0 a 99999, inicial 2), `expires` fecha YYYY-MM-DD o null, `enabled` booleano. No se puede cambiar el propietario empresarial de un bot mediante PATCH. Instancias externas antiguas se pueden consultar, pero sus QR/ajustes locales no están disponibles.
+- Ajustes: `prompt` hasta 4000 caracteres, `ai_enabled` booleano (requiere una clave central para activar), `conversation_settings` admite `batchSeconds` (0–10), `voiceEnabled`, `voiceOnlyAudio`, `voice`, `voiceSpeed` (0.65–1.25), `memoryEnabled`, `documentAnalysisEnabled`, `followupEnabled`, `followupConsentDefault` y `followupHours` (24–168). El análisis sigue sujeto a configuración global de documentos. No actives el consentimiento por defecto sin autorización previa de todos los contactos; las bajas individuales prevalecen.
+- Usuario: `email`, `role` (owner/agent/viewer), `password` (16–256 caracteres) al crear; PATCH acepta estos campos y `enabled`. Escapa el correo en la URL (por ejemplo `admin%40example.com`). El titular no puede ser degradado de rol. Solo un titular activo, más los usuarios incluidos en el plan. Una actualización invalida sesiones y tickets anteriores. Usa una conexión privada para enviar las contraseñas sin incluirlas en historial/comandos registrados.
+
+## Respuestas y límites
+
+`200` consulta o edición, `201` creación con Location, `202` acción de instancia aceptada. Errores JSON: `{"error":{"code":"not_found","message":"Recurso no encontrado."},"request_id":"..."}`. Códigos: 400 validación, 401 autenticación, 403 permisos/HTTPS, 404 no existe o está fuera del ámbito, 405 método, 409 conflicto, 413 cuerpo superior a 32 KiB, 415 tipo de contenido, 429 límite, 503 disponibilidad. Las respuestas no se cachean. Hay 120 solicitudes por minuto por clave, dos simultáneas por clave y cuatro simultáneas en el proceso. Una configuración admite hasta 32 claves; rotar/revocar requiere redeploy. Los límites son por proceso, no distribuidos.
+Las creaciones POST no son idempotentes (la empresa tiene slug único; bots pueden compartir nombre); verifica la respuesta y el recurso antes de reintentar una creación tras un timeout.

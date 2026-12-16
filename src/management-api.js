@@ -1,0 +1,229 @@
+import {createHash,timingSafeEqual,randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {hashPassword} from './access.js';
+import {ManagementError,invalid,missing,conflict,identifier,object,companyFields,botFields,settingsFields,accountFields,email} from './management-api-validation.js';
+
+const prefix='/api/v1/admin';
+export const managementScopes=Object.freeze(['companies:read','companies:write','bots:read','bots:write','settings:read','settings:write','instances:read','instances:write','instances:qr','accounts:read','accounts:write']);
+const sha=value=>createHash('sha256').update(value).digest();
+const hex64=/^[a-f0-9]{64}$/;
+const limitBytes=32768;
+const unauthorized=()=>new ManagementError(401,'unauthorized','Se requiere un token Bearer válido.');
+const forbidden=()=>new ManagementError(403,'forbidden','La clave no tiene permiso para esta operación.');
+const unavailable=()=>new ManagementError(503,'unavailable','Servicio temporalmente no disponible.');
+const limited=()=>new ManagementError(429,'rate_limited','Demasiadas solicitudes; vuelve a intentar.');
+export function parseManagementKeys(raw){
+  if(!raw)return [];
+  const list=JSON.parse(raw);
+  if(!Array.isArray(list)||list.length>32)throw Error('Invalid API key configuration');
+  const ids=new Set(),hashes=new Set();
+  return list.map(k=>{
+    object(k,['id','token_hash','scopes','company_id']);
+    if(typeof k.id!=='string'||!/^[a-zA-Z0-9_-]{1,40}$/.test(k.id)||ids.has(k.id)||typeof k.token_hash!=='string'||!hex64.test(k.token_hash)||hashes.has(k.token_hash)||!Array.isArray(k.scopes)||!k.scopes.length||k.scopes.some(s=>!managementScopes.includes(s)))throw Error('Invalid API key configuration');
+    const scope=k.company_id==null?null:identifier(k.company_id);
+    ids.add(k.id);hashes.add(k.token_hash);
+    return {id:k.id,hash:Buffer.from(k.token_hash,'hex'),scopes:new Set(k.scopes),company_id:scope};
+  });
+}
+function authenticate(header,keys){
+  if(typeof header!=='string'||!/^Bearer [a-f0-9]{64}$/.test(header))throw unauthorized();
+  const digest=sha(header.slice(7));
+  let match=null;
+  for(const key of keys)if(timingSafeEqual(digest,key.hash))match=key;
+  if(!match)throw unauthorized();
+  return match;
+}
+function requireScope(key,scope){if(!key.scopes.has(scope))throw forbidden()}
+function method(req,res,allowed){
+  if(!allowed.includes(req.method)){
+    res.setHeader('Allow',allowed.join(', '));
+    throw new ManagementError(405,'method_not_allowed','Método no permitido.');
+  }
+}
+function query(url,allowed=[]){
+  for(const [k] of url.searchParams)if(!allowed.includes(k)||url.searchParams.getAll(k).length!==1)throw invalid('Parámetro de consulta inválido: '+k+'.');
+  return url.searchParams;
+}
+function pagination(params,{account=false}={}){
+  const raw=params.get('limit')??'50';
+  if(!/^\d{1,3}$/.test(raw)||Number(raw)<1||Number(raw)>100)throw invalid('limit debe estar entre 1 y 100.');
+  const cursor=params.get('after');
+  return {limit:Number(raw),after:account?(cursor===null?'':email(cursor)):(cursor===null?'0':identifier(cursor,{zero:true}))};
+}
+function page(rows,limit,key='id'){
+  const data=rows.slice(0,limit);
+  return {data,pagination:{next_after:rows.length>limit?data.at(-1)[key]:null}};
+}
+function decodePart(value){try{return decodeURIComponent(value)}catch{throw invalid('Ruta inválida.')}}
+function readJson(req){
+  if(!/^application\/json(?:\s*;[^\r\n]*)?$/i.test(req.headers['content-type']||'')||(req.headers['content-encoding']&&req.headers['content-encoding']!=='identity'))throw new ManagementError(415,'unsupported_media_type','Usa Content-Type: application/json sin compresión.');
+  if(Number(req.headers['content-length']||0)>limitBytes)throw new ManagementError(413,'payload_too_large','Máximo 32 KiB por solicitud.');
+  return new Promise((resolve,reject)=>{
+    let size=0;const chunks=[];
+    const cleanup=()=>{clearTimeout(timer);req.off('data',data);req.off('end',end);req.off('error',error);req.off('aborted',error)};
+    const finish=(e,v)=>{cleanup();if(e){req.resume();reject(e)}else resolve(v)};
+    const data=chunk=>{size+=chunk.length;if(size>limitBytes)return finish(new ManagementError(413,'payload_too_large','Máximo 32 KiB por solicitud.'));chunks.push(chunk)};
+    const end=()=>{try{finish(null,JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))))}catch{finish(invalid('JSON inválido.'))}};
+    const error=()=>finish(invalid('Solicitud incompleta.'));
+    const timer=setTimeout(()=>finish(new ManagementError(408,'request_timeout','Tiempo de solicitud agotado.')),10000);
+    timer.unref();
+    req.on('data',data);req.once('end',end);req.once('error',error);req.once('aborted',error);
+  });
+}
+const headers={'Cache-Control':'no-store, max-age=0','Pragma':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
+async function defaultQr(qr){const mod=await import('qrcode');const lib=mod.default||mod;return lib.toBuffer(qr,{type:'png',width:360,margin:4,errorCorrectionLevel:'M'})}
+function instanceState(b,v){return {id:b.id,company_id:b.company_id,name:b.name,enabled:b.enabled,allowed:b.allowed,desired_running:b.desired_running,status:v.status,qr_available:!!(b.allowed&&b.desired_running&&v.qr),ai_configured:!!v.configured,document_analysis_enabled:!!v.documentAnalysisEnabled,document_platform_enabled:!!v.documentPlatformEnabled}}
+function safeError(error){
+  if(error instanceof ManagementError)return error;
+  if(error?.code==='23505')return conflict('El identificador o correo ya existe.');
+  if(error?.code==='23503')return conflict('El recurso relacionado no está disponible.');
+  console.error('Management API request failed',typeof error?.code==='string'&&/^[A-Z0-9_]{1,30}$/.test(error.code)?error.code:'internal');
+  return new ManagementError(500,'internal_error','No se pudo completar la operación.');
+}
+export function createManagementApi({env=process.env,ready,getStore,runtime,aiAvailable=()=>false,renderQr=defaultQr,now=Date.now}={}){
+  let keys=[];
+  try{keys=parseManagementKeys(env.SAAS_MANAGEMENT_API_KEYS)}catch{console.error('Management API configuration invalid; API disabled')}
+  const usage=new Map();let active=0;
+  const acquire=key=>{
+    const time=now(),current=usage.get(key.id)||{start:time,count:0,active:0};
+    if(time-current.start>=60000){current.start=time;current.count=0}
+    if(current.count>=120||current.active>=2||active>=4)throw limited();
+    current.count++;current.active++;active++;usage.set(key.id,current);
+    return ()=>{current.active--;active--};
+  };
+  const getInstance=async(store,id,scope)=>{
+    const b=await store.bot(id,scope);
+    if(!b?.local_runtime)throw missing();
+    if(!runtime?.ready())throw unavailable();
+    const v=await runtime.view(id);
+    if(!v)throw missing();
+    return {b,v};
+  };
+  return {async handle(req,res,path){
+    if(path!==prefix&&!path.startsWith(prefix+'/'))return false;
+    const requestId=randomUUID();
+    for(const [k,v] of Object.entries(headers))res.setHeader(k,v);
+    res.setHeader('X-Request-Id',requestId);
+    const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));return true};
+    const result=(status,data)=>json(status,{data});
+    let release;
+    try{
+      if(env.SAAS_ADMIN_ENABLED!=='true'||!keys.length)throw missing();
+      // Coolify terminates TLS. Only trust the forwarded scheme on the private proxy network;
+      // never publish the application port directly. Loopback supports local health/testing.
+      const forwarded=req.headers['x-forwarded-proto'];
+      const loopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+      if(forwarded!==undefined?forwarded!=='https':!req.socket.encrypted&&!loopback)throw new ManagementError(403,'https_required','Usa HTTPS para la API administrativa.');
+      const key=authenticate(req.headers.authorization,keys);release=acquire(key);
+      const scope=key.company_id,actor=key.id,url=new URL(req.url,'http://localhost');
+      const parts=path===prefix||path===prefix+'/'?[]:path.slice(prefix.length+1).split('/');
+      if(!parts.length){
+        method(req,res,['GET']);query(url);
+        return result(200,{version:'v1',key_id:actor,company_id:scope,scopes:[...key.scopes],documentation:prefix+'/openapi.json'});
+      }
+      if(parts.length===1&&parts[0]==='openapi.json'){
+        method(req,res,['GET']);query(url);
+        return json(200,JSON.parse(readFileSync(new URL('./management-openapi.json',import.meta.url),'utf8')));
+      }
+      if(!ready?.())throw unavailable();
+      const store=getStore?.();if(!store)throw unavailable();
+      const [resource,rawId,sub,extra]=parts;
+      if(!['companies','bots','instances'].includes(resource))throw missing();
+      if(parts.length===1){
+        const allowed=resource==='instances'?['GET']:['GET','POST'];
+        method(req,res,allowed);
+        const suffix=req.method==='GET'?'read':'write';requireScope(key,resource+':'+suffix);
+        if(req.method==='GET'){
+          const params=query(url,resource==='companies'?['after','limit']:['after','limit','company_id']);
+          const {after,limit}=pagination(params);
+          const filter=params.has('company_id')?identifier(params.get('company_id')):null;
+          const rows=resource==='companies'?await store.listCompanies(scope,after,limit+1):await store.listBots(scope,filter,after,limit+1,resource==='instances');
+          return json(200,page(rows,limit));
+        }
+        query(url);
+        if(resource==='companies'){
+          if(scope!==null)throw forbidden();
+          const data=await store.createCompany(companyFields(await readJson(req),{create:true}),actor);
+          res.setHeader('Location',prefix+'/companies/'+data.id);return result(201,data);
+        }
+        const fields=botFields(await readJson(req),{create:true});
+        if(scope!==null&&fields.company_id!==scope)throw missing();
+        const data=await store.createBot(fields,scope,actor);
+        res.setHeader('Location',prefix+'/bots/'+data.id);return result(201,data);
+      }
+      const id=identifier(rawId);
+      if(parts.length===2&&['companies','bots'].includes(resource)){
+        method(req,res,['GET','PATCH']);query(url);
+        requireScope(key,resource+':'+(req.method==='GET'?'read':'write'));
+        if(req.method==='GET'){
+          const data=await (resource==='companies'?store.company(id,scope):store.bot(id,scope));if(!data)throw missing();
+          return result(200,data);
+        }
+        const raw=await readJson(req);
+        const data=resource==='companies'?await store.patchCompany(id,scope,companyFields(raw),actor):await store.patchBot(id,scope,botFields(raw),actor);
+        return result(200,data);
+      }
+      if(resource==='bots'&&sub==='settings'&&parts.length===3){
+        method(req,res,['GET','PATCH']);query(url);
+        requireScope(key,'settings:'+(req.method==='GET'?'read':'write'));
+        const data=req.method==='GET'?await store.settings(id,scope):await store.patchSettings(id,scope,settingsFields(await readJson(req)),actor,!!aiAvailable());
+        if(!data)throw missing();return result(200,data);
+      }
+      if(resource==='bots'&&sub==='accounts'&&parts.length===3){
+        method(req,res,['GET','POST']);requireScope(key,'accounts:'+(req.method==='GET'?'read':'write'));
+        if(req.method==='GET'){
+          const {after,limit}=pagination(query(url,['after','limit']),{account:true});
+          return json(200,page(await store.listAccounts(id,scope,after,limit+1),limit,'email'));
+        }
+        query(url);const b=await store.bot(id,scope);if(!b)throw missing();
+        const {password,...fields}=accountFields(await readJson(req),{create:true});
+        const data=await store.createAccount(id,scope,fields,await hashPassword(password),actor);
+        res.setHeader('Location',prefix+'/bots/'+id+'/accounts/'+encodeURIComponent(data.email));return result(201,data);
+      }
+      if(resource==='bots'&&sub==='accounts'&&parts.length===4){
+        method(req,res,['GET','PATCH']);query(url);requireScope(key,'accounts:'+(req.method==='GET'?'read':'write'));
+        const previous=email(decodePart(extra));
+        if(req.method==='GET'){const data=await store.account(id,scope,previous);if(!data)throw missing();return result(200,data)}
+        if(!await store.bot(id,scope))throw missing();
+        const {password,...fields}=accountFields(await readJson(req));
+        return result(200,await store.patchAccount(id,scope,previous,fields,password===undefined?null:await hashPassword(password),actor));
+      }
+      if(resource==='instances'&&parts.length===2){
+        method(req,res,['GET']);query(url);requireScope(key,'instances:read');
+        const {b,v}=await getInstance(store,id,scope);return result(200,instanceState(b,v));
+      }
+      if(resource==='instances'&&sub==='qr'&&parts.length===3){
+        method(req,res,['GET']);requireScope(key,'instances:qr');
+        const format=query(url,['format']).get('format')??'json';if(!['json','png'].includes(format))throw invalid('Formato QR inválido.');
+        const {b,v}=await getInstance(store,id,scope);
+        const qr=b.allowed&&b.desired_running&&v.qr?v.qr:null;
+        if(qr)await store.audit(actor,'instance.qr.read','bot:'+id);
+        if(format==='png'){
+          if(!qr)throw conflict('El QR todavía no está disponible.');
+          const png=await renderQr(qr);res.writeHead(200,{'Content-Type':'image/png'});res.end(png);return true;
+        }
+        return result(200,{id,status:v.status,qr,poll_after_seconds:3});
+      }
+      if(resource==='instances'&&sub==='actions'&&parts.length===3){
+        method(req,res,['POST']);query(url);requireScope(key,'instances:write');
+        const raw=object(await readJson(req),['action','confirm']);
+        if(!['start','stop','restart','relink'].includes(raw.action)||(Object.hasOwn(raw,'confirm')&&typeof raw.confirm!=='boolean'))throw invalid('Acción de instancia inválida.');
+        if(raw.action==='relink'&&raw.confirm!==true)throw invalid('Para revincular, envía confirm: true.');
+        const {b,v}=await getInstance(store,id,scope);
+        if(raw.action!=='stop'&&!b.allowed)throw conflict('El bot está suspendido, vencido o su empresa no está activa.');
+        if(raw.action==='relink'&&v.status==='connected')throw conflict('Desvincula primero desde WhatsApp en el teléfono.');
+        await store.audit(actor,'instance.'+raw.action+'.requested','bot:'+id);
+        try{await runtime.action(id,raw.action)}catch(e){
+          if(['Connection operation in progress','Disconnect WhatsApp from your phone first'].includes(e?.message))throw conflict('La instancia está ocupada o sigue conectada.');
+          throw unavailable();
+        }
+        // Request was accepted; the socket state is asynchronous, so do not claim a connection.
+        return result(202,{id,action:raw.action,accepted:true,status_url:prefix+'/instances/'+id});
+      }
+      throw missing();
+    }catch(e){
+      const err=safeError(e);if(err.status===401)res.setHeader('WWW-Authenticate','Bearer');if(err.status===429)res.setHeader('Retry-After','60');
+      return json(err.status,{error:{code:err.code,message:err.message},request_id:requestId});
+    }finally{release?.()}
+  }};
+}

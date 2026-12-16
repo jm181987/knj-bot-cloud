@@ -1,3 +1,4 @@
+import {createManagementStore} from './management-api-store.js';
 import {attachmentLimit,safeAttachmentName,inlineAttachmentMime} from './chat-attachments.js';
 import {canonicalJid} from './identity.js';
 import {searchRuntimeMessages} from './chat-search.js';
@@ -24,6 +25,7 @@ export function createDatabase(url=process.env.DATABASE_URL){
   const pool=new Pool({connectionString:parsed.toString(),ssl:{rejectUnauthorized:mode==='verify-full',...(ca?{ca}:{})},max:4,connectionTimeoutMillis:5000,idleTimeoutMillis:30000,statement_timeout:10000});
   pool.on('error',()=>console.error('Database idle connection error'));
   return {
+    management:createManagementStore(pool),
     async init(){
       await pool.query(`CREATE TABLE IF NOT EXISTS public.knj_bot_messages (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
