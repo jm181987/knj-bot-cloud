@@ -129,6 +129,21 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     const [otherTenant]=await db.runtimeChat(ids[1],contact);
     assert.equal(otherTenant.own_reaction,null);
     assert.equal(otherTenant.contact_reaction,null);
+    // Out-of-order quote sync: the reference survives even before the original arrives.
+    const quoteContact='987654321@lid';
+    await db.runtimeMessage(ids[0],quoteContact,'reply','in','Respuesta');
+    await db.runtimeSaveQuoteReference(ids[0],quoteContact,'reply','in',{external:'original',preview:'Texto recibido en la cita'});
+    await db.runtimeMessage(ids[1],quoteContact,'original','out','Mensaje de otra empresa');
+    await db.runtimeMessage(ids[0],'55555@lid','original','in','Mensaje de otro contacto');
+    let quoteRow=(await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply');
+    assert.equal(quoteRow.quoted_preview,'Texto recibido en la cita');
+    assert.equal(quoteRow.resolved_quoted_message_id,null);
+    await db.runtimeMessage(ids[0],quoteContact,'original','out','Mensaje original');
+    quoteRow=(await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply');
+    assert.ok(quoteRow.resolved_quoted_message_id);
+    assert.equal(quoteRow.quoted_body,'Mensaje original');
+    assert.equal(quoteRow.quoted_direction,'out');
+
 
     await db.runtimeSetManual(ids[0], contact, true);
     assert.equal(await db.runtimeManual(ids[0], contact), true);
