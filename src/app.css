@@ -542,3 +542,24 @@ label input[type=checkbox],label input[type=radio]{flex:0 0 auto;margin:0}
 .wa-starred-panel [data-starred-more]{min-height:36px;font-size:.8rem;padding:.3rem}
 .wa-mark-flash{outline:2px solid var(--accent);outline-offset:2px}
 @media(max-width:700px){.tenant-chat-header .wa-starred-toggle{width:44px;min-height:44px;flex-basis:44px}.wa-pinned-preview,.tenant-thread .wa-pin-remove,.wa-starred-head button,.tenant-thread .wa-starred-remove{min-height:44px}.wa-starred-list{max-height:24dvh}}
+
+/* Camera capture, integrated with the existing attachment composer. */
+.tenant-inbox .tenant-attachment-tools>[data-camera]{display:inline-grid;place-items:center}
+.wa-camera-dialog{position:fixed;inset:0;margin:auto;width:min(94vw,34rem);inline-size:min(94vw,34rem);max-width:94vw;max-inline-size:94vw;height:fit-content;block-size:fit-content;max-height:94dvh;max-block-size:94dvh;overflow:auto;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:1rem;padding:.85rem;box-sizing:border-box}
+.wa-camera-dialog::backdrop{background:#0a0d16b8}
+.wa-camera-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.65rem}
+.wa-camera-head h2{font-size:1.1rem;margin:0}
+.wa-camera-dialog .wa-camera-head button{width:38px;min-height:38px;padding:0;font-size:1.35rem;flex:none}
+.wa-camera-stage{position:relative;background:#111827;border-radius:.7rem;overflow:hidden;display:grid;place-items:center;min-height:9rem;max-height:51dvh}
+.wa-camera-stage video{display:block;width:100%;max-height:51dvh;aspect-ratio:4/3;object-fit:contain}
+.wa-camera-stage [data-camera-indicator]{position:absolute;top:.6rem;left:.6rem;padding:.2rem .45rem;background:#a71924;color:#fff;border-radius:.35rem;font-size:.72rem;font-weight:700;margin:0}
+.wa-camera-modes{display:grid;grid-template-columns:1fr 1fr;gap:.35rem;margin-top:.6rem}
+.wa-camera-dialog .wa-camera-modes button{width:100%;min-height:42px}
+.wa-camera-modes button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--surface-alt)}
+.wa-camera-actions{display:grid;grid-template-columns:44px minmax(0,1fr);gap:.4rem;margin-top:.55rem}
+.wa-camera-dialog .wa-camera-actions button{width:100%;min-height:44px}
+.wa-camera-dialog [data-camera-native]{grid-column:1 / -1;font-size:.8rem}
+.wa-camera-dialog [data-camera-flip]{padding:0;font-size:1.3rem}
+.wa-camera-dialog [data-camera-shutter].is-recording{background:var(--danger);color:white;border-color:var(--danger)}
+.wa-camera-status{font-size:.8rem;line-height:1.35;color:var(--muted);margin:.6rem 0 0}
+@media(max-width:520px){.wa-camera-dialog{width:min(94vw,32rem);inline-size:min(94vw,32rem);padding:.6rem}.wa-camera-stage video{max-height:44dvh}.wa-camera-stage{max-height:44dvh}}

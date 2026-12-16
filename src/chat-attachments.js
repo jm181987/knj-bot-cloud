@@ -23,11 +23,11 @@ export async function readChatAttachment(req){
  for await(const chunk of req){size+=chunk.length;if(size>requestLimit)throw fail('attachment_too_large');chunks.push(Buffer.from(chunk))}
  let form;
  try{form=await new Response(Buffer.concat(chunks),{headers:{'content-type':type}}).formData()}catch{throw fail('invalid_attachment')}
- const file=form.get('file'),caption=form.get('body')??'',voice=form.get('voice')==='1',audioMode=form.get('audioMode')??'mp3',quoteId=form.get('quoteId');
+ const file=form.get('file'),caption=form.get('body')??'',voice=form.get('voice')==='1',audioMode=form.get('audioMode')??'mp3',quoteId=form.get('quoteId'),capture=form.get('capture');
  if(form.getAll('quoteId').length>1||(quoteId!==null&&(typeof quoteId!=='string'||!/^\d{1,19}$/.test(quoteId)||BigInt(quoteId)<1n||BigInt(quoteId)>9223372036854775807n)))throw fail('invalid_chat');
- if(!audioModes.has(audioMode)||form.getAll('audioMode').length>1||form.getAll('file').length!==1||!file||typeof file.arrayBuffer!=='function'||!file.size||typeof caption!=='string'||caption.length>1000)throw fail('invalid_attachment');
+ if((capture!==null&&(!['photo','video'].includes(capture)||voice))||form.getAll('capture').length>1||!audioModes.has(audioMode)||form.getAll('audioMode').length>1||form.getAll('file').length!==1||!file||typeof file.arrayBuffer!=='function'||!file.size||typeof caption!=='string'||caption.length>1000)throw fail('invalid_attachment');
  if(file.size>(voice?voiceLimit:attachmentLimit))throw fail('attachment_too_large');
- return {bytes:Buffer.from(await file.arrayBuffer()),name:safeAttachmentName(file.name),mime:mimeOf(file.type),caption:caption.trim(),voice,audioMode,...(quoteId!==null?{quoteId}:{})};
+ return {bytes:Buffer.from(await file.arrayBuffer()),name:safeAttachmentName(file.name),mime:mimeOf(file.type),caption:caption.trim(),voice,audioMode,...(capture!==null?{capture}:{}),...(quoteId!==null?{quoteId}:{})};
 }
 
 const exec=promisify(execFile);
@@ -56,11 +56,40 @@ function voiceFormat(bytes){
  throw fail('invalid_voice');
 }
 
-export async function prepareChatAttachment(input,{convert=encodeVoice}={}){
- const {bytes,voice=false,audioMode='mp3'}=input||{},name=safeAttachmentName(input?.name),caption=String(input?.caption||'').trim(),mime=mimeOf(input?.mime);
- if(!audioModes.has(audioMode)||!Buffer.isBuffer(bytes)||!bytes.length||caption.length>1000)throw fail('invalid_attachment');
+// Camera recordings are normalized to H.264/AAC MP4, including WebM/MOV/HEVC inputs.
+function videoFormat(bytes){
+ if(bytes.subarray(0,4).equals(Buffer.from([0x1a,0x45,0xdf,0xa3])))return 'matroska';
+ if(bytes.length>12&&bytes.subarray(4,8).toString()==='ftyp')return 'mov';
+ throw fail('invalid_video');
+}
+export async function encodeCameraVideo(bytes,{run=exec,maxSeconds=120}={}){
+ if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>attachmentLimit)throw fail('invalid_video');
+ const format=videoFormat(bytes),dir=await mkdtemp(join(tmpdir(),'knj-chat-video-'));
+ try{
+  const input=join(dir,'input'),output=join(dir,'video.mp4');
+  await writeFile(input,bytes,{mode:0o600});
+  const {stdout:sourceProbe}=await run('ffprobe',['-v','error','-protocol_whitelist','file,pipe','-f',format,'-select_streams','v:0','-show_entries','stream=width,height:format=duration','-of','json',input],{timeout:5000,maxBuffer:65536});
+  const source=JSON.parse(sourceProbe),dimensions=source.streams?.[0],sourceDuration=Number(source.format?.duration);
+  if(!dimensions||!Number.isInteger(dimensions.width)||!Number.isInteger(dimensions.height)||dimensions.width<2||dimensions.height<2||dimensions.width>4096||dimensions.height>4096||dimensions.width*dimensions.height>16777216||Number.isFinite(sourceDuration)&&sourceDuration>maxSeconds+0.12)throw fail('invalid_video');
+  // Bound time, resolution, streams, protocols and encoder CPU. Do not pass URLs to FFmpeg.
+  await run('ffmpeg',['-nostdin','-v','error','-threads','1','-filter_threads','1','-protocol_whitelist','file,pipe','-f',format,'-i',input,
+   '-map','0:v:0','-map','0:a:0?','-map_metadata','-1','-map_chapters','-1','-t',String(maxSeconds+1),
+   '-vf',"scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+   '-c:v','libx264','-threads','1','-preset','veryfast','-pix_fmt','yuv420p','-r','30','-b:v','800k','-maxrate','900k','-bufsize','1800k',
+   '-c:a','aac','-b:a','96k','-ac','2','-ar','44100','-movflags','+faststart','-fs',String(attachmentLimit),'-f','mp4',output],{timeout:60000,maxBuffer:65536});
+  const result=await readFile(output);
+  if(result.length<32||result.length>=attachmentLimit-65536||result.subarray(4,8).toString()!=='ftyp')throw fail('invalid_video');
+  const {stdout}=await run('ffprobe',['-v','error','-protocol_whitelist','file,pipe','-f','mov','-show_entries','stream=codec_type,codec_name,width,height:format=duration','-of','json',output],{timeout:5000,maxBuffer:65536});
+  const info=JSON.parse(stdout),video=info.streams?.find(s=>s.codec_type==='video'),audio=info.streams?.find(s=>s.codec_type==='audio'),duration=Number(info.format?.duration);
+  if(video?.codec_name!=='h264'||video.width<2||video.height<2||video.width>1280||video.height>1280||(audio&&audio.codec_name!=='aac')||!Number.isFinite(duration)||duration<0.03||duration>maxSeconds+0.12)throw fail('invalid_video');
+  return result;
+ }catch{throw fail('invalid_video')}finally{await rm(dir,{recursive:true,force:true})}
+}
+export async function prepareChatAttachment(input,{convert=encodeVoice,convertVideo=encodeCameraVideo}={}){
+ const {bytes,voice=false,audioMode='mp3',capture=null}=input||{},name=safeAttachmentName(input?.name),caption=String(input?.caption||'').trim(),mime=mimeOf(input?.mime);
+ if((capture!==null&&(!['photo','video'].includes(capture)||voice))||!audioModes.has(audioMode)||!Buffer.isBuffer(bytes)||!bytes.length||caption.length>1000)throw fail('invalid_attachment');
  if(bytes.length>(voice?voiceLimit:attachmentLimit))throw fail('attachment_too_large');
- if(voice||mime.startsWith('audio/')){
+ if(capture===null&&(voice||mime.startsWith('audio/'))){
   if(caption)throw fail('voice_caption');
   voiceFormat(bytes);
   const ptt=audioMode==='ptt',document=audioMode==='document',format=ptt?'ogg':'mp3';
@@ -72,6 +101,14 @@ export async function prepareChatAttachment(input,{convert=encodeVoice}={}){
  const jpeg=bytes.length>3&&bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff;
  const png=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
  const mp4=bytes.length>12&&bytes.subarray(4,8).toString()==='ftyp';
+ if(capture==='photo'&&!((mime==='image/jpeg'&&jpeg)||(mime==='image/png'&&png)))throw fail('invalid_photo');
+ if(capture==='video'||['video/webm','video/quicktime','video/3gpp','video/x-matroska'].includes(mime)){
+  videoFormat(bytes);
+  const video=await convertVideo(bytes);
+  if(!Buffer.isBuffer(video)||video.length>attachmentLimit||video.subarray(4,8).toString()!=='ftyp')throw fail('invalid_video');
+  const filename=safeAttachmentName(name.replace(/\.[^.]+$/,'')+'.mp4');
+  return {payload:{video,mimetype:'video/mp4',...(caption?{caption}:{})},history:'[Video: '+filename+']'+(caption?'\n'+caption:''),archive:{bytes:video,name:filename,mime:'video/mp4',kind:'video'}};
+ }
  let payload,label;
  if((mime==='image/jpeg'&&jpeg)||(mime==='image/png'&&png)){payload={image:bytes,mimetype:mime};label='Imagen'}
  else if(mime==='video/mp4'&&mp4){payload={video:bytes,mimetype:mime};label='Video'}
