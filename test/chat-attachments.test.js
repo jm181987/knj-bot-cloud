@@ -73,8 +73,8 @@ test('runtime sends attachments only to an existing authorized connected contact
 test('portal attachment route checks session, bot, role and CSRF before sending',async()=>{
  const hash=await hashPassword('password-test-12345');let role='agent',allowed=true;
  const row=()=>({bot_id:'1',revision:'1',enabled:true,password_hash:hash,role,local_runtime:true,allowed});
- const sent=[];
- const multibot={ready:()=>true,chats:async()=>[{contact:person,body:'hello'}],chat:async(id,contact)=>contact===person?[{id:1,body:'Hi',direction:'in',created_at:new Date()}]:[],view:async()=>({status:'connected'}),manual:async()=>false,tenant:async(method,...args)=>method==='brandVersions'?{}:method==='runtimeAttachment'&&args[0]==='1'&&args[1]===person&&args[2]==='1'?{filename:'foto.jpg',kind:'image',mime:'image/jpeg',content:jpeg}:false,sendAttachment:async(...args)=>{sent.push(args);return {historySaved:true}}};
+ const sent=[],edits=[];
+ const multibot={edit:async(...args)=>{edits.push(args);return {saved:true}},ready:()=>true,chats:async()=>[{contact:person,body:'hello'}],chat:async(id,contact)=>contact===person?[{id:1,body:'Hi',direction:'in',created_at:new Date()}]:[],view:async()=>({status:'connected'}),manual:async()=>false,tenant:async(method,...args)=>method==='brandVersions'?{}:method==='runtimeAttachment'&&args[0]==='1'&&args[1]===person&&args[2]==='1'?{filename:'foto.jpg',kind:'image',mime:'image/jpeg',content:jpeg}:false,sendAttachment:async(...args)=>{sent.push(args);return {historySaved:true}}};
  const admin=createAdmin({db:{},env:{ADMIN_EMAIL:'admin@example.invalid',ADMIN_PASSWORD:'long-admin-password-123',SAAS_ADMIN_ENABLED:'true'},commercial:{ready:()=>true,portalCandidates:async()=>[row()],portalBots:async()=>[row()]},multibot});
  const server=createServer((req,res)=>admin(req,res).catch(e=>{res.writeHead(500);res.end(String(e))}));await new Promise(r=>server.listen(0,'127.0.0.1',r));
  try{
@@ -91,6 +91,10 @@ test('portal attachment route checks session, bot, role and CSRF before sending'
   assert.equal((await upload(url,csrf,{},'2')).status,400);assert.equal(sent.length,1);
   assert.equal((await upload(url,csrf,{},'invalid')).status,400);assert.equal(sent.length,1);
   assert.equal((await upload(url,csrf,{},'1')).status,200);assert.equal(sent.length,2);assert.equal(sent[1][2].quoteId,'1');
+  const editPost=(token=csrf,target=url)=>fetch(target,{method:'POST',headers:{cookie},body:new URLSearchParams({csrf:token,contact:person,action:'edit',messageId:'1',body:'Texto nuevo'}),redirect:'manual'});
+  assert.equal((await editPost('wrong')).status,400);role='viewer';assert.equal((await editPost()).status,400);role='agent';
+  assert.equal(edits.length,0);
+  const edited=await editPost();assert.equal(edited.status,200);assert.equal((await edited.json()).sent,true);assert.deepEqual(edits[0],['1',person,'1','Texto nuevo']);
   const download=base+'/customer-attachment?bot=1&contact='+encodeURIComponent(person)+'&message=1';
   const response=await fetch(download,{headers:{cookie}});assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'application/octet-stream');assert.match(response.headers.get('content-disposition'),/attachment;.*foto.jpg/);assert.deepEqual(Buffer.from(await response.arrayBuffer()),jpeg);
   const inline=await fetch(download+'&view=1',{headers:{cookie,Range:'bytes=1-3'}});

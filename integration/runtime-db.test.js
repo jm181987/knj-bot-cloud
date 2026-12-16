@@ -143,6 +143,18 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.ok(quoteRow.resolved_quoted_message_id);
     assert.equal(quoteRow.quoted_body,'Mensaje original');
     assert.equal(quoteRow.quoted_direction,'out');
+    // Edit updates only the original message and refuses stale replays or other tenants.
+    const editAt=Date.now();
+    await db.runtimeStampText(ids[0],quoteContact,'original',editAt-1000);
+    assert.equal(await db.runtimeEditText(ids[0],{contacts:[quoteContact],external:'original',direction:'out',body:'Mensaje actualizado',timestamp:editAt}),true);
+    assert.equal(await db.runtimeEditText(ids[0],{contacts:[quoteContact],external:'original',direction:'out',body:'Texto obsoleto',timestamp:editAt-1}),false);
+    const edited=(await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='original');
+    assert.equal(edited.body,'Mensaje actualizado');
+    assert.equal(Number(edited.wa_text_sent_at),editAt-1000);
+    assert.equal(Number(edited.wa_edited_at),editAt);
+    assert.equal((await db.runtimeChat(ids[1],quoteContact)).find(m=>m.external_id==='original').body,'Mensaje de otra empresa');
+    assert.equal((await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply').quoted_body,'Mensaje actualizado');
+
 
 
     await db.runtimeSetManual(ids[0], contact, true);
