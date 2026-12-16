@@ -14,7 +14,9 @@ test('mobile overrides retain accessible controls and contained scroll areas',()
 });
 test('mobile clients receive updated stylesheet and keep logout',()=>{
   const html=pageContext.run({role:'owner',csrf:'token'},()=>page('Panel','content'));
-  assert.match(html,/app\.css\?v=audio-23/);
+  const version=html.match(/app\.css\?v=audio-(\d+)"/);
+  assert.ok(version&&Number(version[1])>=23);
+  assert.ok(html.includes('app.js?v=audio-'+version[1]+'"'));
   assert.match(html,/class="topbar-logout"/);
   assert.match(html,/id="open-menu"/);
 });

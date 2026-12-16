@@ -32,8 +32,9 @@ def extract_document(data,kind):
                 used=LIMIT; partial=True; return False
             lines.append(line); used+=len(line)+1; return True
         if kind=='docx':
-            body=next((e for e in xml('word/document.xml').iter() if local(e)=='body'),None)
-            if body is None: raise ValueError("no document")
+            root=xml('word/document.xml')
+            if local(root)!='document': raise ValueError("no document")
+            body=next((e for e in root if local(e)=='body'),root)
             for block in body:
                 if local(block)=='p':
                     if not append(itertext(block)): break
