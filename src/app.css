@@ -862,3 +862,19 @@ a.ws-metric:hover{border-color:var(--ws-accent,var(--accent));color:var(--ink);t
 .api-table th{color:var(--muted);font-size:.72rem}
 @container(max-width:830px){.api-key-layout{grid-template-columns:minmax(0,1fr)}.api-key-layout>.api-card:nth-child(2){order:-1}}
 @media(max-width:540px){.api-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.api-metrics>div{padding:.6rem}.api-metrics strong{font-size:1.6rem}.api-tabs a{padding:.7rem .55rem}.api-card{padding:.8rem}.api-console input:not([type=checkbox]),.api-console select,.api-console textarea{font-size:1rem}.api-request-line{grid-template-columns:minmax(0,1fr)}.api-key-meta{grid-template-columns:repeat(2,minmax(0,1fr))}.api-key-actions{grid-template-columns:minmax(0,1fr)}}
+
+/* Duplicate a local bot without copying its WhatsApp session. */
+.bot-duplicate{border:1px solid var(--line);border-radius:.65rem;background:var(--surface-alt);padding:.65rem .8rem;margin:.6rem 0;max-width:100%;min-width:0}
+.bot-duplicate summary{font-size:.84rem;font-weight:650;cursor:pointer;color:var(--accent)}
+.bot-duplicate[open] summary{margin-bottom:.75rem}
+.bot-duplicate-form{display:grid;gap:.75rem;margin:0;min-width:0}
+.bot-duplicate-form input:not([type=hidden]){max-width:100%;min-width:0}
+.bot-duplicate-summary{display:grid;gap:.35rem;color:var(--muted);font-size:.8rem}
+.bot-duplicate-summary strong{color:var(--ink);font-size:.82rem}
+.bot-duplicate-summary ul{margin:0 .95rem;padding:0;display:grid;gap:.25rem}
+.bot-duplicate-summary p{margin:0;line-height:1.5}
+.bot-duplicate-notice{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;border-left:3px solid var(--success,#24956a)}
+.bot-duplicate-notice p{margin:.3rem 0;color:var(--muted)}
+@media(max-width:540px){.bot-duplicate-form input:not([type=hidden]){font-size:1rem}.bot-duplicate-notice .action-row{width:100%}}
+
+.bot-duplicate-link{display:inline-flex;align-items:center;justify-content:center;min-height:2.6rem;padding:.45rem .75rem;border:1px solid var(--line);border-radius:.6rem;text-decoration:none;color:var(--ink);background:var(--surface-alt);font-weight:650;font-size:.82rem}

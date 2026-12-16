@@ -453,10 +453,76 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await store.account(ba.id,cb.id,apiOwner.email),null);
     await assert.rejects(store.patchAccount(ba.id,ca.id,apiOwner.email,{role:'agent'},null,'test-api'),{status:409});
     assert.equal((await store.patchAccount(ba.id,ca.id,'api-agent@example.invalid',{enabled:false},null,'test-api')).enabled,false);
+    {
+    // Duplicating a bot copies its behavior and knowledge, but creates no live session or tenant data.
+    const cloneContact='59800033333@s.whatsapp.net';
+    await store.patchBot(ba.id,ca.id,{expires:'2099-12-31'},'test-api');
+    await db.runtimeSave(ba.id,'API prompt','legacy-ai-secret-fixture',true);
+    await db.conversationSettingsSave(ba.id,{batchSeconds:5,voiceEnabled:true,voiceOnlyAudio:true,voice:'br-faber',voiceSpeed:1.1,memoryEnabled:true,documentAnalysisEnabled:true,followupEnabled:true,followupHours:72,followupConsentDefault:true});
+    await db.tenantKnowledgeSave(ba.id,'Conocimiento original');
+    await db.tenantRuleAdd(ba.id,{keyword:'A',answer:'Primera',match:'exact',priority:1});
+    await db.tenantRuleAdd(ba.id,{keyword:'B',answer:'Segunda',match:'contains',priority:1});
+    const origRules=await db.tenantRules(ba.id);
+    await db.tenantRuleChange(ba.id,origRules[1].id,'pause');
+    await db.runtimeDesired(ba.id,true);
+    await db.runtimeStatus(ba.id,'connected','old-qr-fixture');
+    const secret=vault(key,ba.id).seal({registered:true},'creds');
+    await db.runtimeSecrets(ba.id,[{label:'creds',value:secret}]);
+    await db.runtimeMessage(ba.id,cloneContact,'clone-message','in','Mensaje privado');
+    await db.tenantContactSave(ba.id,{contact:cloneContact,name:'Cliente privado',stage:'nuevo',tags:['privado'],notes:'Notas privadas'});
+    await db.tenantTaskAdd(ba.id,{contact:cloneContact,title:'Tarea privada',due:'2099-01-01'});
+    await db.followupConsent(ba.id,cloneContact,true);
+    assert.equal(await db.runtimeReserve(ba.id),true);
+    await db.initProfitability();
+    await db.saveEconomics({bot:ba.id,server:1,support:2,other:3,audio:4,revenue:50});
+    const cloned=await db.managedBotDuplicate({id:ba.id,name:'API Bot Copia'},'owner@example.invalid');
+    assert.notEqual(cloned.id,ba.id);assert.equal(cloned.company_id,ca.id);
+    const orig=await store.bot(ba.id,ca.id),copy=await store.bot(cloned.id,ca.id);
+    assert.equal(copy.name,'API Bot Copia');assert.equal(copy.local_runtime,true);assert.equal(copy.enabled,orig.enabled);assert.equal(copy.reply_limit,orig.reply_limit);assert.equal(copy.user_limit,orig.user_limit);assert.equal(copy.expires,orig.expires);
+    assert.equal(copy.desired_running,false);assert.equal(copy.runtime_status,'stopped');assert.equal(copy.last_seen,null);
+    assert.equal((await db.runtimeWanted()).some(b=>String(b.id)===cloned.id),false);
+    const originalConfig=await db.runtimeConfig(ba.id),clonedConfig=await db.runtimeConfig(cloned.id);
+    assert.equal(clonedConfig.prompt,originalConfig.prompt);assert.equal(clonedConfig.ai_enabled,true);assert.equal(clonedConfig.ai_secret,null);
+    assert.deepEqual(clonedConfig.conversation_settings,{...originalConfig.conversation_settings,followupConsentDefault:false});
+    assert.equal(originalConfig.conversation_settings.followupConsentDefault,true);
+    assert.equal(await db.tenantKnowledge(cloned.id),'Conocimiento original');
+    const originalRules=await db.tenantRules(ba.id),clonedRules=await db.tenantRules(cloned.id);
+    assert.deepEqual(clonedRules.map(({id,...r})=>r),originalRules.map(({id,...r})=>r));
+    for(const rule of clonedRules)assert.ok(!originalRules.some(r=>r.id===rule.id));
+    assert.equal(await db.runtimeSecret(cloned.id,'creds'),undefined);
+    assert.equal(await db.runtimeSecret(ba.id,'creds'),secret);
+    assert.equal((await db.runtimeChats(cloned.id)).length,0);
+    assert.equal((await db.tenantContacts(cloned.id)).length,0);
+    assert.equal((await db.tenantTasks(cloned.id)).length,0);
+    assert.equal((await db.centralAccounts(cloned.id)).length,0);
+    assert.equal(await db.followupConsentStatus(cloned.id,cloneContact),false);
+    assert.equal(Number((await db.tenantSubscription(cloned.id)).used),0);
+    const cloneProbe=new pg.Client({connectionString:url,ssl:tls});await cloneProbe.connect();
+    try{
+      const fields=(await cloneProbe.query("SELECT id::text AS id,token_hash,runtime_qr FROM public.knj_managed_bots WHERE id IN ($1,$2)",[ba.id,cloned.id])).rows;
+      assert.notEqual(fields.find(r=>r.id===ba.id).token_hash,fields.find(r=>r.id===cloned.id).token_hash);
+      assert.equal(fields.find(r=>r.id===cloned.id).runtime_qr,null);
+      assert.equal((await cloneProbe.query("SELECT 1 FROM public.knj_bot_economics WHERE bot_id=$1",[cloned.id])).rowCount,0);
+      const external=(await cloneProbe.query("INSERT INTO public.knj_managed_bots(company_id,name,token_hash,reply_limit,user_limit) VALUES($1,'External fixture','external-clone-test',1,1) RETURNING id::text AS id",[ca.id])).rows[0];
+      await assert.rejects(db.managedBotDuplicate({id:external.id,name:'No copy'},'owner@example.invalid'),{status:404});
+    }finally{await cloneProbe.end()}
+    await db.tenantKnowledgeSave(cloned.id,'Solo copia');
+    await db.tenantRuleChange(cloned.id,clonedRules[0].id,'pause');
+    assert.equal(await db.tenantKnowledge(ba.id),'Conocimiento original');
+    assert.equal((await db.tenantRules(ba.id))[0].enabled,true);
+    await store.patchBot(ba.id,ca.id,{enabled:false},'test-api');
+    const pausedCopy=await db.managedBotDuplicate({id:ba.id,name:'Copia suspendida'},'owner@example.invalid');
+    assert.equal((await store.bot(pausedCopy.id,ca.id)).enabled,false);
+    assert.equal((await store.bot(pausedCopy.id,ca.id)).desired_running,false);
+    assert.ok((await db.auditList()).some(a=>a.action==='managed_bot.duplicate'&&a.target==='source:'+ba.id+';bot:'+cloned.id));
+    await assert.rejects(db.managedBotDuplicate({id:'999999999999999999',name:'Unknown'},'owner@example.invalid'),{status:404});
+    }
+
     const auditRows=await db.auditList();
     assert.ok(auditRows.some(a=>a.actor==='api:test-api'&&a.action==='api.bot.create'&&a.target==='bot:'+ba.id));
     assert.ok(!JSON.stringify(auditRows).includes(pass));
     await db.trashChange('bot',ba.id,false);
+    await assert.rejects(db.managedBotDuplicate({id:ba.id,name:'Deleted'},'owner@example.invalid'),{status:404});
     assert.equal(await store.bot(ba.id,ca.id),null);
     assert.equal(await store.account(ba.id,ca.id,apiOwner.email),null);
     await assert.rejects(store.patchSettings(ba.id,ca.id,{prompt:'Hidden'},'test-api',true),{status:404});

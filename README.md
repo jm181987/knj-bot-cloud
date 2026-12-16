@@ -181,6 +181,12 @@ El archivo `.env.example` contiene la configuración básica; [`compose.yaml`](c
 
 No se necesita un dominio o contenedor por cada bot local nuevo. La facturación automática y la creación de infraestructura externa no forman parte de este flujo.
 
+### Duplicar un bot
+
+En **Superadministración → Bots e instancias**, en la ficha de cliente o en la configuración central de una instancia local, abre **Duplicar bot**, escribe el nombre de la copia y confirma. Se crea un bot con nuevo ID y credenciales independientes dentro de la misma empresa, detenido hasta que se inicie.
+
+La duplicación copia prompt y activación de IA, ajustes de voz, memoria, análisis de documentos, experiencia de conversación, conocimiento, reglas (incluida prioridad y estado), límites, habilitación y vencimiento. Hereda la configuración central compartida. No transfiere QR, claves de WhatsApp, secretos de IA, chats, adjuntos, contactos, tareas, usuarios, cuotas consumidas, costos/ingresos ni historial. No se transfiere consentimiento de seguimiento y se desactiva el consentimiento predeterminado en la copia. Crea las cuentas que necesites y vincula WhatsApp con su propio QR; luego podrás modificar la configuración de forma independiente. La operación es transaccional, auditable y no modifica el bot original. Las instancias externas antiguas no se pueden duplicar desde este panel.
+
 ### Cliente y equipo
 
 El propietario del bot configura el asistente y gestiona los usuarios. Los agentes pueden atender conversaciones y editar contactos/tareas; los usuarios de consulta tienen acceso de lectura a los módulos permitidos. La autorización se valida en el servidor, no únicamente en el menú.

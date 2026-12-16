@@ -1,3 +1,4 @@
+import {duplicateManagedBot} from './bot-duplication.js';
 import {createManagementKeyStore} from './management-key-store.js';
 import {createManagementStore} from './management-api-store.js';
 import {attachmentLimit,safeAttachmentName,inlineAttachmentMime} from './chat-attachments.js';
@@ -269,6 +270,7 @@ export function createDatabase(url=process.env.DATABASE_URL){
     async centralAccountDisable(bot,email){await pool.query("UPDATE public.knj_central_accounts SET enabled=false,revision=revision+1 WHERE bot_id=$1 AND email=$2",[bot,email])},
     async centralAccountForToken(hash,email){return (await pool.query("SELECT a.email,a.password_hash,a.role,a.enabled,a.revision FROM public.knj_central_accounts a JOIN public.knj_managed_bots b ON b.id=a.bot_id WHERE b.token_hash=$1 AND NOT b.local_runtime AND b.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.knj_companies c WHERE c.id=b.company_id AND c.deleted_at IS NULL) AND a.email=$2",[hash,email])).rows[0]},
     async managedBots(){return (await pool.query("SELECT b.id,b.company_id,b.name,b.local_runtime,b.runtime_status,b.enabled,b.reply_limit,b.user_limit,b.expires,b.last_seen,c.name AS company_name,coalesce(u.replies,0) AS used FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id LEFT JOIN public.knj_runtime_usage u ON u.bot_id=b.id AND u.period=to_char(now() AT TIME ZONE 'UTC','YYYY-MM') WHERE b.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY b.id DESC LIMIT 500")).rows},
+    managedBotDuplicate:(v,actor)=>duplicateManagedBot(pool,v,actor),
     async managedBotAdd(v,hash){const r=await pool.query("INSERT INTO public.knj_managed_bots(company_id,name,token_hash,reply_limit,user_limit,expires,local_runtime) SELECT id,$2,$3,$4,$5,$6,true FROM public.knj_companies WHERE id=$1 AND deleted_at IS NULL",[v.company,v.name,hash,v.limit,v.users,v.expires]);if(!r.rowCount)throw Error('Company unavailable')},
     async managedBotToggle(id,enabled){await pool.query("UPDATE public.knj_managed_bots SET enabled=$2 WHERE id=$1 AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.knj_companies c WHERE c.id=company_id AND c.deleted_at IS NULL)",[id,enabled])},
     async managedBotRotate(id,hash){const r=await pool.query("UPDATE public.knj_managed_bots SET token_hash=$2 WHERE id=$1",[id,hash]);if(!r.rowCount)throw Error('Unknown bot')},
