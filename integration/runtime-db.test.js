@@ -164,6 +164,20 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(blockedRow.wa_forward_kind,'blocked');assert.equal(blockedRow.wa_forwarded,true);
     assert.equal((await db.runtimeChat(ids[1],quoteContact)).find(m=>m.external_id==='original').wa_forwarded,false);
 
+    // Shared starred and pinned messages persist, stay scoped and cannot cross bot/contact boundaries.
+    const originalId=String(edited.id),replyId=String(forwardedRow.id);
+    await db.runtimeMarkMessage(ids[0],quoteContact,{action:'star',messageId:originalId,enabled:true});
+    assert.deepEqual((await db.runtimeStarredMessages(ids[0],quoteContact)).results.map(m=>m.id),[originalId]);
+    assert.equal((await db.runtimeStarredMessages(ids[1],quoteContact)).results.length,0);
+    await assert.rejects(db.runtimeMarkMessage(ids[1],quoteContact,{action:'star',messageId:originalId,enabled:true}),/invalid_message/);
+    await db.runtimeMarkMessage(ids[0],quoteContact,{action:'pin',messageId:replyId,enabled:true});
+    await db.runtimeMarkMessage(ids[0],quoteContact,{action:'pin',messageId:originalId,enabled:true});
+    await db.runtimeMarkMessage(ids[0],quoteContact,{action:'pin',messageId:replyId,enabled:false});
+    assert.equal((await db.runtimePinnedMessage(ids[0],quoteContact)).id,originalId);
+    assert.equal(await db.runtimePinnedMessage(ids[1],quoteContact),null);
+    await assert.rejects(db.runtimeMarkMessage(ids[0],'55555@lid',{action:'pin',messageId:originalId,enabled:true}),/invalid_message/);
+    assert.equal((await db.runtimeChat(ids[0],quoteContact)).find(m=>String(m.id)===originalId).wa_starred,true);
+
     // Revocation is irreversible locally and scoped to one bot/chat, yet leaves the original row in place.
     const revokeTime=Date.now();
     const revokedChange={contacts:[quoteContact],external:'original',direction:'out',timestamp:revokeTime};
@@ -174,6 +188,10 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     await db.runtimeOutgoingAttachment(ids[0],quoteContact,'original','restored attachment');
     const deleted=(await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='original');
     assert.equal(deleted.id,edited.id);assert.equal(deleted.body,'[Mensaje eliminado]');assert.ok(deleted.wa_revoked_at);
+    assert.equal(deleted.wa_starred,false);
+    assert.equal((await db.runtimeStarredMessages(ids[0],quoteContact)).results.length,0);
+    assert.equal(await db.runtimePinnedMessage(ids[0],quoteContact),null);
+    await assert.rejects(db.runtimeMarkMessage(ids[0],quoteContact,{action:'pin',messageId:originalId,enabled:true}),/invalid_message/);
     assert.equal((await db.runtimeChat(ids[1],quoteContact)).find(m=>m.external_id==='original').body,'Mensaje de otra empresa');
     assert.equal((await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply').quoted_body,'[Mensaje eliminado]');
     // History search matches literal case-insensitive text, excludes revoked messages and isolates chats/tenants.

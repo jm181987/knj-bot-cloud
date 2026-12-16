@@ -29,9 +29,15 @@ test('message actions are consolidated in a unique hidden contextual panel',()=>
  assert.match(company,/value="" aria-label="Quitar reacción" aria-pressed="true">❤️/);
 });
 test('menus preserve role, connection, forwarding and deletion restrictions',()=>{
- for(const restriction of [{role:'viewer'},{connected:false},{allowed:false},{central:true}]){
+ for(const restriction of [{role:'viewer'},{central:true}]){
   const html=inboxView({...args,...restriction,messages:[incoming,outgoing]});
   assert.doesNotMatch(html,/data-message-menu-trigger|data-message-menu-panel|class="wa-reaction-form"/);
+ }
+ for(const restriction of [{connected:false},{allowed:false}]){
+  const html=inboxView({...args,...restriction,messages:[incoming,outgoing]});
+  assert.match(html,/data-message-menu-trigger/);
+  assert.match(html,/data-mark-action="star"/);
+  assert.doesNotMatch(html,/class="wa-reaction-form"|data-quote-message|data-forward-message|data-edit-message|data-revoke-message/);
  }
  const [revoked,blocked,expired]=articles(inboxView({...args,messages:[
   {...outgoing,id:'3',wa_revoked_at:now},

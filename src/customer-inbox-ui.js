@@ -258,7 +258,7 @@
  function toggleHistorySearch(open){
   if(!searchPanel||!searchToggle)return;
   searchPanel.hidden=!open;searchToggle.setAttribute('aria-expanded',String(open));
-  if(open){closeMessageMenu();searchEl('[data-history-query]').focus()}
+  if(open){closeMessageMenu();setStarredPanel(false,false);searchEl('[data-history-query]').focus()}
   else{cancelHistorySearch();searchEl('[data-history-query]').value='';searchToggle.focus({preventScroll:true})}
  }
  async function loadHistorySearch(query,before=null){
@@ -292,12 +292,122 @@
   searchEl('[data-history-prev]').addEventListener('click',()=>{if(!searchLoading&&searchIndex>0){searchIndex--;historyNavigation();syncHistoryHit(true)}});
   searchEl('[data-history-next]').addEventListener('click',()=>{if(searchLoading)return;if(searchIndex<searchResults.length-1){searchIndex++;historyNavigation();syncHistoryHit(true)}else if(searchBefore)void loadHistorySearch(searchQuery,searchBefore)});
  }
+ // Team-local message marks; these actions never send a WhatsApp protocol message.
+ const starredPanel=document.getElementById('tenant-starred-panel'),starredToggle=document.querySelector('[data-starred-toggle]');
+ let starredBefore=null,starredRequest=null,starredLoading=false,markNoticeTimer=null;
+ const pendingMarks=new Set(),starredEl=selector=>starredPanel?.querySelector(selector);
+ function markNotice(message){
+  const notice=document.getElementById('tenant-mark-status');if(!notice)return;
+  clearTimeout(markNoticeTimer);notice.textContent=message;notice.hidden=!message;
+  if(message)markNoticeTimer=setTimeout(()=>{notice.hidden=true},6000);
+ }
+ function starredNotice(message){const el=starredEl('[data-starred-status]');if(el){el.textContent=message;el.hidden=!message}}
+ async function requestMarks(payload,signal){
+  const url=new URL(location.href);url.searchParams.set('message-marks','1');url.hash='';
+  const body=new URLSearchParams({csrf:starredPanel.dataset.marksCsrf,contact:starredPanel.dataset.marksContact,...payload});
+  const response=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',body,signal});
+  const result=await response.json().catch(()=>null);
+  if(!response.ok||!result)throw Error(result?.message||'No se pudo completar la acción.');
+  return result;
+ }
+ function renderStarredRow(row){
+  const item=document.createElement('div');item.className='wa-starred-row';item.dataset.starredId=row.id;
+  const jump=document.createElement('button');jump.type='button';jump.className='wa-starred-preview';jump.dataset.markJump=row.id;
+  const date=document.createElement('small'),stamp=new Date(row.created_at);
+  date.textContent=(row.direction==='out'?'Empresa':'Cliente')+' · '+(Number.isNaN(stamp.getTime())?'':stamp.toLocaleString('es-UY'));
+  const text=document.createElement('span');text.textContent=row.preview||'Mensaje';jump.append(date,text);item.append(jump);
+  if(starredPanel.dataset.canManage==='true'){
+   const remove=document.createElement('button');remove.type='button';remove.className='secondary wa-starred-remove';remove.dataset.markAction='star';remove.dataset.markMessage=row.id;remove.dataset.markEnabled='0';remove.setAttribute('aria-label','Quitar destacado');remove.title='Quitar destacado';remove.textContent='★';item.append(remove);
+  }
+  return item;
+ }
+ async function loadStarred(append=false){
+  if(!starredPanel||starredPanel.hidden)return;
+  if(append&&(!starredBefore||starredLoading))return;
+  const before=append?starredBefore:null;
+  starredRequest?.abort();
+  const request=new AbortController();starredRequest=request;starredLoading=true;
+  const list=starredEl('[data-starred-list]'),more=starredEl('[data-starred-more]');
+  if(!append){list.replaceChildren();starredBefore=null}
+  more.disabled=true;starredNotice('Cargando destacados…');
+  try{
+   const result=await requestMarks({action:'list',...(before?{before}:{})},request.signal);
+   if(starredRequest!==request)return;
+   if(!Array.isArray(result.results))throw Error('No se pudo consultar los destacados.');
+   const existing=new Set(Array.from(list.children,el=>el.dataset.starredId));
+   for(const row of result.results)if(typeof row.id==='string'&&typeof row.preview==='string'&&!existing.has(row.id)){list.append(renderStarredRow(row));existing.add(row.id)}
+   starredBefore=result.next&&result.next!==before?result.next:null;
+   more.hidden=!starredBefore;starredNotice(list.children.length?'':'No hay mensajes destacados.');
+  }catch(e){if(starredRequest===request)starredNotice(e.message||'No se pudo consultar los destacados.')}
+  finally{if(starredRequest===request){starredRequest=null;starredLoading=false;more.disabled=false}}
+ }
+ function syncStarredRows(){
+  if(!starredPanel||starredPanel.hidden||starredLoading)return;
+  const list=starredEl('[data-starred-list]'),messages=new Map(Array.from(document.querySelectorAll('#tenant-messages [data-message-key]'),m=>[m.dataset.messageKey,m]));
+  for(const row of Array.from(list.children)){
+   const article=messages.get(row.dataset.starredId);if(!article)continue;
+   if(article.classList.contains('wa-revoked')||!article.querySelector('.wa-star-indicator')){row.remove();continue}
+   const body=article.querySelector(':scope > p')?.textContent||article.querySelector('.tenant-archived-file strong')?.textContent;
+   const preview=row.querySelector('.wa-starred-preview > span');
+   if(body&&preview&&preview.textContent!==body.slice(0,360))preview.textContent=body.slice(0,360);
+  }
+  if(!list.children.length&&!starredBefore)starredNotice('No hay mensajes destacados.');
+ }
+ function setStarredPanel(open,focus=true){
+  if(!starredPanel||!starredToggle)return;
+  if(open){
+   if(searchPanel&&!searchPanel.hidden)toggleHistorySearch(false);
+   closeMessageMenu();starredPanel.hidden=false;starredToggle.setAttribute('aria-expanded','true');
+   if(focus)starredEl('[data-starred-close]').focus({preventScroll:true});
+   void loadStarred();
+  }else{
+   starredPanel.hidden=true;starredToggle.setAttribute('aria-expanded','false');starredRequest?.abort();starredRequest=null;starredLoading=false;starredBefore=null;
+   starredEl('[data-starred-list]').replaceChildren();starredEl('[data-starred-more]').hidden=true;starredNotice('');
+   if(focus)starredToggle.focus({preventScroll:true});
+  }
+ }
+ if(starredPanel&&starredToggle){
+  starredToggle.addEventListener('click',()=>setStarredPanel(starredPanel.hidden));
+  starredEl('[data-starred-close]').addEventListener('click',()=>setStarredPanel(false));
+  starredEl('[data-starred-refresh]').addEventListener('click',()=>void loadStarred());
+  starredEl('[data-starred-more]').addEventListener('click',()=>void loadStarred(true));
+  starredPanel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();setStarredPanel(false)}});
+ }
+ document.addEventListener('click',async e=>{
+  const jump=e.target.closest('[data-mark-jump]');
+  if(jump){
+   const target=Array.from(document.querySelectorAll('#tenant-messages [data-message-key]')).find(m=>m.dataset.messageKey===jump.dataset.markJump&&!m.classList.contains('wa-revoked'));
+   if(target){target.scrollIntoView({block:'center',behavior:'smooth'});target.classList.add('wa-mark-flash');setTimeout(()=>target.classList.remove('wa-mark-flash'),1500)}
+   else{if(jump.closest('.wa-pinned-banner'))jump.classList.toggle('wa-pin-expanded');markNotice('Mensaje anterior al historial cargado. Vista previa disponible.')}
+   return;
+  }
+  const button=e.target.closest('[data-mark-action]');
+  if(!button||!starredPanel||starredPanel.dataset.canManage!=='true')return;
+  const action=button.dataset.markAction,messageId=button.dataset.markMessage||button.closest('[data-message-key]')?.dataset.messageKey,enabled=button.dataset.markEnabled;
+  if(!messageId||!['star','pin'].includes(action)||!['1','0'].includes(enabled))return;
+  const key=action+':'+messageId;if(pendingMarks.has(key))return;
+  if(action==='pin'&&enabled==='1'){
+   const old=document.querySelector('[data-pinned-id]')?.dataset.pinnedId;
+   if(old&&old!==messageId&&!window.confirm('¿Reemplazar el mensaje fijado en esta conversación?'))return;
+  }
+  pendingMarks.add(key);button.disabled=true;
+  try{
+   const result=await requestMarks({action,messageId,enabled});
+   if(!result.saved)throw Error(result.message||'No se pudo guardar la acción.');
+   markNotice(action==='star'?(enabled==='1'?'Mensaje destacado.':'Destacado eliminado.'):(enabled==='1'?'Mensaje fijado.':'Mensaje desfijado.'));
+   await refresh();
+   if(action==='star'&&!starredPanel.hidden)void loadStarred();
+  }catch(error){markNotice(error.message||'No se pudo guardar la acción.')}
+  finally{pendingMarks.delete(key);button.disabled=false}
+ });
  // Opening a disclosure is local UI state, not a changed server response.
  function normalizedMarkup(node){
-  const copy=node.cloneNode(true);copy.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit');
-  for(const message of copy.querySelectorAll('.wa-quote-selected,.wa-quote-flash,.wa-search-hit'))message.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit');
+  const copy=node.cloneNode(true);copy.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit','wa-mark-flash');
+  for(const message of copy.querySelectorAll('.wa-quote-selected,.wa-quote-flash,.wa-search-hit,.wa-mark-flash'))message.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit','wa-mark-flash');
   for(const trigger of copy.querySelectorAll('[data-message-menu-trigger]'))trigger.setAttribute('aria-expanded','false');
   for(const panel of copy.querySelectorAll('[data-message-menu-panel]')){panel.hidden=true;panel.removeAttribute('popover');panel.removeAttribute('style')}
+  for(const button of copy.querySelectorAll('[data-mark-action]'))button.disabled=false;
+  for(const button of copy.querySelectorAll('.wa-pin-expanded'))button.classList.remove('wa-pin-expanded');
   for(const form of copy.querySelectorAll('.wa-reaction-form[data-sending]')){delete form.dataset.sending;for(const button of form.querySelectorAll('button'))button.disabled=false}
   for(const button of copy.querySelectorAll('[data-local-audio-rate]'))button.remove();
   for(const detail of copy.querySelectorAll('details[open]'))detail.removeAttribute('open');
@@ -346,10 +456,10 @@
    const r=await fetch(location.pathname+location.search,{cache:'no-store'});
    if(!r.ok||r.redirected)return;
    const doc=new DOMParser().parseFromString(await r.text(),'text/html');
-   for(const id of ['tenant-chat-list','tenant-messages','tenant-chat-title','tenant-chat-actions','tenant-connection-status','tenant-compose']){
+   for(const id of ['tenant-chat-list','tenant-messages','tenant-chat-title','tenant-chat-actions','tenant-pinned-message','tenant-connection-status','tenant-compose']){
     const current=document.getElementById(id),next=doc.getElementById(id);
     if(!current||!next||current.innerHTML===next.innerHTML)continue;
-    if((id==='tenant-chat-actions'||id==='tenant-messages')&&normalizedMarkup(current)===normalizedMarkup(next))continue;
+    if((id==='tenant-chat-actions'||id==='tenant-messages'||id==='tenant-pinned-message')&&normalizedMarkup(current)===normalizedMarkup(next))continue;
     const bottom=current.scrollHeight-current.scrollTop-current.clientHeight<60;
     if(id==='tenant-compose'){
      const draft=current.querySelector('textarea'),newDraft=next.querySelector('textarea');
@@ -378,7 +488,7 @@
      if(bottom)current.scrollTop=current.scrollHeight;
     }
    }
-   enhanceMedia();filterChats();syncHistoryHit();
+   enhanceMedia();filterChats();syncHistoryHit();syncStarredRows();
   }catch{}finally{busy=false}
  }
  setInterval(refresh,4000);
