@@ -477,6 +477,8 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     await db.initProfitability();
     await db.saveEconomics({bot:ba.id,server:1,support:2,other:3,audio:4,revenue:50});
     const visual=normalizeFlow(defaultFlow(),{publish:true});
+    assert.deepEqual(await db.visualFlowContext(ba.id),{prompt:'API prompt',knowledge:'Conocimiento original'});
+    assert.notEqual((await db.visualFlowContext(bb.id)).knowledge,'Conocimiento original');
     const initial=await db.visualFlowState(ba.id);
     assert.equal(initial.published,null);
     const first=await db.visualFlowWrite(ba.id,{action:'save',graph:visual,revision:initial.revision},'owner@example.invalid');

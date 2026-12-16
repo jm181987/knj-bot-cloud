@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const root=$('vf-editor');if(!root)return;
 let state;
 try{state=JSON.parse($('vf-bootstrap').value)}catch{return}
-let graph=state.draft,selected=graph.nodes.find(n=>n.type==='start')?.id,connecting=null,dirty=false,busy=false,trace=[],zoom=1;
+let graph=state.draft,selected=graph.nodes.find(n=>n.type==='start')?.id,connecting=null,dirty=false,busy=false,trace=[],zoom=1,proposal=null,proposalBasis=null,undoProposal=null;
 const editable=state.editable,canvas=$('vf-canvas'),viewport=$('vf-viewport'),scale=$('vf-scale'),nodesEl=$('vf-nodes'),edges=$('vf-edges'),fields=$('vf-fields');
 const titles={start:'Mensaje recibido',condition:'Condición',reply:'Enviar respuesta',fallback:'Reglas e IA'};
 const symbols={start:'↳',condition:'◇',reply:'≡',fallback:'✦'};
@@ -20,6 +20,12 @@ function refreshStatus(){
  const status=$('vf-state');const pending=state.published&&JSON.stringify(state.draft)!==JSON.stringify(state.published);status.textContent=dirty?'Cambios sin guardar':pending?'Borrador pendiente · publicado activo':state.published?'Publicado':'Sin publicar';status.classList.toggle('is-live',!!state.published&&!dirty&&!pending);
  $('vf-save').disabled=busy||!editable;$('vf-publish').disabled=busy||!editable;$('vf-pause').disabled=busy||!editable||!state.published;
  root.querySelectorAll('[data-vf-add],#vf-reset').forEach(b=>b.disabled=busy||!editable);
+ const designDisabled=busy||!editable||!state.aiAvailable;
+ ['vf-ai-mode','vf-ai-instruction','vf-ai-context','vf-ai-generate'].forEach(id=>{const item=$(id);if(item)item.disabled=designDisabled});
+ if($('vf-ai-apply'))$('vf-ai-apply').disabled=busy||!editable||!proposal;
+ if($('vf-ai-discard'))$('vf-ai-discard').disabled=busy;
+ if($('vf-ai-undo')){$('vf-ai-undo').disabled=busy||!editable;$('vf-ai-undo').hidden=!undoProposal}
+
 }
 function changed(){dirty=true;trace=[];$('vf-test-result').hidden=true;refreshStatus();feedback('')}
 const clamp=n=>Math.max(0,Math.min(4000,Math.round(n)));
@@ -132,6 +138,47 @@ async function persist(action){
   feedback(action==='publish'?'Flujo publicado. Se aplicará a los próximos mensajes.':action==='pause'?'Flujo pausado. El borrador se conserva.':'Borrador guardado; no se cambió la versión publicada.');
  }catch(e){feedback(e.message,true)}finally{busy=false;render()}
 }
+function aiProgress(message,error=false){const box=$('vf-ai-progress');box.hidden=!message;box.textContent=message;box.classList.toggle('error',error)}
+function showProposal(){
+ const section=$('vf-ai-proposal');section.hidden=!proposal;
+ const list=$('vf-ai-preview');list.replaceChildren();
+ if(!proposal)return;
+ const rows=proposal.nodes;
+ const names=new Map(rows.map((n,i)=>[n.id,(i+1)+'. '+titles[n.type]]));
+ $('vf-ai-summary').textContent=rows.length+' nodos · '+rows.filter(n=>n.type==='condition').length+' condiciones · '+rows.filter(n=>n.type==='reply').length+' respuestas';
+ rows.forEach(n=>{
+  const item=el('li','vf-ai-node-preview');
+  item.append(el('strong','',titles[n.type]),el('p','',summary(n)));
+  const links=ports(n).map(p=>portNames[p]+': '+(names.get(n[p])||'Sin conexión'));
+  if(links.length)item.append(el('small','',links.join(' · ')));
+  list.append(item);
+ });
+ refreshStatus();
+}
+$('vf-ai-form').addEventListener('submit',async e=>{
+ e.preventDefault();if(busy||!editable||!state.aiAvailable)return;
+ const instruction=$('vf-ai-instruction').value.trim();if(!instruction){aiProgress('Describe qué quieres automatizar.',true);return}
+ proposal=null;proposalBasis=JSON.stringify(graph);showProposal();
+ busy=true;refreshStatus();inspector();aiProgress('La IA está preparando y conectando los nodos…');
+ const spinner=$('vf-ai-generate');spinner.textContent='Generando…';
+ try{
+  const data=await request('design',{instruction,mode:$('vf-ai-mode').value,context:$('vf-ai-context').checked?'yes':'no'});
+  if(!data.graph||!Array.isArray(data.graph.nodes))throw Error('No se recibió una propuesta válida.');
+  proposal=data.graph;aiProgress('Propuesta lista. Revísala y aplícala si estás de acuerdo.');showProposal();
+ }catch(e){aiProgress(e.message,true)}finally{busy=false;spinner.textContent='Generar propuesta';render()}
+});
+$('vf-ai-apply').addEventListener('click',()=>{
+ if(busy||!editable||!proposal)return;
+ if(JSON.stringify(graph)!==proposalBasis&&!confirm('Has editado el flujo desde que generaste esta propuesta. ¿Reemplazar el borrador visible?'))return;
+ undoProposal={graph,selected};
+ graph=proposal;proposal=null;proposalBasis=null;selected=graph.nodes.find(n=>n.type==='start')?.id;connecting=null;zoom=1;
+ changed();showProposal();render();viewport.scrollTo(0,0);viewport.scrollIntoView({block:'nearest'});aiProgress('Propuesta aplicada al editor. Puedes editarla, simularla y guardarla. Todavía no está publicada.');
+});
+$('vf-ai-discard').addEventListener('click',()=>{if(busy)return;proposal=null;proposalBasis=null;showProposal();aiProgress('Propuesta descartada. Tu flujo no cambió.')});
+$('vf-ai-undo').addEventListener('click',()=>{
+ if(busy||!editable||!undoProposal||!confirm('¿Restaurar el flujo que tenías antes de aplicar la propuesta? Los cambios posteriores del borrador visible se perderán. La versión publicada no se modifica.'))return;
+ graph=undoProposal.graph;selected=undoProposal.selected;undoProposal=null;connecting=null;changed();render();aiProgress('Flujo anterior restaurado en el editor. Guarda el borrador si deseas conservarlo.');
+});
 root.querySelectorAll('[data-vf-add]').forEach(b=>b.addEventListener('click',()=>addNode(b.dataset.vfAdd)));
 $('vf-save').addEventListener('click',()=>persist('save'));$('vf-publish').addEventListener('click',()=>persist('publish'));$('vf-pause').addEventListener('click',()=>persist('pause'));
 $('vf-reset').addEventListener('click',()=>{if(!editable||busy||!confirm('¿Reemplazar el borrador actual por un flujo vacío? La versión publicada no cambiará.'))return;graph={version:1,nodes:[{id:'start',type:'start',x:40,y:40,next:null}]};selected='start';connecting=null;zoom=1;changed();render();viewport.scrollTo(0,0)});

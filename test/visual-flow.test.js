@@ -48,17 +48,19 @@ test('real editor routes enforce tenant isolation, role, subscription, CSRF and 
  const roleFor=email=>email===agent?'agent':'owner',rowFor=email=>({...rows[0],role:roleFor(email),allowed:email!==inactive});
  const commercial={ready:()=>true,managedBots:async()=>rows,portalCandidates:async email=>[owner,agent,inactive].includes(email)?[{...rowFor(email),password_hash:hash,email}]:[],portalBots:async email=>[rowFor(email)]};
  const states=new Map(rows.map(r=>[r.id,{...r,draft:null,published:null,revision:0}]));
- const calls=[];
+ const calls=[],designs=[],contexts=[];
+ const studio={view:()=>({enabled:true,hasKey:true}),designFlow:async(id,input,context)=>{designs.push({id,input,context});return defaultFlow()}};
  const multibot={tenant:async(method,id,...args)=>{
   if(method==='brandVersions')return {};
   if(method==='visualFlowState')return states.get(id);
+  if(method==='visualFlowContext'){contexts.push(id);return {prompt:'Prompt privado de '+id,knowledge:'Conocimiento de '+id}}
   assert.equal(method,'visualFlowWrite');const [input,actor]=args,s=states.get(id);
   if(input.revision!==s.revision)return undefined;
   calls.push({id,input,actor});
   if(input.action!=='pause')s.draft=input.graph;if(input.action==='publish')s.published=input.graph;if(input.action==='pause')s.published=null;
   s.revision++;return {draft:s.draft,published:s.published,revision:s.revision};
  }};
- const admin=createAdmin({db:{},env:{SAAS_ADMIN_ENABLED:'true',ADMIN_EMAIL:adminEmail,ADMIN_PASSWORD:password},commercial,multibot});
+ const admin=createAdmin({db:{},env:{SAAS_ADMIN_ENABLED:'true',ADMIN_EMAIL:adminEmail,ADMIN_PASSWORD:password},commercial,multibot,studio});
  const server=createServer(async(req,res)=>{if(!await admin(req,res)){res.writeHead(404);res.end()}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections()}));
  const url='http://127.0.0.1:'+server.address().port;
@@ -76,6 +78,17 @@ test('real editor routes enforce tenant isolation, role, subscription, CSRF and 
  assert.equal((await call(path,ownerCookie,input,{'Sec-Fetch-Site':'cross-site'})).status,403);
  const inactivePage=await call(path,inactiveCookie),inactiveCsrf=(await inactivePage.text()).match(/id="vf-csrf" type="hidden" value="([a-f0-9]{64})"/)[1];
  assert.equal((await call(path,inactiveCookie,{...input,csrf:inactiveCsrf})).status,403);
+ assert.match(markup,/Diseñar con IA/);
+ const design={...input,action:'design',mode:'new',instruction:'Diseña el flujo',context:'no'};
+ assert.equal((await call('/visual-flows?bot=8',ownerCookie,design)).status,403);
+ assert.equal((await call(path,agentCookie,design)).status,403);
+ assert.equal((await call(path,inactiveCookie,{...design,csrf:inactiveCsrf})).status,403);
+ assert.equal((await call(path,ownerCookie,{...design,csrf:'wrong'})).status,403);
+ assert.equal((await call(path,ownerCookie,design,{'Sec-Fetch-Site':'cross-site'})).status,403);
+ assert.equal(designs.length,0);
+ const proposed=await call(path,ownerCookie,design);assert.equal(proposed.status,200);assert.deepEqual((await proposed.json()).graph,defaultFlow());assert.equal(designs.length,1);assert.deepEqual(designs[0].context,{});assert.equal(contexts.length,0);
+ const revised=await call(path,ownerCookie,{...design,mode:'improve',context:'yes'});assert.equal(revised.status,200);assert.deepEqual(designs[1].input.graph,defaultFlow());assert.deepEqual(contexts,['7']);assert.match(designs[1].context.prompt,/7/);
+ assert.equal(states.get('7').draft,null);assert.equal(states.get('7').published,null);assert.equal(states.get('7').revision,0);assert.equal(calls.length,0);
  const preview=await call(path,ownerCookie,{...input,action:'test',message:'precio',stage:'nuevo'});assert.equal((await preview.json()).source,'flow');assert.equal(calls.length,0);
  assert.equal((await call(path,ownerCookie,{...input,action:'save'})).status,200);assert.equal(states.get('7').published,null);
  assert.equal((await call(path,ownerCookie,input)).status,409);

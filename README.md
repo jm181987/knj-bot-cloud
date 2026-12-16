@@ -201,6 +201,14 @@ El flujo publicado se ejecuta antes de las reglas y la IA para mensajes de texto
 
 Esta primera versión procesa cada mensaje de forma independiente: no mantiene un cursor conversacional de varios turnos, no ejecuta webhooks ni modifica etapas automáticamente. Los audios y documentos conservan su motor de análisis existente. La API de gestión REST mantiene sus endpoints actuales; la edición de flujos se realiza en el panel web.
 
+#### Diseñar y mejorar flujos con IA
+
+Abre **Diseñar con IA** en el constructor visual. Describe la automatización en lenguaje natural y elige **Crear un flujo nuevo** o **Mejorar el borrador actual**. Opcionalmente, utiliza hasta 4000 caracteres del prompt y hasta 4000 de la base de conocimiento de ese bot como referencia; no se consultan conversaciones, contactos ni credenciales. Utiliza el proveedor central configurado en AI Studio, sin variables nuevas.
+
+El asistente devuelve un grafo con conexiones y posiciones calculadas; el servidor valida todos los nodos y conexiones. La propuesta **no modifica el borrador guardado ni la publicación**. Puedes revisar todas las respuestas y conexiones, aplicar al editor, editar manualmente, probar, descartar o restaurar el flujo anterior. Solo se guarda o publica mediante las acciones explícitas del editor. La propuesta conserva los tipos de nodo y límites del motor actual; revisa cualquier texto comercial antes de publicarlo.
+
+La generación usa tokens del proveedor y registra su consumo como `flow_design` en costos de IA del bot, sin descontar la cuota mensual de respuestas WhatsApp. Se limita a cinco solicitudes por bot en cinco minutos y dos generaciones simultáneas por proceso. Los propietarios autorizados de bots con suscripción activa pueden usarla, y el operador central también puede preparar bots antes de vincular WhatsApp.
+
 ### Cliente y equipo
 
 El propietario del bot configura el asistente y gestiona los usuarios. Los agentes pueden atender conversaciones y editar contactos/tareas; los usuarios de consulta tienen acceso de lectura a los módulos permitidos. La autorización se valida en el servidor, no únicamente en el menú.
