@@ -1,5 +1,6 @@
 import {attachmentLimit,safeAttachmentName,inlineAttachmentMime} from './chat-attachments.js';
 import {canonicalJid} from './identity.js';
+import {searchRuntimeMessages} from './chat-search.js';
 import pg from 'pg';
 const {Pool}=pg;
 async function mergeProfiles(c,alias,pn){
@@ -231,6 +232,7 @@ export function createDatabase(url=process.env.DATABASE_URL){
     async runtimeReplyResult(id,external,status,source=null,promptAt=null){await pool.query("UPDATE public.knj_runtime_messages SET reply_status=$3,reply_source=$4,reply_prompt_at=$5 WHERE bot_id=$1 AND external_id=$2 AND direction='in' AND wa_revoked_at IS NULL",[id,external,status,source,promptAt])},
     async runtimeMediaResult(id,external,status,interpretation=null){await pool.query("UPDATE public.knj_runtime_messages SET media_status=$3,interpretation=$4 WHERE bot_id=$1 AND external_id=$2 AND direction='in' AND wa_revoked_at IS NULL",[id,external,status,interpretation])},
     async runtimeChats(id){return (await pool.query("SELECT latest.*,coalesce(nullif(c.name,''),n.name,'') AS name FROM (SELECT DISTINCT ON(contact) contact,body,direction,created_at,id FROM public.knj_runtime_messages WHERE bot_id=$1 ORDER BY contact,id DESC) latest LEFT JOIN public.knj_tenant_contacts c ON c.bot_id=$1 AND c.contact=latest.contact LEFT JOIN LATERAL (SELECT name FROM public.knj_tenant_names WHERE bot_id=$1 AND contact=latest.contact ORDER BY CASE source WHEN 'saved' THEN 1 WHEN 'verified' THEN 2 ELSE 3 END LIMIT 1) n ON true ORDER BY latest.id DESC LIMIT 200",[id])).rows},
+    async runtimeSearchMessages(id,contact,input){return searchRuntimeMessages(pool,id,contact,input)},
     async runtimeChat(id,contact){return (await pool.query(`SELECT recent.*,a.filename AS attachment_name,a.kind AS attachment_kind,a.mime AS attachment_mime,a.size AS attachment_size,a.expires_at AS attachment_expires_at,(a.content IS NOT NULL AND a.expires_at>now()) AS attachment_available,(a.expires_at<=now()) AS attachment_expired,
       q.id AS resolved_quoted_message_id,q.direction AS quoted_direction,q.body AS quoted_body,qa.filename AS quoted_attachment_name
       FROM (SELECT direction,body,created_at,id,external_id,wa_status,wa_text_sent_at,wa_edited_at,wa_sent_at,wa_revoked_at,wa_forward_kind,wa_forwarded,own_reaction,contact_reaction,quoted_message_id,quoted_external_id,quoted_preview,interpretation,media_status,reply_status,reply_source,reply_prompt_at FROM public.knj_runtime_messages WHERE bot_id=$1 AND contact=$2 ORDER BY id DESC LIMIT 200) recent

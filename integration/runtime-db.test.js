@@ -176,6 +176,19 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(deleted.id,edited.id);assert.equal(deleted.body,'[Mensaje eliminado]');assert.ok(deleted.wa_revoked_at);
     assert.equal((await db.runtimeChat(ids[1],quoteContact)).find(m=>m.external_id==='original').body,'Mensaje de otra empresa');
     assert.equal((await db.runtimeChat(ids[0],quoteContact)).find(m=>m.external_id==='reply').quoted_body,'[Mensaje eliminado]');
+    // History search matches literal case-insensitive text, excludes revoked messages and isolates chats/tenants.
+    assert.equal((await db.runtimeSearchMessages(ids[0],quoteContact,{query:'Mensaje actualizado'})).results.length,0);
+    assert.deepEqual((await db.runtimeSearchMessages(ids[1],quoteContact,{query:'MENSAJE'})).results.map(m=>m.preview),['Mensaje de otra empresa']);
+    const searchContact='98123456@lid';
+    await db.runtimeMessage(ids[1],searchContact,'search-other','in','100% search');
+    await db.runtimeMessage(ids[0],'98888888@lid','search-other','in','100% search');
+    for(let i=0;i<52;i++)await db.runtimeMessage(ids[0],searchContact,'search-'+i,'in','100% search '+i);
+    await db.runtimeMessage(ids[0],searchContact,'not-literal','in','100X search');
+    const searchPage=await db.runtimeSearchMessages(ids[0],searchContact,{query:'100% SEARCH'});
+    assert.equal(searchPage.results.length,50);assert.ok(searchPage.next);
+    const searchRest=await db.runtimeSearchMessages(ids[0],searchContact,{query:'100% SEARCH',before:searchPage.next});
+    assert.equal(searchRest.results.length,2);assert.equal(searchRest.next,null);
+    assert.equal(new Set([...searchPage.results,...searchRest.results].map(m=>m.id)).size,52);
     // A revocation received before the original prevents an old message from reappearing.
     assert.equal(await db.runtimeRevoke(ids[0],{...revokedChange,external:'never-seen',direction:'in'}),false);
     assert.equal(await db.runtimeMessage(ids[0],quoteContact,'never-seen','in','old text'),false);
@@ -272,13 +285,14 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
 
     // Releasing a slot does not reset credentials, messages or other bots.
     const saved = await db.runtimeSecret(ids[0], 'creds');
+    const historyBeforeStop=await db.runtimeHistory(ids[0]);
     await bot.action(ids[0], 'stop');
     await bot.tick();
     assert.equal(sockets.length, 14);
     assert.equal((await db.runtimeConfig(ids[12])).runtime_status, 'starting');
     assert.ok(active.slice(1).every(s => !s.ended));
     assert.equal(await db.runtimeSecret(ids[0], 'creds'), saved);
-    assert.equal((await db.runtimeHistory(ids[0])).length, 1);
+    assert.deepEqual(await db.runtimeHistory(ids[0]),historyBeforeStop);
 
     // An outgoing WhatsApp event may arrive first. Store the attachment reference once.
     const mediaContact='59800000004@s.whatsapp.net';

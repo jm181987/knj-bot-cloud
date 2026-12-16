@@ -210,10 +210,92 @@
   if(empty)empty.hidden=!q||count>0;
  }
  document.getElementById('tenant-chat-search')?.addEventListener('input',filterChats);
+ // Search saved history without putting message content in the URL or changing the reply draft.
+ const searchPanel=document.getElementById('tenant-history-search'),searchToggle=document.querySelector('[data-history-toggle]');
+ let searchResults=[],searchIndex=-1,searchBefore=null,searchQuery='',searchLoading=false,searchRequest=null;
+ const searchEl=selector=>searchPanel?.querySelector(selector);
+ const searchStatus=message=>{const el=searchEl('[data-history-status]');if(el&&el.textContent!==message)el.textContent=message};
+ function clearHistoryHit(){
+  for(const node of document.querySelectorAll('.wa-search-hit'))node.classList.remove('wa-search-hit');
+ }
+ function markHistoryPreview(text){
+  const preview=searchEl('[data-history-preview]');if(!preview||preview.textContent===text)return;
+  preview.replaceChildren();
+  const at=text.toLocaleLowerCase().indexOf(searchQuery.toLocaleLowerCase());
+  if(at<0||!searchQuery){preview.textContent=text;return}
+  const mark=document.createElement('mark');mark.textContent=text.slice(at,at+searchQuery.length);
+  preview.append(document.createTextNode(text.slice(0,at)),mark,document.createTextNode(text.slice(at+searchQuery.length)));
+ }
+ function syncHistoryHit(scroll=false){
+  if(!searchPanel||searchPanel.hidden)return;
+  const result=searchResults[searchIndex],resultView=searchEl('[data-history-result]');
+  resultView.hidden=!result;
+  if(!result){clearHistoryHit();return}
+  const article=Array.from(document.querySelectorAll('#tenant-messages [data-message-key]')).find(m=>m.dataset.messageKey===result.id);
+  for(const node of document.querySelectorAll('.wa-search-hit'))if(node!==article||node.classList.contains('wa-revoked'))node.classList.remove('wa-search-hit');
+  const revoked=article?.classList.contains('wa-revoked'),date=new Date(result.created_at);
+  const currentText=[article?.querySelector(':scope > p')?.textContent,article?.querySelector('.tenant-archived-file strong')?.textContent].find(text=>text?.toLocaleLowerCase().includes(searchQuery.toLocaleLowerCase()));
+  const text=revoked?'Mensaje eliminado':currentText||result.preview;
+  markHistoryPreview(String(text||''));
+  searchEl('[data-history-date]').textContent=(result.direction==='out'?'Empresa':'Cliente')+' · '+(Number.isNaN(date.getTime())?'':date.toLocaleString('es-UY'));
+  searchEl('[data-history-location]').textContent=revoked?'Mensaje eliminado':article?'Mensaje en la conversación': 'Vista previa de un mensaje anterior al historial cargado.';
+  if(article&&!revoked){article.classList.add('wa-search-hit');if(scroll)article.scrollIntoView({block:'center',behavior:'smooth'})}
+ }
+ function historyNavigation(){
+  if(!searchPanel)return;
+  const nav=searchEl('.wa-history-navigation');nav.hidden=!searchQuery&&!searchLoading;
+  searchEl('[data-history-prev]').disabled=searchLoading||searchIndex<=0;
+  searchEl('[data-history-next]').disabled=searchLoading||searchIndex<0||searchIndex>=searchResults.length-1&&!searchBefore;
+  if(searchLoading){searchStatus('Buscando…');return}
+  if(!searchResults.length){searchStatus(searchQuery?'Sin coincidencias.':'');return}
+  searchStatus((searchIndex+1)+' de '+searchResults.length+(searchBefore?'+':'')+' resultados');
+ }
+ function cancelHistorySearch(){
+  searchRequest?.abort();searchRequest=null;searchLoading=false;searchResults=[];searchIndex=-1;searchBefore=null;searchQuery='';
+  clearHistoryHit();
+  if(searchPanel){searchEl('[data-history-result]').hidden=true;searchEl('[data-history-preview]').replaceChildren();historyNavigation()}
+ }
+ function toggleHistorySearch(open){
+  if(!searchPanel||!searchToggle)return;
+  searchPanel.hidden=!open;searchToggle.setAttribute('aria-expanded',String(open));
+  if(open){closeMessageMenu();searchEl('[data-history-query]').focus()}
+  else{cancelHistorySearch();searchEl('[data-history-query]').value='';searchToggle.focus({preventScroll:true})}
+ }
+ async function loadHistorySearch(query,before=null){
+  if(!searchPanel||searchPanel.hidden)return;
+  if(!before){cancelHistorySearch();searchQuery=query;if(!query)return}
+  const request=new AbortController();searchRequest=request;searchLoading=true;historyNavigation();
+  try{
+   const url=new URL(location.href);url.searchParams.set('history-search','1');url.hash='';
+   const data=new URLSearchParams({csrf:searchPanel.dataset.searchCsrf,contact:searchPanel.dataset.searchContact,query,...(before?{before}:{})});
+   const response=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',body:data,signal:request.signal});
+   const payload=await response.json().catch(()=>null);
+   if(searchRequest!==request)return;
+   if(!response.ok||!Array.isArray(payload?.results))throw Error(payload?.message||'No se pudo buscar en la conversación.');
+   const rows=payload.results.filter(row=>typeof row.id==='string'&&typeof row.preview==='string'&&!searchResults.some(previous=>previous.id===row.id));
+   const firstNew=searchResults.length;
+   searchResults.push(...rows);searchBefore=payload.next&&payload.next!==before?payload.next:null;
+   if(rows.length)searchIndex=firstNew;
+   if(!rows.length&&!searchResults.length)searchIndex=-1;
+   searchLoading=false;historyNavigation();syncHistoryHit(true);
+  }catch(error){
+   if(searchRequest!==request)return;
+   searchLoading=false;historyNavigation();searchStatus(error.message||'No se pudo buscar en la conversación.');
+  }finally{if(searchRequest===request)searchRequest=null}
+ }
+ if(searchPanel&&searchToggle){
+  searchToggle.addEventListener('click',()=>toggleHistorySearch(searchPanel.hidden));
+  searchEl('[data-history-close]').addEventListener('click',()=>toggleHistorySearch(false));
+  searchPanel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();toggleHistorySearch(false)}});
+  searchEl('[data-history-query]').addEventListener('input',cancelHistorySearch);
+  searchEl('.wa-history-search-form').addEventListener('submit',e=>{e.preventDefault();const query=searchEl('[data-history-query]').value.trim();if(query)void loadHistorySearch(query)});
+  searchEl('[data-history-prev]').addEventListener('click',()=>{if(!searchLoading&&searchIndex>0){searchIndex--;historyNavigation();syncHistoryHit(true)}});
+  searchEl('[data-history-next]').addEventListener('click',()=>{if(searchLoading)return;if(searchIndex<searchResults.length-1){searchIndex++;historyNavigation();syncHistoryHit(true)}else if(searchBefore)void loadHistorySearch(searchQuery,searchBefore)});
+ }
  // Opening a disclosure is local UI state, not a changed server response.
  function normalizedMarkup(node){
-  const copy=node.cloneNode(true);copy.classList.remove('wa-quote-selected','wa-quote-flash');
-  for(const message of copy.querySelectorAll('.wa-quote-selected,.wa-quote-flash'))message.classList.remove('wa-quote-selected','wa-quote-flash');
+  const copy=node.cloneNode(true);copy.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit');
+  for(const message of copy.querySelectorAll('.wa-quote-selected,.wa-quote-flash,.wa-search-hit'))message.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit');
   for(const trigger of copy.querySelectorAll('[data-message-menu-trigger]'))trigger.setAttribute('aria-expanded','false');
   for(const panel of copy.querySelectorAll('[data-message-menu-panel]')){panel.hidden=true;panel.removeAttribute('popover');panel.removeAttribute('style')}
   for(const form of copy.querySelectorAll('.wa-reaction-form[data-sending]')){delete form.dataset.sending;for(const button of form.querySelectorAll('button'))button.disabled=false}
@@ -296,7 +378,7 @@
      if(bottom)current.scrollTop=current.scrollHeight;
     }
    }
-   enhanceMedia();filterChats();
+   enhanceMedia();filterChats();syncHistoryHit();
   }catch{}finally{busy=false}
  }
  setInterval(refresh,4000);
