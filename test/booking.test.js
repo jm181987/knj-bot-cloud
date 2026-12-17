@@ -170,3 +170,12 @@ test('customer confirmation distinguishes a request from a confirmed appointment
  assert.match(converse(d,key,'Sí, por favor',now),/pendiente de aprobación/);
  assert.equal(d.rows[0].status,'pendiente');
 });
+
+test('single agenda shows calendar, tasks and conversation picker inside the module',()=>{
+ const d=state();visit(d,'telegram:1');converse(d,'telegram:1','confirmar',now);
+ const options={tasks:[{title:'Llamar a Ana',due:'2027-03-01'}],taskPanel:'Seguimiento',contacts:[{contact:'123@lid',name:'Ana'}],threads:[{kind:'webchat',id:'10',name:'Web'},{kind:'telegram',id:'9',name:'T'}]};
+ const html=agendaView(d,'1','csrf',true,new URLSearchParams('view=day&date=2027-03-01'),false,now,options);
+ for(const label of ['Llamar a Ana','Seguimiento','whatsapp:123@lid','webchat:10','telegram:9','Confirmar cita','ag-grid','Configuración de la agenda'])assert.ok(html.includes(label),label);
+ assert.match(html,/method="post" action="[^"]*agenda=1/);
+ assert.doesNotMatch(html,/Volver a tareas|Abrir agenda de reservas/);
+});
