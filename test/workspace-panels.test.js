@@ -1,3 +1,4 @@
+import {defaults as agendaDefaults} from '../src/booking.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -66,7 +67,7 @@ test('filter UI handles accents, compound status, clear, mobile create forms and
 test('real portal workspace route retains scoped mutations, subscription, role and CSRF checks',async()=>{
  const hash=await hashPassword('password-test-12345');let role='owner',allowed=true;const calls=[];
  const row=()=>({bot_id:'7',revision:'1',enabled:true,password_hash:hash,role,local_runtime:true,allowed});
- const datasets={tenantStats:{company_name:'Empresa',name:'Bot',runtime_status:'connected',plan:'Pro',contacts:1,incoming:2,outgoing:1,tasks:1},runtimeChats:[contact],tenantTasks:tasks,tenantKnowledge:'Conocimiento',tenantRules:[],centralAccounts:[],tenantSubscription:{plan:'Pro',reply_limit:100,user_limit:2,used:1},tenantAudit:[],brandVersions:{}};
+ const datasets={agenda:{config:{...agendaDefaults,enabled:true},rows:[]},tenantStats:{company_name:'Empresa',name:'Bot',runtime_status:'connected',plan:'Pro',contacts:1,incoming:2,outgoing:1,tasks:1},runtimeChats:[contact],tenantTasks:tasks,tenantKnowledge:'Conocimiento',tenantRules:[],centralAccounts:[],tenantSubscription:{plan:'Pro',reply_limit:100,user_limit:2,used:1},tenantAudit:[],brandVersions:{}};
  const admin=createAdmin({db:{},env:{ADMIN_EMAIL:'admin@example.invalid',ADMIN_PASSWORD:'long-admin-password-123',SAAS_ADMIN_ENABLED:'true'},commercial:{ready:()=>true,portalCandidates:async()=>[row()],portalBots:async()=>[row()]},multibot:{ready:()=>true,tenant:async(method,...args)=>{calls.push([method,...args]);return datasets[method]},simulate:async()=>{throw Error('unavailable')}}});
  const server=createServer((req,res)=>admin(req,res).catch(e=>{res.writeHead(500);res.end(String(e))}));await new Promise(r=>server.listen(0,'127.0.0.1',r));
  try{
@@ -74,7 +75,7 @@ test('real portal workspace route retains scoped mutations, subscription, role a
   assert.equal(login.status,303);const cookie=login.headers.get('set-cookie').split(';')[0],url=base+'/customer-workspace?bot=7&module=';
   const get=mod=>fetch(url+mod,{headers:{cookie},redirect:'manual'});
   for(const mod of ['dashboard','tasks','knowledge','rules','simulator','team','subscription','audit']){const page=await get(mod);assert.equal(page.status,200,mod);assert.match(await page.text(),/workspace-panels\.js/)}
-  const page=await get('tasks'),html=await page.text(),csrf=html.match(/name="csrf" value="([^"]+)"/)[1];assert.match(html,/María/);
+  const page=await get('tasks'),html=await page.text(),csrf=html.match(/name="csrf" value="([^"]+)"/)[1];assert.match(html,/María/);assert.match(html,/ag-grid/);assert.match(html,/Nueva cita/);assert.doesNotMatch(html,/Abrir agenda de reservas/);
   const post=(mod,body)=>fetch(url+mod,{method:'POST',headers:{cookie},body:new URLSearchParams(body),redirect:'manual'});
   const values={csrf,action:'create',title:'Nueva',due:'2026-12-16',contact:'123@lid'};
   assert.equal((await post('tasks',{...values,csrf:'wrong'})).status,400);
