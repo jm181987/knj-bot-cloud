@@ -9,7 +9,14 @@ const statusLabels={queued:'En cola',processing:'Procesando',sent:'Enviada',manu
 const hidden=(name,value)=>'<input type="hidden" name="'+H(name)+'" value="'+H(value)+'">';
 const urlFor=(path,bot,params={})=>path+'?'+new URLSearchParams({bot,...params}).toString();
 const date=v=>{const d=new Date(v);return Number.isNaN(d.getTime())?'':d.toLocaleString('es',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})};
-const stateChip=active=>'<span class="channel-chip '+(active?'is-active':'')+'">'+(active?'Activo':'Pausado')+'</span>';
+const stateChip=(active,inactiveLabel='Pausado')=>'<span class="channel-chip '+(active?'is-active':'')+'">'+(active?'Activo':H(inactiveLabel))+'</span>';
+function whatsappChip(bot){
+ const status=bot.runtime_status;
+ if(bot.allowed===false||bot.enabled===false)return stateChip(false,'Inactivo');
+ if(status==='pairing')return stateChip(false,'QR pendiente');
+ if(status==='starting'||status==='pairing_restart')return stateChip(false,'Conectando');
+ return stateChip(status==='connected','Sin conexión');
+}
 export function channelBotPicker(bots,path){
  return '<div class="channel-heading"><div><h1>'+(path==='/channels'?'Canales de comunicación':'Bandeja multicanal')+'</h1><p>Selecciona una instancia.</p></div></div><div class="channel-bot-grid">'+bots.filter(b=>b.local_runtime).map(b=>'<a class="card channel-bot" href="'+H(urlFor(path,b.id))+'"><strong>'+H(b.name)+'</strong><small>'+H(b.company_name)+'</small><span>Abrir →</span></a>').join('')+'</div><link rel="stylesheet" href="/assets/channel.css">';
 }
@@ -44,7 +51,7 @@ export function channelSettingsView({bot,rows,csrf,editable,telegramReady,origin
  const web=rows.find(x=>x.kind==='webchat'),tg=rows.find(x=>x.kind==='telegram'),id=String(bot.bot_id||bot.id),form=(action,content)=>'<form method="post">'+hidden('csrf',csrf)+hidden('action',action)+content+'</form>';
  const edit=editable?'':' disabled',link=web?'/chat-web/'+web.public_key:'';
  return '<div class="channel-heading"><div><small>'+H(bot.company_name||'')+' / '+H(bot.name)+'</small><h1>Canales de comunicación</h1><p>Conecta los canales de atención de este bot.</p></div><a class="settings-primary" href="'+H(urlFor('/channel-inbox',id))+'">Abrir bandeja multicanal</a></div>'+(notice?'<p class="'+(error?'error':'setting-notice')+'" role="status">'+H(notice)+'</p>':'')+
- '<section class="channel-card-grid"><article class="card channel-card"><header><span class="channel-icon wa">W</span><div><h2>WhatsApp</h2><small>Sesión de WhatsApp existente</small></div></header><p>Conexión mediante el motor actual y su QR independiente.</p><a href="'+H(urlFor(portal?'/customer-bot':'/runtime-admin',id))+'">Gestionar WhatsApp e IA →</a>'+guideButton('wa','WhatsApp')+'</article>'+
+ '<section class="channel-card-grid"><article class="card channel-card"><header><span class="channel-icon wa">W</span><div><h2>WhatsApp</h2><small>Sesión de WhatsApp existente</small></div>'+whatsappChip(bot)+'</header><p>Conexión mediante el motor actual y su QR independiente.</p><a href="'+H(urlFor(portal?'/customer-bot':'/runtime-admin',id))+'">Gestionar WhatsApp e IA →</a>'+guideButton('wa','WhatsApp')+'</article>'+
  '<article class="card channel-card"><header><span class="channel-icon tg">✈</span><div><h2>Telegram</h2><small>Bot de Telegram privado</small></div>'+stateChip(tg?.enabled)+'</header>'+(tg?.username?'<p>Cuenta: <a href="https://t.me/'+H(tg.username)+'" target="_blank" rel="noopener noreferrer">@'+H(tg.username)+'</a></p>':'<p>Conecta un bot dedicado creado en BotFather.</p>')+
  (!telegramReady?'<p class="error">Configura el dominio HTTPS público en CHANNEL_PUBLIC_BASE_URL y la clave MASTER_ENCRYPTION_KEY.</p>':'')+
  form('telegram-connect','<label>Token de BotFather<input id="channel-telegram-token" name="token" type="password" autocomplete="off" required maxlength="180" placeholder="Token del bot de Telegram"'+edit+(!telegramReady?' disabled':'')+'></label><button'+edit+(!telegramReady?' disabled':'')+'>'+(tg?'Reconectar Telegram':'Conectar Telegram')+'</button>')+
