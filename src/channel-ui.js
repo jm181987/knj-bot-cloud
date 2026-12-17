@@ -45,5 +45,21 @@ if(inbox){
  }
  if(log)log.scrollTop=log.scrollHeight;poll();setInterval(poll,4000);document.addEventListener('visibilitychange',poll);
 }
+// Keep connection help separate from the forms: opening/closing never changes channel state.
+document.querySelectorAll('[data-channel-guide-open]').forEach(trigger=>{
+ const dialog=$('channel-guide-'+trigger.dataset.channelGuideOpen);
+ if(!dialog||typeof dialog.showModal!=='function')return;
+ let nextFocus=null;
+ trigger.addEventListener('click',()=>{if(!dialog.open){nextFocus=null;dialog.showModal()}});
+ dialog.querySelectorAll('[data-channel-guide-close]').forEach(b=>b.addEventListener('click',()=>dialog.close()));
+ dialog.querySelectorAll('[data-channel-guide-focus]').forEach(b=>b.addEventListener('click',()=>{
+  const target=$(b.dataset.channelGuideFocus);
+  nextFocus=target&&!target.disabled?target:null;
+  dialog.close();
+ }));
+ // Native modal handles Escape and keyboard focus confinement.
+ dialog.addEventListener('click',e=>{if(e.target===dialog&&e.detail>0)dialog.close()});
+ dialog.addEventListener('close',()=>{if(dialog.open)return;const target=nextFocus||trigger;nextFocus=null;target.focus()});
+});
 document.querySelectorAll('[data-copy-chat]').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(new URL(b.dataset.copyChat,location.origin).href);b.textContent='Enlace copiado'}catch{b.textContent='Copia el enlace del campo superior'}}));
 })();
