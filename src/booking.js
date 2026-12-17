@@ -23,7 +23,7 @@ function instant(c,date,t){
  return guess*2-toMs(local(c,guess));
 }
 export function available(c,rows,date,index,person,now,except){
- if(!/^\d{4}-\d\d-\d\d$/.test(date)||date<local(c,now).slice(0,10)||date>local(c,now+90*day).slice(0,10)||!list(c.days).includes(String(new Date(date).getUTCDay()||7))||list(c.holidays).includes(date)||!list(c.staff).includes(person))return [];
+ if(!/^\d{4}-\d\d-\d\d$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date<local(c,now).slice(0,10)||date>local(c,now+90*day).slice(0,10)||!list(c.days).includes(String(new Date(date).getUTCDay()||7))||list(c.holidays).includes(date)||!list(c.staff).includes(person))return [];
  const [name,n,price]=services(c)[index],duration=+n,slots=[],[from,to]=c.pause.split('-');
  for(let i=minutes(c.open);i+duration<=minutes(c.close);i+=duration){
   if(c.pause&&time(i)<to&&time(i+duration)>from)continue;
@@ -59,6 +59,7 @@ export function converse(data,who,text,now=Date.now()){
  if(s.step==='select'){
   const r=mine.find(r=>r.id===s.ids[i]);if(!r)return retry;
   s.old=r.id;s.customer=r.customer;s.phone=r.phone;
+  if(s.act==='move'&&rows.some(x=>x.replaces===r.id&&x.status==='pendiente'))return finish('Ya tenés un cambio pendiente de aprobación.');
   if(s.act==='cancel'){s.step='cancel';return '¿Cancelar '+summary(r)+'? Escribí CONFIRMAR o SALIR.'}
   s.step='service';return 'Elegí servicio.\n'+menu(services(c).map(v=>v[0]));
  }
@@ -86,10 +87,11 @@ export function converse(data,who,text,now=Date.now()){
  if(t!=='confirmar')return 'Escribí CONFIRMAR o SALIR.';
  const old=mine.find(r=>r.id===s.old);
  if(s.old&&!old)return finish('La cita cambió. Consultá tus citas nuevamente.');
- if(s.step==='cancel'){old.status='cancelada';return finish('Cita cancelada.')}
+ if(s.step==='cancel'){old.status='cancelada';for(const child of rows)if(child.replaces===old.id&&child.status==='pendiente')child.status='cancelada';return finish('Cita cancelada.')}
  if(!options().some(r=>r.start===s.slot.start)){s.step='date';return 'Ese horario ya no está libre. Indicá otra fecha.'}
- if(old)old.status='cancelada';
- const r={...s.slot,id:randomUUID(),who,customer:s.customer,phone:s.phone,status:c.approval?'pendiente':'confirmada'};
+ if(old&&(!c.approval||old.status==='pendiente'))old.status='cancelada';
+ const r={...s.slot,replaces:old?.status==='confirmada'?old.id:old?.replaces,id:randomUUID(),who,customer:s.customer,phone:s.phone,status:c.approval?'pendiente':'confirmada'};
+ if(r.status==='confirmada')r.sent=[1,24].filter(h=>r.start-now<=h*3600000);
  rows.push(r);return finish('Cita '+r.status+(c.approval?' de aprobación':'')+'. '+summary(r)+' ('+c.zone+').');
 }
 
@@ -130,20 +132,25 @@ export function bookingStore(pool){
     const r=d.rows.find(x=>x.id===get('id')&&x.status!=='cancelada'&&x.start>Date.now());
     if(act==='new'&&d.config.enabled){
      const who=get('who'),[kind,peer]=who.split(':');
-     if(!peer||who!==kind+':'+peer||!get('customer')||!/^\+?[0-9 -]{7,22}$/.test(get('phone')))throw Error('contact');
+     if(!['whatsapp','telegram','webchat'].includes(kind)||!peer||who!==kind+':'+peer||!get('customer')||!/^\+?[0-9 -]{7,22}$/.test(get('phone')))throw Error('contact');
      const found=kind==='whatsapp'?await q.query('SELECT 1 FROM public.knj_runtime_messages WHERE bot_id=$1 AND contact=$2 LIMIT 1',[id,peer]):await q.query('SELECT 1 FROM public.knj_channel_threads WHERE bot_id=$1 AND kind=$2 AND id=$3',[id,kind,peer]);
      if(!found.rowCount)throw Error('unknown');
      const slot=available(d.config,d.rows,get('date'),Number(get('service')),get('person'),Date.now()).find(x=>x.when.endsWith(' '+get('hour')));
      if(!slot)throw Error('slot');
      d.rows.push({...slot,id:randomUUID(),who,customer:get('customer').slice(0,90),phone:get('phone'),status:'confirmada',notify:true});
-    }else if(r&&['confirmada','cancelada'].includes(act)&&r.status!==act){r.status=act;r.notify=true}
+    }else if(r&&['confirmada','cancelada'].includes(act)&&r.status!==act){r.status=act;r.notify=true;r.failed=false;
+     if(act==='confirmada'&&r.replaces){
+      const previous=d.rows.find(x=>x.id===r.replaces&&x.who===r.who&&x.status==='confirmada');
+      if(previous)previous.status='cancelada';
+     }
+     if(act==='cancelada')for(const child of d.rows)if(child.replaces===r.id&&child.status==='pendiente')child.status='cancelada';}
     else if(r&&act==='move'){
      const i=services(d.config).findIndex(v=>v[0]===r.name);
      const slot=available(d.config,d.rows,get('date'),i,r.person,Date.now(),r.id).find(x=>x.when.endsWith(' '+get('hour')));
      if(!slot)throw Error('slot');
      Object.assign(r,slot,{notify:true,sent:[]});
     }else throw Error('invalid');
-    d.sessions={};
+    delete d.sessions[r?.who||get('who')];
    },true);
   },
   async agendaTick(send){

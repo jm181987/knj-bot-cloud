@@ -35,3 +35,18 @@ test('breaks, closures, expiry, disabled feature and escaping',()=>{
  assert.throws(()=>validate({...c,services:'Prueba|0|10'}));
  c.staff='<script>';assert.ok(!agendaView(d,'1','x',true,new URLSearchParams(),false).includes('<script>'));
 });
+test('approved appointment remains valid while a new time awaits approval',()=>{
+ const d=state(),key='webchat:1';
+ visit(d,key);converse(d,key,'confirmar',now);d.rows[0].status='confirmada';
+ for(const step of ['reprogramar cita','1','1','1','hoy','11:00','confirmar'])converse(d,key,step,now);
+ assert.equal(d.rows[0].status,'confirmada');
+ assert.equal(d.rows[1].replaces,d.rows[0].id);
+ assert.equal(d.rows[1].status,'pendiente');
+});
+test('only one reminder per window and only to the booked thread',async()=>{
+ const d=state(),sent=[];d.config.reminders=true;
+ d.rows.push({id:'abc',who:'telegram:2',status:'confirmada',start:Date.now()+2*3600000});
+ const store=bookingStore({query:async()=>({rows:[{bot_id:4}]}),connect:async()=>({query:async()=>({rows:[{data:d}]}),release(){}})});
+ for(let i=0;i<2;i++)await store.agendaTick(async(id,key)=>sent.push([id,key]));
+ assert.deepEqual(sent,[[4,'telegram:2']]);
+});
