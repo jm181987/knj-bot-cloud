@@ -1,3 +1,4 @@
+import {widgetRequest} from './widget-public.js';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {digest,visitorToken,verifyWebhook} from './channel-runtime.js';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -20,7 +21,7 @@ function chatPage(cfg,token){
 // and browser visitors can only access the thread identified by their scoped HttpOnly cookie.
 export async function publicChannelRequest(req,res,url,runtime){
  const web=url.pathname.match(/^\/chat-web\/([a-f0-9]{48})$/),tg=url.pathname.match(/^\/channels\/telegram\/([a-f0-9]{48})$/);
- if(!web&&!tg)return false;
+ if(!web&&!tg)return widgetRequest(req,res,url,runtime,json,readJson);
  if(!runtime)return json(res,503,{message:'Canales temporalmente no disponibles.'});
  if(tg){
   if(req.method!=='POST')return json(res,405,{message:'Método no permitido.'});

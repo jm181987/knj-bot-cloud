@@ -10,3 +10,31 @@
 .channel-card .channel-guide-trigger{margin-top:auto;display:flex;align-items:center;justify-content:center;gap:.5rem;color:var(--accent);font-size:.82rem;background:var(--surface-alt);border-color:var(--line)}.channel-guide-trigger span{display:grid;place-items:center;width:1.25rem;height:1.25rem;border:1px solid currentColor;border-radius:50%;font-size:.75rem;line-height:1;font-weight:700}.channel-card .channel-guide-trigger:hover{background:var(--selected);border-color:var(--accent)}
 dialog.channel-guide{position:fixed;inset:0;margin:auto;padding:0;inline-size:min(640px,calc(100% - 2rem));max-inline-size:none;block-size:fit-content;max-block-size:calc(100dvh - 2rem);border:1px solid var(--line);border-radius:18px;background:var(--surface);color:var(--ink);overflow:auto;overscroll-behavior:contain;box-shadow:0 24px 80px #07102366}.channel-guide::backdrop{background:#060b16b3}.channel-guide-inner{min-inline-size:0}.channel-guide-head{display:flex;align-items:center;gap:.8rem;padding:1.05rem 1.2rem;border-bottom:1px solid var(--line);background:var(--surface);position:sticky;top:0;z-index:1}.channel-guide-head>div{flex:1;min-width:0}.channel-guide-head small{display:block;font-size:.75rem;color:var(--muted);font-weight:600}.channel-guide-head h2{margin:0;font-size:1.2rem;line-height:1.3}.channel-guide-head .channel-icon{width:44px;height:44px}.channel-guide-head .channel-guide-close{display:grid;place-items:center;padding:0;min-width:40px;min-height:40px;font-size:1.4rem;line-height:1}.channel-guide-content{padding:1.1rem 1.2rem}.channel-guide-steps{padding:0;margin:0;list-style:none;counter-reset:guide-step;display:grid;gap:1rem}.channel-guide-steps li{counter-increment:guide-step;display:grid;grid-template-columns:2rem minmax(0,1fr);gap:.75rem;align-items:start}.channel-guide-steps li:before{content:counter(guide-step);display:grid;place-items:center;width:2rem;height:2rem;border-radius:50%;background:var(--selected);color:var(--accent);font-size:.82rem;font-weight:700}.channel-guide-steps li strong{font-size:.91rem}.channel-guide-steps li p{font-size:.84rem;line-height:1.5;margin:.2rem 0 0}.channel-guide-steps p strong{font-size:inherit}.channel-guide-steps code,.channel-guide-note code{overflow-wrap:anywhere;color:var(--ink);font-size:.8rem;background:var(--surface-alt);border-radius:.3rem;padding:.12rem .25rem}.channel-guide-note{margin-top:1.1rem;padding:.75rem .85rem;border-radius:10px;border:1px solid var(--line);background:var(--surface-alt);font-size:.8rem;line-height:1.5;color:var(--muted)}.channel-guide-note strong{color:var(--ink)}.channel-guide-footer{display:flex;justify-content:flex-end;align-items:center;gap:.6rem;flex-wrap:wrap;padding:.85rem 1.2rem;border-top:1px solid var(--line);background:var(--surface);position:sticky;bottom:0}.channel-guide-footer button,.channel-guide-primary{min-height:44px;font-size:.85rem}.channel-guide-primary{display:inline-flex;align-items:center;justify-content:center;padding:.65rem 1rem;border-radius:.65rem;background:var(--accent);color:var(--accent-ink);text-decoration:none;font-weight:650}
 @media(max-width:480px){dialog.channel-guide{inline-size:calc(100% - 1rem);max-block-size:calc(100dvh - 1rem);border-radius:14px}.channel-guide-head,.channel-guide-content,.channel-guide-footer{padding:.8rem}.channel-guide-head h2{font-size:1.05rem}.channel-guide-footer>*{flex:1 1 auto;text-align:center}.channel-guide-steps{gap:.85rem}}
+
+/* Embeddable channel editor and iframe */
+dialog.widget-editor{inline-size:min(830px,calc(100% - 1.2rem))}
+.widget-editor .widget-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.95fr);gap:1.4rem;align-items:start}
+.widget-grid fieldset{margin:0;padding:0;border:0;min-width:0}
+.widget-grid fieldset label{margin:.65rem 0 .25rem;font-size:.85rem}
+.widget-grid fieldset label:first-child{margin-top:0}
+.widget-grid fieldset small,.widget-install small{display:block;margin-top:.35rem}
+.widget-grid .widget-options{display:flex;align-items:end;gap:1rem}
+.widget-options label{flex:1}.widget-grid .widget-options input[type=color]{padding:4px;cursor:pointer}
+.widget-editor #widget-save{margin-top:1rem;width:100%}.widget-editor #widget-remove{margin-top:.45rem;width:auto}
+.widget-editor .widget-preview{display:flex;flex-direction:column;gap:12px;justify-content:end;background:var(--surface-alt);border:1px solid var(--line);border-radius:14px;padding:1rem;margin-top:.65rem;min-height:290px}
+.widget-sample{width:min(95%,270px);overflow:hidden;border-radius:14px;background:#f4f6fa;box-shadow:0 8px 24px #0710231a;min-height:175px}
+.widget-brand{display:flex;gap:8px;align-items:center;padding:.85rem;font-size:.88rem}
+.widget-brand img{width:34px;height:34px;border-radius:50%;background:white}
+.widget-brand b{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.widget-editor .widget-preview p{font:14px/1.45 system-ui;background:white;color:#182434;border:1px solid #e0e6ef;border-radius:12px 12px 12px 3px;padding:.7rem;margin:.8rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.widget-preview>span{display:grid;place-items:center;border-radius:50%;width:46px;height:46px;font-size:18px}
+.widget-install{border-top:1px solid var(--line);margin-top:1.2rem;padding-top:1rem;font-size:.85rem}
+.widget-install ol{padding-left:1.2rem;color:var(--muted);line-height:1.65}
+.widget-install textarea{font:13px/1.5 monospace;margin-bottom:.7rem;overflow-wrap:anywhere}
+.widget-body .webchat-app{width:100%;height:100dvh;min-height:0;border:none;border-radius:0;box-shadow:none}
+.widget-body .webchat-log{padding:.8rem}
+.widget-body .webchat-welcome{align-self:flex-start;max-width:90%;margin:0;background:white;border:1px solid var(--line);border-radius:12px 12px 12px 3px;padding:.7rem;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;color:var(--ink)}
+.widget-body img.webchat-avatar{background:white;object-fit:contain}
+.widget-body #widget-minimize{background:transparent;color:inherit;font-size:1.5rem;padding:0;width:42px}
+.widget-body #webchat-input{font-size:16px}
+@media(max-width:660px){.widget-editor .widget-grid{grid-template-columns:minmax(0,1fr)}.widget-editor .widget-preview{min-height:0}}

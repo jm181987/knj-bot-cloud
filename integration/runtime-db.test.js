@@ -462,6 +462,16 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal((await cs.webConfigure(ba.id,'f'.repeat(48),'owner')).public_key,webKey);
     await cs.webConfigure(bb.id,otherKey,'owner');
     assert.equal((await cs.publicConfig(webKey,'webchat')).bot_id,ba.id);
+    const widgetKey='1'.repeat(48),site='https://tienda.example.com',widget={enabled:true,sites:[site],color:'#123456'};
+    assert.ok(await cs.saveWidget(ba.id,widget,widgetKey,'owner'));
+    assert.ok(await cs.saveWidget(ba.id,widget,'2'.repeat(48),'owner'));
+    assert.equal((await cs.widgetConfig(widgetKey,site)).bot_id,ba.id);
+    assert.equal(await cs.widgetConfig(widgetKey,site+'.invalid'),undefined);
+    assert.equal(await cs.widgetConfig(otherKey,site),undefined);
+    assert.deepEqual((await cs.settings(ba.id)).find(r=>r.kind==='webchat').widget,widget);
+    assert.ok(await cs.saveWidget(ba.id,{...widget,enabled:false},widgetKey,'owner'));
+    assert.equal(await cs.widgetConfig(widgetKey,site),undefined);
+    assert.ok(await cs.saveWidget(ba.id,widget,widgetKey,'owner'));
     const webInput={bot:ba.id,kind:'webchat',key:webKey,peer,name:'Visitante web',external:'message-1',body:'Mensaje bot A'};
     const first=await cs.receive(webInput);assert.equal(first.status,'queued');
     assert.equal((await cs.receive(webInput)).status,'duplicate');
@@ -496,6 +506,7 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.ok(await cs.disable(ba.id,'webchat','owner'));assert.equal(await cs.reserve(ba.id,'webchat'),false);
     assert.equal((await cs.receive({...webInput,external:'paused'})).status,'inactive');
     assert.equal((await cs.publicConfig(webKey,'webchat')).enabled,false);
+    assert.equal(await cs.widgetConfig(widgetKey,site),undefined);
     }
     {
     // Duplicating a bot copies its behavior and knowledge, but creates no live session or tenant data.

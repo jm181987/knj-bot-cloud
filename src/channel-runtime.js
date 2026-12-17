@@ -73,6 +73,10 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
  return {
   ready:()=>true,telegramReady:()=>keyReady&&!!origin,origin,
   settings:bot=>store.settings(bot),config:(bot,kind)=>store.config(bot,kind),publicConfig:(publicKey,kind)=>store.publicConfig(publicKey,kind),
+  widgetConfig:(key,site)=>store.widgetConfig(key,site),
+  async saveWidget(bot,settings,actor){
+   if(!await store.saveWidget(bot,settings,random(24),actor))throw error('CHANNEL_WIDGET','Activa el chat web y revisa la suscripción del bot.');
+  },
   async enableWeb(bot,actor){const cfg=await store.webConfigure(bot,random(24),actor);if(!cfg)throw error('CHANNEL_INACTIVE','Bot no disponible.');return cfg},
   async connectTelegram(bot,token,actor){
    if(!keyReady||!origin)throw error('CHANNEL_CONFIG','Configura CHANNEL_PUBLIC_BASE_URL y MASTER_ENCRYPTION_KEY.');

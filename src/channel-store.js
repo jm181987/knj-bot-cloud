@@ -7,6 +7,8 @@ export function createChannelStore(pool){
  return {
   async init(){
    await pool.query("CREATE TABLE IF NOT EXISTS public.knj_bot_channels(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,kind text NOT NULL CHECK(kind IN ('telegram','webchat')),public_key text NOT NULL UNIQUE,enabled boolean NOT NULL DEFAULT false,provider_id text UNIQUE,username text,secret_cipher text,webhook_hash text,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(bot_id,kind))");
+   await pool.query("ALTER TABLE public.knj_bot_channels ADD COLUMN IF NOT EXISTS widget jsonb NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS widget_key text");
+   await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS knj_widget_key_idx ON public.knj_bot_channels(widget_key) WHERE widget_key IS NOT NULL");
    await pool.query("CREATE TABLE IF NOT EXISTS public.knj_channel_threads(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,bot_id bigint NOT NULL,kind text NOT NULL,peer text NOT NULL,name text NOT NULL DEFAULT '',manual boolean NOT NULL DEFAULT false,stage text NOT NULL DEFAULT 'nuevo',created_at timestamptz NOT NULL DEFAULT now(),FOREIGN KEY(bot_id,kind) REFERENCES public.knj_bot_channels(bot_id,kind) ON DELETE CASCADE,UNIQUE(bot_id,kind,peer))");
    await pool.query("CREATE TABLE IF NOT EXISTS public.knj_channel_messages(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,thread_id bigint NOT NULL REFERENCES public.knj_channel_threads(id) ON DELETE CASCADE,external_id text NOT NULL,direction text NOT NULL CHECK(direction IN ('in','out')),body text NOT NULL,status text NOT NULL,source text,created_at timestamptz NOT NULL DEFAULT now(),claimed_at timestamptz,UNIQUE(thread_id,external_id,direction))");
    await pool.query("CREATE INDEX IF NOT EXISTS knj_channel_pending_idx ON public.knj_channel_messages(id) WHERE status='queued'");
@@ -14,9 +16,15 @@ export function createChannelStore(pool){
    await pool.query("CREATE INDEX IF NOT EXISTS knj_channel_history_idx ON public.knj_channel_messages(thread_id,id DESC)");
    await pool.query("CREATE INDEX IF NOT EXISTS knj_channel_recent_idx ON public.knj_channel_messages(thread_id,created_at DESC)");
   },
-  async settings(bot){return (await pool.query("SELECT ch.kind,ch.public_key,ch.enabled,ch.username,ch.provider_id,ch.updated_at FROM "+joined+" WHERE ch.bot_id=$1 AND "+base+" ORDER BY kind",[bot])).rows},
+  async settings(bot){return (await pool.query("SELECT ch.kind,ch.public_key,ch.enabled,ch.username,ch.provider_id,ch.widget,ch.widget_key,ch.updated_at FROM "+joined+" WHERE ch.bot_id=$1 AND "+base+" ORDER BY kind",[bot])).rows},
   async config(bot,kind){return one(pool,"SELECT ch.*,b.name,c.name AS company_name,("+active+") AS allowed FROM "+joined+" WHERE ch.bot_id=$1 AND ch.kind=$2 AND "+base,[bot,kind])},
   async publicConfig(key,kind){return one(pool,"SELECT ch.*,b.name,c.name AS company_name,("+active+") AS allowed FROM "+joined+" WHERE ch.public_key=$1 AND ch.kind=$2 AND "+base,[key,kind])},
+  async saveWidget(bot,settings,key,actor){
+   return one(pool,"WITH changed AS (UPDATE public.knj_bot_channels ch SET widget=$2::jsonb,widget_key=coalesce(ch.widget_key,$3),updated_at=now() FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE ch.bot_id=b.id AND ch.bot_id=$1 AND ch.kind='webchat' AND "+active+" RETURNING ch.bot_id), audit AS (INSERT INTO public.knj_tenant_audit(bot_id,actor,action) SELECT bot_id,$4,'channel:webchat:widget' FROM changed) SELECT bot_id FROM changed",[bot,JSON.stringify(settings),key,actor]);
+  },
+  async widgetConfig(key,site){
+   return one(pool,"SELECT ch.bot_id,ch.public_key,ch.widget,b.name,c.name AS company_name FROM "+joined+" WHERE ch.widget_key=$1 AND ch.kind='webchat' AND ch.enabled AND ch.widget->>'enabled'='true' AND (ch.widget->'sites') ? $2::text AND "+active,[key,site]);
+  },
   async webConfigure(bot,key,actor){
    return one(pool,"WITH changed AS (INSERT INTO public.knj_bot_channels(bot_id,kind,public_key,enabled) SELECT b.id,'webchat',$2,true FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE b.id=$1 AND "+base+" ON CONFLICT(bot_id,kind) DO UPDATE SET enabled=true,updated_at=now() RETURNING bot_id,public_key,enabled), audit AS (INSERT INTO public.knj_tenant_audit(bot_id,actor,action) SELECT bot_id,$3,'channel:webchat:enable' FROM changed) SELECT public_key,enabled FROM changed",[bot,key,actor]);
   },

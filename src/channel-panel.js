@@ -1,3 +1,4 @@
+import {widgetEditor,widgetSettings} from './widget-settings.js';
 import {channelId,channelKinds} from './channel-runtime.js';
 import {flowStages} from './visual-flow.js';
 import {esc} from './central-accounts.js';
@@ -37,7 +38,7 @@ function channelGuides({id,portal,editable,telegramReady,tg,web}){
   ['Copia el enlace','Utiliza <strong>Copiar enlace</strong> y compártelo con tus clientes por redes sociales, correo o mediante un enlace en tu sitio.'],
   ['Prueba como visitante','Pulsa Abrir chat web, preferiblemente en una ventana privada, y envía un mensaje de prueba. No necesitas iniciar sesión.'],
   ['Atiende la conversación','Busca el mensaje en la Bandeja multicanal. El bot puede responder con IA o un agente puede tomar el control.']
- ],'<strong>Sin token ni QR:</strong> requiere que la plataforma esté disponible mediante HTTPS. Por ahora es un enlace directo, no un widget embebido.',web?.enabled?guideFocus('channel-webchat-link','Ver enlace'):editable?guideFocus('channel-webchat-enable','Ir a activar chat web'):web?guideFocus('channel-webchat-link','Ver enlace'):'');
+ ],'<strong>Sin token ni QR:</strong> requiere que la plataforma esté disponible mediante HTTPS. Para instalar el botón flotante, abre Personalizar e instalar widget y sigue la guía de instalación.',web?.enabled?guideFocus('channel-webchat-link','Ver enlace'):editable?guideFocus('channel-webchat-enable','Ir a activar chat web'):web?guideFocus('channel-webchat-link','Ver enlace'):'');
 }
 export function channelSettingsView({bot,rows,csrf,editable,telegramReady,origin,portal,notice='',error=false}){
  const web=rows.find(x=>x.kind==='webchat'),tg=rows.find(x=>x.kind==='telegram'),id=String(bot.bot_id||bot.id),form=(action,content)=>'<form method="post">'+hidden('csrf',csrf)+hidden('action',action)+content+'</form>';
@@ -52,7 +53,7 @@ export function channelSettingsView({bot,rows,csrf,editable,telegramReady,origin
  '<article class="card channel-card"><header><span class="channel-icon web">▤</span><div><h2>Chat web</h2><small>Enlace público para tus clientes</small></div>'+stateChip(web?.enabled)+'</header><p>Comparte el enlace para recibir mensajes directamente desde el navegador.</p>'+
  (web?'<label>Enlace del chat<input id="channel-webchat-link" readonly value="'+H(origin?origin+link:link)+'" aria-label="Enlace del chat web"></label><a href="'+H(link)+'" target="_blank" rel="noopener noreferrer">Abrir chat web →</a><button type="button" class="secondary" data-copy-chat="'+H(link)+'">Copiar enlace</button>':'')+
  (web?.enabled?form('webchat-pause','<button class="secondary"'+edit+'>Pausar chat web</button>'):form('webchat-enable','<button id="channel-webchat-enable"'+edit+'>Activar chat web</button>'))+
- '<small>No necesita credenciales de un proveedor. Utiliza el dominio HTTPS de la plataforma.</small>'+guideButton('web','Chat web')+'</article></section>'+channelGuides({id,portal,editable,telegramReady,tg,web})+'<section class="card channel-note"><h2>Un asistente, tres canales</h2><p>Los mensajes de texto de Telegram y chat web utilizan el prompt, conocimiento, reglas y flujos visuales de este bot, con la misma cuota de respuestas automáticas. Las conversaciones y contactos permanecen separados por canal. Los archivos y mensajes multimedia no se procesan en estos dos canales todavía.</p></section><script src="/assets/channel-ui.js?v=guide1" defer></script><link rel="stylesheet" href="/assets/channel.css?v=guide1">';
+ widgetEditor(web,origin,editable,csrf)+'<small>No necesita credenciales de un proveedor. Utiliza el dominio HTTPS de la plataforma.</small>'+guideButton('web','Chat web')+'</article></section>'+channelGuides({id,portal,editable,telegramReady,tg,web})+'<section class="card channel-note"><h2>Un asistente, tres canales</h2><p>Los mensajes de texto de Telegram y chat web utilizan el prompt, conocimiento, reglas y flujos visuales de este bot, con la misma cuota de respuestas automáticas. Las conversaciones y contactos permanecen separados por canal. Los archivos y mensajes multimedia no se procesan en estos dos canales todavía.</p></section><script src="/assets/channel-ui.js?v=widget1" defer></script><link rel="stylesheet" href="/assets/channel.css?v=widget1">';
 }
 function threadName(t){return t?.name||labels[t?.kind]||'Contacto'}
 function threadItem(t,bot,filter,key){return '<a class="channel-thread '+(String(t.id)===key?'is-selected':'')+'" href="'+H(urlFor('/channel-inbox',bot,{kind:filter,thread:String(t.id)}))+'"><span class="channel-icon '+(t.kind==='telegram'?'tg':'web')+'">'+glyph[t.kind]+'</span><span class="channel-thread-main"><strong>'+H(threadName(t))+'</strong><small>'+H(labels[t.kind])+' · '+H(t.body||'')+'</small></span><time>'+H(date(t.created_at))+'</time></a>'}
@@ -77,6 +78,7 @@ export async function channelPanelRequest({req,res,path,bot,role,allowed,portal,
     const form=await readForm(req);
     if(!editable||form.get('csrf')!==csrf||req.headers['sec-fetch-site']==='cross-site'){html(res,403,page('Acceso','Solicitud no autorizada.'));return true}
     switch(form.get('action')){
+     case 'widget-save':await runtime.saveWidget(id,widgetSettings(form),actor);redirect(res,urlFor(path,id,{saved:'1'})+'#widget');return true;
      case 'webchat-enable':await runtime.enableWeb(id,actor);break;
      case 'webchat-pause':await runtime.pause(id,'webchat',actor);break;
      case 'telegram-connect':await runtime.connectTelegram(id,form.get('token'),actor);break;
