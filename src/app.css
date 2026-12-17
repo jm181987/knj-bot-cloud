@@ -998,3 +998,26 @@ a.ws-metric:hover{border-color:var(--ws-accent,var(--accent));color:var(--ink);t
 .agenda-fields,.agenda-checks,.agenda-editor form{grid-template-columns:minmax(0,1fr)}
 }
 }
+
+.ag-layout{display:grid;grid-template-columns:minmax(17rem,20rem) minmax(0,1fr);gap:1.25rem;align-items:start}
+.ag-sidebar,.ag-body{display:grid;gap:1rem;min-width:0}
+.ag-month.card{padding:1rem}
+.ag-month strong{text-transform:capitalize}
+.ag-month .agenda-head a{display:grid;place-items:center;width:2.4rem;height:2.4rem;font-size:1.5rem;text-decoration:none;border-radius:.7rem;background:var(--surface-alt)}
+.ag-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));text-align:center;margin:.8rem 0;gap:2px}
+.ag-grid small{padding:.4rem 0;font-weight:700}
+.ag-grid a{display:grid;justify-items:center;align-content:center;min-height:2.45rem;gap:2px;color:var(--ink);text-decoration:none;border-radius:.65rem;font-variant-numeric:tabular-nums;font-size:.9rem}
+.ag-grid a.outside{color:var(--muted);opacity:.65}
+.ag-grid a.today{box-shadow:inset 0 0 0 1px var(--accent)}
+.ag-grid a:hover,.ag-grid a[aria-current=date]{background:var(--selected);color:var(--accent);font-weight:750}
+.ag-grid span,.ag-key,.ag-key span{display:flex;align-items:center;gap:3px;min-height:6px}
+.ag-key{flex-wrap:wrap;justify-content:space-between;font-size:.73rem;color:var(--muted);border-top:1px solid var(--line);padding-top:.8rem}
+.ag-month i{width:6px;height:6px;background:#8b5cf6;border-radius:50%}
+.ag-month i.pendiente{background:#e69b13}.ag-month i.confirmada{background:#10ad82}
+.ag-add.card{padding:0}.ag-add summary,.ag-tasks>summary{cursor:pointer;font-weight:700}
+.ag-add summary{padding:.8rem 1rem;text-align:center;border-radius:.85rem;background:var(--accent);color:var(--accent-ink);list-style:none}
+.ag-add form{padding:0 1rem 1rem}.ag-add button,.ag-tasks .workspace-suite{margin-top:1rem}
+.ag-due p{padding:.55rem 0;border-bottom:1px solid var(--line)}
+.ag-body .agenda-appointment{grid-template-columns:4.8rem minmax(0,1fr) minmax(9rem,auto)}
+@container(max-width:960px){.ag-body .agenda-appointment{grid-template-columns:4rem minmax(0,1fr)}.ag-body .agenda-actions{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center}.ag-body .agenda-actions .agenda-link{width:auto}}
+@container(max-width:740px){.ag-layout{grid-template-columns:minmax(0,1fr)}.ag-grid a{min-height:2.1rem}.ag-month.card{padding:.7rem}.ag-sidebar{gap:.6rem}}
