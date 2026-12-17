@@ -41,3 +41,11 @@ Antes de distribuir el runtime entre procesos, deben diseñarse y probarse:
 - Posibilidad de volver al runtime de un solo proceso durante la transición.
 
 Las funciones independientes y multiempresa existentes deben pasar pruebas de regresión en cada fase. No activar escalado horizontal hasta verificar estos requisitos.
+
+## Cierres repetidos de WhatsApp con código 428
+
+Cada sesión usa un intervalo de keepalive de 20 segundos. El primer cierre 428 conserva las credenciales y permite reconectar en el próximo ciclo de reconciliación. Si el mismo bot vuelve a cerrar con 428 antes de completar cinco minutos conectado, las esperas mínimas son de 15, 30, 60 y 120 segundos. El límite se mantiene en 120 segundos. El ciclo periódico puede añadir hasta unos 10 segundos en condiciones normales.
+
+El contador reside en memoria por bot y proceso. Se reinicia tras cinco minutos de conexión estable, ante otro código de cierre, al retirar la instancia del conjunto deseado o al ejecutar una acción manual de conexión. Un cierre 401 sigue requiriendo vinculación y el reinicio 515 tras el emparejamiento conserva su comportamiento habitual.
+
+En los registros de `Multibot connection closed`, revisar `phase`, `connectedSeconds`, `consecutive428`, `cooldownMs` y `authFailed`. Si los cierres persisten, comparar los tiempos con reinicios del contenedor, cortes de red y posibles procesos simultáneos sobre la misma sesión. El código de cierre por sí solo no identifica la causa.
