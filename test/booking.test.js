@@ -122,3 +122,51 @@ test('named meeting does not invent an unconfigured service or offer a conflicti
  assert.match(converse(d,b,'Quiero una reunión con Maiko mañana',now),/elegí el servicio/);
  const slots=converse(d,b,'1',now);assert.ok(!slots.includes('10:00'));assert.ok(slots.includes('10:30'));
 });
+
+test('agenda prioritizes every future pending request and keeps history separate',()=>{
+ const d=state(),who='telegram:1';
+ visit(d,who);converse(d,who,'confirmar',now);
+ const slot=available(d.config,[],'2027-04-01',0,'Equipo',now)[0];
+ d.rows.push({...slot,id:'other',who:'webchat:2',customer:'Pendiente distante',phone:'12345678',status:'pendiente'});
+ d.rows.push({...slot,id:'confirmed',who:'whatsapp:3',customer:'Confirmada distante',phone:'12345678',status:'confirmada'});
+ d.rows.push({...slot,id:'cancelled',who:'telegram:4',customer:'Cancelada distante',phone:'12345678',status:'cancelada'});
+ const html=agendaView(d,'1','token',true,new URLSearchParams(),false,now);
+ assert.match(html,/Por confirmar <b>2/);
+ assert.match(html,/Pendiente distante/);
+ assert.doesNotMatch(html,/Confirmada distante|Cancelada distante/);
+ assert.match(html,/value="confirmada">Confirmar cita/);
+ assert.match(html,/name="csrf" value="token"/);
+ assert.doesNotMatch(html,/name="hour" type="time"/);
+ const upcoming=agendaView(d,'1','token',false,new URLSearchParams('view=upcoming&date=2027-04-01'),false,now);
+ assert.match(upcoming,/Confirmada distante/);
+ assert.doesNotMatch(upcoming,/Pendiente distante|Cancelada distante|Configuración de la agenda/);
+ const history=agendaView(d,'1','token',false,new URLSearchParams('view=history&date=2027-04-01'),false,now);
+ assert.match(history,/Cancelada distante/);
+ assert.doesNotMatch(history,/value="confirmada">Confirmar cita/);
+});
+test('manual booking and rescheduling show only actual available slots and require explicit selection',()=>{
+ const d=state();visit(d,'telegram:1');converse(d,'telegram:1','confirmar',now);
+ const query=new URLSearchParams('who=webchat:2&date=2027-03-01&preview=1&service=0&person=Equipo');
+ const html=agendaView(d,'1','token',true,query,false,now);
+ assert.match(html,/Horario disponible/);
+ assert.match(html,/<option value="" selected>Elegí una hora/);
+ assert.doesNotMatch(html,/<option value="09:00"/);
+ assert.match(html,/<option value="09:30"/);
+ assert.match(html,/name="who" value="webchat:2"/);
+ const move=agendaView(d,'1','token',true,new URLSearchParams({move:d.rows[0].id,date:'2027-03-01',preview:'1'}),false,now);
+ assert.match(move,/Guardar nuevo horario/);
+ assert.match(move,/<option value="09:00"/);
+ const empty=agendaView(d,'1','token',true,new URLSearchParams('who=webchat:2&date=2027-03-06&preview=1'),false,now);
+ assert.match(empty,/No hay horarios libres/);
+ assert.doesNotMatch(empty,/value="new">Confirmar cita/);
+});
+test('customer confirmation distinguishes a request from a confirmed appointment',()=>{
+ const d=state(),key='webchat:1';
+ let reply;
+ for(const input of ['agendar','1','1','hoy','09:00','Cliente','+59812345678'])reply=converse(d,key,input,now);
+ assert.match(reply,/Revisá tu cita antes de confirmar/);
+ assert.match(reply,/Todavía no estará confirmada/);
+ assert.equal(d.rows.length,0);
+ assert.match(converse(d,key,'Sí, por favor',now),/pendiente de aprobación/);
+ assert.equal(d.rows[0].status,'pendiente');
+});
