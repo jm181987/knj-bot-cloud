@@ -38,3 +38,7 @@ dialog.widget-editor{inline-size:min(830px,calc(100% - 1.2rem))}
 .widget-body #widget-minimize{background:transparent;color:inherit;font-size:1.5rem;padding:0;width:42px}
 .widget-body #webchat-input{font-size:16px}
 @media(max-width:660px){.widget-editor .widget-grid{grid-template-columns:minmax(0,1fr)}.widget-editor .widget-preview{min-height:0}}
+.channel-card .widget-editor .channel-guide-close{width:42px;flex:none}
+.widget-editor #widget-settings{grid-template-columns:minmax(0,1fr)}
+.widget-editor .widget-grid>*{min-width:0}
+.widget-editor .widget-grid input[type=file]{font-size:.78rem}

@@ -46,19 +46,22 @@ test('Chrome opens the editor, launches a cross-site widget, sends and resumes a
   if(edit.closest('dialog').open&&edit.querySelector('.widget-brand b').textContent==='Prueba')location.href='https://shop.test/';
   return;
  }
+ const initial=document.querySelector('.webchat-welcome');
  let sent=false;
  const timer=setInterval(()=>{
   const log=document.getElementById('webchat-log');
   if(log.querySelector('.channel-message p')?.textContent==='Hola'){
    clearInterval(timer);document.getElementById('widget-minimize').click();
-  }else if(!sent&&log.querySelector('strong')){
+  }else if(!sent&&!initial.isConnected&&log.querySelector('.webchat-welcome')?.textContent==='Bienvenido'){
    sent=true;document.getElementById('webchat-input').value='Hola';document.getElementById('webchat-form').requestSubmit();
   }
  },50);
  })();`;
+ const trace=[];
  const server=createServer({key,cert},async(req,res)=>{
   try{
    const url=new URL(req.url,origin);
+   if(trace.length<32)trace.push(req.method+' '+req.headers.host+url.pathname.slice(0,22));
    if(req.headers.host==='shop.test'){
     if(url.pathname==='/second'){if(second)resolve();second=true}
     res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><body>'+host);
@@ -75,7 +78,7 @@ test('Chrome opens the editor, launches a cross-site widget, sends and resumes a
  });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const port=server.address().port;
- const timer=setTimeout(()=>fail(Error('Widget timed out: sent='+!!visitor+', navigated='+second)),25000);
+ const timer=setTimeout(()=>fail(Error('Widget timed out: sent='+!!visitor+', navigated='+second+' '+trace.join(', '))),25000);
  try{
   child=spawn(chrome,['--headless','--disable-gpu','--disable-background-networking','--no-first-run','--no-proxy-server','--user-data-dir='+dir+'/profile','--ignore-certificate-errors-spki-list='+spki,'--host-resolver-rules=MAP shop.test 127.0.0.1:'+port+', MAP knj.test 127.0.0.1:'+port,'https://knj.test/editor'],{stdio:'ignore'});
   child.on('error',fail);child.on('exit',code=>fail(Error('Chrome exited '+code)));
