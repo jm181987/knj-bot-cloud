@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:https';
 import {createHash,createPublicKey} from 'node:crypto';
-import {mkdtempSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import {rm} from 'node:fs/promises';
+import {mkdtempSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {execFileSync,spawn} from 'node:child_process';
 import {publicChannelRequest} from '../src/channel-public.js';
@@ -12,7 +13,11 @@ import {channelSettingsView} from '../src/channel-panel.js';
 const chrome='/usr/bin/google-chrome';
 test('Chrome opens the editor, launches a cross-site widget, sends and resumes a conversation',{skip:!existsSync(chrome),timeout:40000},async t=>{
  const dir=mkdtempSync(tmpdir()+'/knj-widget-');
- t.after(()=>rmSync(dir,{recursive:true,force:true,maxRetries:3}));
+ // Chrome helpers may still flush the disposable profile after the parent exits.
+ t.after(async()=>{
+  await new Promise(resolve=>setTimeout(resolve,500));
+  await rm(dir,{recursive:true,force:true,maxRetries:8,retryDelay:200});
+ });
  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',dir+'/key','-out',dir+'/cert','-days','1','-subj','/CN=knj.test','-addext','subjectAltName=DNS:shop.test,DNS:knj.test'],{stdio:'ignore'});
  const key=readFileSync(dir+'/key'),cert=readFileSync(dir+'/cert');
  const spki=createHash('sha256').update(createPublicKey(key).export({type:'spki',format:'der'})).digest('base64');
