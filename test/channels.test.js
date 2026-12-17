@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
+import {converse,defaults} from '../src/booking.js';
 import {createChannels,createTelegramClient,telegramIncoming,channelBaseUrl,digest,verifyWebhook} from '../src/channel-runtime.js';
 import {publicChannelRequest} from '../src/channel-public.js';
 import {defaultFlow} from '../src/visual-flow.js';
@@ -97,4 +98,27 @@ test('Telegram identifies a human without sending private actor data or modifyin
  await runtime.send('7','2','Hola','agent@example.com');
  assert.deepEqual(messages,[{chat_id:'123456',text:'Asesor humano:\nHola'}]);
  assert.equal(saved[0].at(-1),'Hola');
+});
+
+test('Telegram and webchat route a named meeting through the shared agenda and deliver its confirmed result',async()=>{
+ const agenda={config:{...defaults,enabled:true,approval:false,staff:'Maiko,Ana',services:'Reunión|30|0'},rows:[],sessions:{}};
+ const now=Date.parse('2027-03-01T11:00Z'),jobs=[],done=[],deliveries=[],config={name:'Bot',ai_enabled:true,prompt:'existing'};
+ const store={expireClaims:async()=>{},claim:async()=>jobs.splice(0),thread:async(bot,id)=>({id,kind:id==='1'?'telegram':'webchat',peer:'123456',enabled:true,allowed:true,stage:'nuevo',manual:false}),config:async(bot,kind)=>({...cfg(kind),secret_cipher:vault(key,bot).seal(token,'channel:telegram:token')}),history:async()=>[],finish:async(...args)=>done.push(args)};
+ const db={runtimeConfig:async()=>config,bookingReply:async(id,who,body)=>{const answer=converse(agenda,who,body,now);assert.ok(answer,'booking must not fall back to AI');return {answer,source:'rule'}},tenantRules:async()=>assert.fail('rules must not be used for appointments')};
+ const runtime=createChannels({db,store,key,baseUrl:origin,telegram:async(t,m,payload)=>{deliveries.push(payload);return {message_id:deliveries.length}}});
+ for(const [thread,kind,hour] of [['1','telegram','10:00'],['2','webchat','10:30']]){
+  const inputs=['Quiero una reunión con Maiko mañana',hour,'Cliente','+59812345678','Confirmar'];
+  for(const body of inputs){
+   const id=String(done.length+1);
+   jobs.push({id,thread_id:thread,bot_id:'7',kind,peer:'123456',body});
+   await runtime.tick();await wait(()=>done.some(d=>d[0]===id));
+   const result=done.find(d=>d[0]===id);
+   assert.equal(result[1],'sent');assert.equal(result[2],'rule');
+   if(body===inputs[0])assert.match(result[3],/2027-03-02 con Maiko/);
+   if(body==='Confirmar')assert.match(result[3],/Cita confirmada/);
+  }
+ }
+ assert.equal(agenda.rows.length,2);
+ assert.deepEqual(agenda.rows.map(r=>[r.who,r.person,r.when]),[['telegram:1','Maiko','2027-03-02 10:00'],['webchat:2','Maiko','2027-03-02 10:30']]);
+ assert.match(deliveries.at(-1).text,/Asistente virtual:\nCita confirmada/);
 });
