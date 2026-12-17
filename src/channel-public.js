@@ -1,3 +1,4 @@
+import {appearance} from './widget-settings.js';
 import {widgetRequest} from './widget-public.js';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {digest,visitorToken,verifyWebhook} from './channel-runtime.js';
@@ -36,20 +37,33 @@ export async function publicChannelRequest(req,res,url,runtime){
  }
  const cfg=await runtime.publicConfig(web[1],'webchat');
  if(!cfg?.enabled||!cfg.allowed){
-  if(req.method==='GET'&&!url.searchParams.has('messages'))return html(res,404,shell('Chat no disponible','<main class="webchat-unavailable"><h1>Chat no disponible</h1><p>Este canal no está activo en este momento.</p></main>'));
+  if(req.method==='GET'&&!url.searchParams.has('messages')&&!url.searchParams.has('extension'))return html(res,404,shell('Chat no disponible','<main class="webchat-unavailable"><h1>Chat no disponible</h1><p>Este canal no está activo en este momento.</p></main>'));
   return json(res,404,{message:'Chat no disponible.'});
  }
+ // This client has its own random visitor identity and never authenticates with cookies.
+ const panel=url.searchParams.get('extension')==='1';
  let token=visitor(req);
+ if(panel){
+  const raw=req.headers['x-chat-visitor'];
+  if(!visitorToken(raw))return json(res,403,{message:'Visita inválida.'});
+  token=digest('panel:'+web[1]+':'+raw);
+  if(req.method==='GET'){
+   const w=cfg.widget||{};
+   return json(res,200,{name:w.title||cfg.name,company:cfg.company_name,
+    welcome:w.welcome||'¡Hola! ¿Cómo podemos ayudarte?',placeholder:w.placeholder||'Escribe un mensaje',
+    style:appearance(w),messages:await runtime.visitorMessages(cfg,token)});
+  }
+ }
  if(req.method==='GET'){
   if(url.searchParams.has('messages')){if(!visitorToken(token))return json(res,401,{message:'Vuelve a abrir el chat.'});return json(res,200,{messages:await runtime.visitorMessages(cfg,token)})}
   let cookie;if(!visitorToken(token)){token=randomBytes(32).toString('hex');cookie='knj_webchat='+token+'; Path='+url.pathname+'; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000'}
   return html(res,200,chatPage(cfg,token),cookie);
  }
  if(req.method!=='POST')return json(res,405,{message:'Método no permitido.'});
- if(req.headers['sec-fetch-site']==='cross-site'||!visitorToken(token))return json(res,403,{message:'Sesión inválida. Abre el chat nuevamente.'});
+ if(!panel&&(req.headers['sec-fetch-site']==='cross-site'||!visitorToken(token)))return json(res,403,{message:'Sesión inválida. Abre el chat nuevamente.'});
  try{
-  const form=await readJson(req,24000);if(!same(form.csrf,csrf(token)))return json(res,403,{message:'Sesión inválida.'});
-  const result=await runtime.receiveWeb(cfg,token,form.external,form.body);
+  const form=await readJson(req,24000);if(!panel&&!same(form.csrf,csrf(token)))return json(res,403,{message:'Sesión inválida.'});
+  const result=await runtime.receiveWeb(cfg,token,form.external,form.body,panel);
   if(result.status==='rate')return json(res,429,{message:'Demasiados mensajes. Intenta en un momento.'});
   if(result.status==='inactive')return json(res,404,{message:'Chat no disponible.'});
   if(result.status==='queued')void runtime.tick().catch(()=>{});

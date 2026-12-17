@@ -100,9 +100,9 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    }finally{configuring.delete(bot)}
   },
   async pause(bot,kind,actor){if(!channelKinds.includes(kind)||!await store.disable(bot,kind,actor))throw error('CHANNEL_INACTIVE','Canal no disponible.')},
-  async receiveWeb(cfg,token,external,body){
+  async receiveWeb(cfg,token,external,body,panel=false){
    if(!visitorToken(token)||typeof external!=='string'||!/^[a-zA-Z0-9_-]{12,80}$/.test(external))throw error('CHANNEL_MESSAGE','Sesión o identificador inválidos.');
-   return store.receive({bot:String(cfg.bot_id),kind:'webchat',key:cfg.public_key,peer:digest(token),name:'Visitante web',external,body:channelMessage(body)});
+   return store.receive({bot:String(cfg.bot_id),kind:'webchat',key:cfg.public_key,peer:digest(token),name:panel?'Visitante de extensión':'Visitante web',external,body:channelMessage(body)});
   },
   visitorMessages:(cfg,token)=>visitorToken(token)?store.visitorMessages(String(cfg.bot_id),digest(token)).then(rows=>rows.map(visitorMessage)):Promise.resolve([]),
   async receiveTelegram(cfg,header,update){
