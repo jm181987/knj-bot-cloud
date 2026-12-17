@@ -6,7 +6,8 @@ const stamp=v=>{const d=new Date(v);return Number.isNaN(d.getTime())?'':d.toLoca
 const atBottom=e=>e.scrollHeight-e.scrollTop-e.clientHeight<100;
 function drawMessages(log,messages,web){
  const bottom=atBottom(log)||!log.querySelector('.channel-message');
- const rows=messages.map(m=>{const box=el('article','channel-message '+(m.direction==='out'?'out':'in'));box.append(el('p','',m.body));let detail=stamp(m.created_at);if(!web)detail+=' · '+(m.direction==='in'?(statuses[m.status]||m.status):m.source==='manual'?'Agente':m.source==='flow'?'Flujo':m.source==='rule'?'Regla':'IA');box.append(el('small','',detail));return box});
+ const rows=messages.map(m=>{const box=el('article','channel-message '+(m.direction==='out'?'out':'in'));if(web&&m.direction==='out'&&m.senderLabel)box.append(el('strong','channel-sender',m.senderLabel));
+  box.append(el('p','',m.body));let detail=stamp(m.created_at);if(!web)detail+=' · '+(m.direction==='in'?(statuses[m.status]||m.status):m.source==='manual'?'Agente':m.source==='flow'?'Flujo':m.source==='rule'?'Regla':'IA');box.append(el('small','',detail));return box});
  if(web&&!rows.length){const welcome=el('div','webchat-welcome');if($('webchat-app').dataset.welcome)welcome.textContent=$('webchat-app').dataset.welcome;else welcome.append(el('strong','','¿En qué podemos ayudarte?'),el('p','','Escribe tu consulta para iniciar la conversación.'));rows.push(welcome)}
  log.replaceChildren(...rows);if(bottom)log.scrollTop=log.scrollHeight;
 }

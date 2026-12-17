@@ -40,6 +40,7 @@ test('runtime shares rules/flow and quota without requiring WhatsApp, sends to c
  const runtime=createChannels({db,store,key,baseUrl:origin,telegram:async(t,m,payload)=>{deliveries.push({t,m,payload});return {message_id:28}}});
  await runtime.tick();await wait(()=>done.length===3);
  assert.deepEqual(reserves.sort(),[['7','telegram'],['7','webchat']]);assert.equal(deliveries.length,1);assert.equal(deliveries[0].payload.chat_id,'123456');assert.equal(done.find(d=>d[0]==='11')[2],'flow');assert.equal(done.find(d=>d[0]==='12')[4],'telegram:28');assert.equal(done.find(d=>d[0]==='13')[1],'manual');
+ assert.equal(deliveries[0].payload.text,'Asistente virtual:\n'+done.find(d=>d[0]==='12')[3]);
 });
 test('public webchat uses a scoped HttpOnly session, authorizes submissions and keeps visitor histories isolated; Telegram webhook is authenticated',async t=>{
  const messages=new Map(),received=[];
@@ -79,4 +80,21 @@ test('central and tenant channel panels restrict configuration to owners and cha
  const inbox='/channel-inbox?bot=7&thread=1',agentPage=await (await call(inbox,ag)).text(),ac=agentPage.match(/name="csrf" value="([a-f0-9]{64})"/)[1];
  assert.equal((await call('/channel-inbox?bot=8&thread=1',ag)).status,403);assert.equal((await call('/channel-inbox?bot=7&thread=9',ag)).status,404);
  assert.equal((await call(inbox,vi,{action:'send',csrf:ac,body:'test'})).status,403);assert.equal((await call(inbox,ag,{action:'send',csrf:ac,body:'test'})).status,303);assert.deepEqual(calls[1],['7','1','test',agent]);
+});
+
+test('visitor labels follow each message, independently of the current chat mode',async()=>{
+ const store={visitorMessages:async()=>['manual','flow','ai','rule',null].map(source=>({direction:'out',body:'Hola',source})).concat({direction:'in',source:'manual',body:'Cliente'})};
+ const runtime=createChannels({db:{},store,key,baseUrl:origin});
+ const rows=await runtime.visitorMessages(cfg('webchat'),secret);
+ assert.deepEqual(rows.map(r=>r.senderLabel),['Asesor humano','Asistente virtual','Asistente virtual','Asistente virtual',undefined,undefined]);
+ assert.ok(rows.every(r=>!('source' in r)));
+ assert.equal(rows[0].body,'Hola');
+});
+test('Telegram identifies a human without sending private actor data or modifying history',async()=>{
+ const messages=[],saved=[];
+ const store={thread:async()=>({kind:'telegram',enabled:true,allowed:true,peer:'123456'}),config:async()=>({...cfg('telegram'),secret_cipher:vault(key,'7').seal(token,'channel:telegram:token')}),setThread:async()=>true,manualMessage:async(...args)=>saved.push(args)};
+ const runtime=createChannels({db:{},store,key,baseUrl:origin,telegram:async(t,m,p)=>{messages.push(p);return {message_id:42}}});
+ await runtime.send('7','2','Hola','agent@example.com');
+ assert.deepEqual(messages,[{chat_id:'123456',text:'Asesor humano:\nHola'}]);
+ assert.equal(saved[0].at(-1),'Hola');
 });

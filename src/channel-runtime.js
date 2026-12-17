@@ -1,3 +1,4 @@
+import {labeledReply,visitorMessage} from './reply-label.js';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {vault} from './multibot.js';
 import {tenantTextReply} from './tenant-reply.js';
@@ -43,12 +44,12 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
  const origin=channelBaseUrl(baseUrl),keyReady=/^[a-f0-9]{64}$/i.test(key||''),configuring=new Set();let active=0,ticking=false;
  const webhookUrl=k=>origin+'/channels/telegram/'+k;
  const validThread=async(bot,id)=>{if(!channelId(String(id)))throw error('CHANNEL_THREAD','Conversación inválida.');const thread=await store.thread(bot,id);if(!thread)throw error('CHANNEL_THREAD','Conversación no disponible.');return thread};
- async function deliver(bot,thread,body){
+ async function deliver(bot,thread,body,source){
   const cfg=await store.config(bot,thread.kind);if(!cfg?.enabled||!cfg.allowed)throw error('CHANNEL_INACTIVE','Canal o suscripción inactivos.');
   if(thread.kind==='webchat')return 'web:'+random(16);
   if(!keyReady||!cfg.secret_cipher)throw error('CHANNEL_KEY','Falta configurar la credencial de Telegram.');
   let token;try{token=vault(key,bot).open(cfg.secret_cipher,'channel:telegram:token')}catch{throw error('CHANNEL_KEY','No se pudo recuperar la credencial. Vuelve a conectar Telegram.')}
-  const sent=await telegram(token,'sendMessage',{chat_id:thread.peer,text:body});
+  const sent=await telegram(token,'sendMessage',{chat_id:thread.peer,text:labeledReply(body,source)});
   if(!Number.isSafeInteger(sent?.message_id)||sent.message_id<1)throw error('CHANNEL_TELEGRAM_HTTP','Telegram no confirmó el envío.');
   return 'telegram:'+sent.message_id;
  }
@@ -63,7 +64,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    if(!result.answer)return await store.finish(job.id,result.status,result.source);
    const fresh=await store.thread(job.bot_id,job.thread_id),latest=await db.runtimeConfig(job.bot_id);
    if(!fresh?.enabled||!fresh.allowed||fresh.manual||!latest?.ai_enabled||latest.prompt!==cfg.prompt||JSON.stringify(latest.visual_flow)!==JSON.stringify(cfg.visual_flow)||fresh.stage!==thread.stage)return await store.finish(job.id,'skipped',result.source);
-   const text=channelMessage(result.answer),external=await deliver(job.bot_id,fresh,text);
+   const text=channelMessage(result.answer),external=await deliver(job.bot_id,fresh,text,'bot');
    await store.finish(job.id,'sent',result.source,text,external);
   }catch(e){
    warn('Channel reply failed',job.kind,String(job.bot_id),String(e?.code||e?.name||'error').slice(0,80));
@@ -103,7 +104,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    if(!visitorToken(token)||typeof external!=='string'||!/^[a-zA-Z0-9_-]{12,80}$/.test(external))throw error('CHANNEL_MESSAGE','Sesión o identificador inválidos.');
    return store.receive({bot:String(cfg.bot_id),kind:'webchat',key:cfg.public_key,peer:digest(token),name:'Visitante web',external,body:channelMessage(body)});
   },
-  visitorMessages:(cfg,token)=>visitorToken(token)?store.visitorMessages(String(cfg.bot_id),digest(token)):Promise.resolve([]),
+  visitorMessages:(cfg,token)=>visitorToken(token)?store.visitorMessages(String(cfg.bot_id),digest(token)).then(rows=>rows.map(visitorMessage)):Promise.resolve([]),
   async receiveTelegram(cfg,header,update){
    if(!verifyWebhook(cfg,header))throw error('CHANNEL_FORBIDDEN','Webhook no autorizado.');
    const message=telegramIncoming(update);if(!message)return {status:'ignored'};
@@ -112,7 +113,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
   threads:(bot,kind)=>store.threads(bot,kind),thread:(bot,id)=>validThread(bot,id),history:(bot,id)=>store.history(bot,id),
   async mode(bot,id,manual,actor){await validThread(bot,id);if(!await store.setThread(bot,id,{manual:!!manual},actor))throw error('CHANNEL_INACTIVE','No se pudo cambiar el modo de atención.')},
   async stage(bot,id,stage,actor){await validThread(bot,id);if(!flowStages.includes(stage)||!await store.setThread(bot,id,{stage},actor))throw error('CHANNEL_MESSAGE','Etapa comercial inválida.')},
-  async send(bot,id,body,actor){const text=channelMessage(body),thread=await validThread(bot,id);if(!thread.enabled||!thread.allowed)throw error('CHANNEL_INACTIVE','Canal o suscripción inactivos.');if(!await store.setThread(bot,id,{manual:true},actor))throw error('CHANNEL_INACTIVE','No se pudo activar la atención humana.');const external=await deliver(bot,thread,text);await store.manualMessage(bot,id,external,text);return true},
+  async send(bot,id,body,actor){const text=channelMessage(body),thread=await validThread(bot,id);if(!thread.enabled||!thread.allowed)throw error('CHANNEL_INACTIVE','Canal o suscripción inactivos.');if(!await store.setThread(bot,id,{manual:true},actor))throw error('CHANNEL_INACTIVE','No se pudo activar la atención humana.');const external=await deliver(bot,thread,text,'manual');await store.manualMessage(bot,id,external,text);return true},
   async tick(){
    if(ticking||active>=4)return;ticking=true;
    try{await store.expireClaims();const jobs=await store.claim(4-active);for(const j of jobs){active++;void processClaim(j).finally(()=>active--).catch(()=>{})}}finally{ticking=false}

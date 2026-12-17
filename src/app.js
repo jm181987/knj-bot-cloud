@@ -1,3 +1,4 @@
+import {labeledReply} from './reply-label.js';
 import {createChannels} from './channel-runtime.js';
 import {publicChannelRequest} from './channel-public.js';
 import {createManagementApi} from './management-api.js';
@@ -36,7 +37,7 @@ let mediaActive=0;const mediaQueue=[];function enqueueMedia(fn){if(mediaQueue.le
 const media={ready:()=>mediaReady,get:id=>database.mediaGet(id)};
 const team={count:()=>database.teamCount(),saveLimited:(...v)=>database.teamSaveLimited(...v),ready:()=>teamReady,list:()=>database.teamList(),get:e=>database.teamGet(e),save:(e,h,r)=>database.teamSave(e,h,r),disable:e=>database.teamDisable(e),audit:(a,b,c)=>database.audit(a,b,c),auditList:()=>database.auditList()};
 const workspace={ready:()=>workspaceReady,crmList:()=>database.crmList(),crmKnown:c=>database.crmKnown(c),importContacts:r=>database.importContacts(r),crmReport:()=>database.crmReport(),crmMove:(c,s,e)=>database.crmMove(c,s,e),tasks:()=>database.crmTasks(),taskAdd:(c,t,d)=>database.crmTaskAdd(c,t,d),taskDone:(i,d)=>database.crmTaskDone(i,d),crmSave:(c,v)=>database.crmSave(c,v),rules:()=>database.rules(),ruleAdd:r=>database.ruleAdd(r),ruleDelete:id=>database.ruleDelete(id),ruleToggle:(i,e)=>database.ruleToggle(i,e),ruleUpdate:(i,r)=>database.ruleUpdate(i,r),knowledge:()=>database.knowledge(),knowledgeContext:()=>commercialReady?database.knowledgeContext():database.knowledge(),docs:()=>database.knowledgeDocs(),docAdd:(...v)=>database.knowledgeDocAdd(...v),docDelete:i=>database.knowledgeDocDelete(i),setKnowledge:v=>database.setKnowledge(v),unread:()=>database.unread(),markRead:(c,id)=>database.markRead(c,id)};
-const inbox={list:()=>database.chatList(),history:c=>database.chatHistory(c,mediaReady),mode:c=>database.chatMode(c),setMode:(c,m)=>database.setChatMode(c,m),ready:()=>inboxReady,async send(c,body){if(!inboxReady||connection.snapshot().status!=='connected'||!whatsapp)throw Error('WhatsApp unavailable');if(!(await database.chatHistory(c,mediaReady)).length)throw Error('Unknown contact');await database.setChatMode(c,true);const sent=await whatsapp.sendMessage(c,body,{});const m=normalizeMessage(sent);await database.chatEvent(c,'out',body,'manual',m?.id||null)}};
+const inbox={list:()=>database.chatList(),history:c=>database.chatHistory(c,mediaReady),mode:c=>database.chatMode(c),setMode:(c,m)=>database.setChatMode(c,m),ready:()=>inboxReady,async send(c,body){if(!inboxReady||connection.snapshot().status!=='connected'||!whatsapp)throw Error('WhatsApp unavailable');if(!(await database.chatHistory(c,mediaReady)).length)throw Error('Unknown contact');await database.setChatMode(c,true);const sent=await whatsapp.sendMessage(c,labeledReply(body,'manual'),{});const m=normalizeMessage(sent);await database.chatEvent(c,'out',body,'manual',m?.id||null)}};
 const studio=createStudio({recordUsage:(...v)=>database.recordAiUsage(...v),store:{load:()=>database.loadStudio(),save:(c,s)=>database.saveStudio(c,s)},onChange:value=>{state.ai=value}});
 const db={
  async stats(){if(state.database!=='ok')throw Error('Database unavailable');return database.stats()},
@@ -114,7 +115,7 @@ async function initialize(){
      console.log('Reply generated successfully');
     }
     if(!entitlements.current().allowed||await database.chatMode(contact)||connection.snapshot().status!=='connected'){console.log('Reply skipped: human mode or disconnected');return}
-    const sent=await whatsapp.sendMessage(contact,answer,{});
+    const sent=await whatsapp.sendMessage(contact,labeledReply(answer,'bot'),{});
     await database.chatEvent(contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
     console.log('WhatsApp reply sent');void integration.event('reply.sent');
    }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Automatic reply failed:',/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}
@@ -134,7 +135,7 @@ async function initialize(){
     const result=await interpret(info,bytes,studio,context);console.log('Media interpreted:',info.kind);await database.mediaInterpretation(m.id,result);
     let answer=result;if(info.kind==='audio'){console.log('Audio transcription completed');const history=await database.replyHistory(m.contact,mediaReady,m.id);answer=workspaceReady?matchRule(await database.rules(),result):null;if(!answer)answer=await studio.reply(conversationTurns(history,workspaceReady?await (commercialReady?database.knowledgeContext():database.knowledge()):'',result,m.id))}
     if(!entitlements.current().allowed||await database.chatMode(m.contact)||connection.snapshot().status!=='connected')return;
-    const sent=await provider.sendMessage(m.contact,answer,{});await database.chatEvent(m.contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
+    const sent=await provider.sendMessage(m.contact,labeledReply(answer,'bot'),{});await database.chatEvent(m.contact,'out',answer,'bot',normalizeMessage(sent)?.id||null);
    }catch(e){const code=String(e?.code||e?.name||'unknown');console.error('Media processing failed:',stage,/^[A-Za-z0-9_]+$/.test(code)?code:'unknown')}finally{stopTyping()}});
   },pair=>database.linkContact(pair),c=>database.resolveContact(c),r=>database.saveContactName(r));
   await createBot({flow:createFlow([flow]),provider,database:new MemoryDB()},{logs:{notices:false}});
