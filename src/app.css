@@ -1021,3 +1021,19 @@ a.ws-metric:hover{border-color:var(--ws-accent,var(--accent));color:var(--ink);t
 .ag-body .agenda-appointment{grid-template-columns:4.8rem minmax(0,1fr) minmax(9rem,auto)}
 @container(max-width:960px){.ag-body .agenda-appointment{grid-template-columns:4rem minmax(0,1fr)}.ag-body .agenda-actions{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center}.ag-body .agenda-actions .agenda-link{width:auto}}
 @container(max-width:740px){.ag-layout{grid-template-columns:minmax(0,1fr)}.ag-grid a{min-height:2.1rem}.ag-month.card{padding:.7rem}.ag-sidebar{gap:.6rem}}
+
+/* Mensajes sin leer del portal */
+.inbox-count{display:inline-flex;flex:none;align-items:center;justify-content:center;min-width:1.45rem;height:1.45rem;padding:0 .4rem;border-radius:2rem;background:#19d68b;color:#04281e;font:700 .79rem/1 system-ui;font-variant-numeric:tabular-nums;margin-inline-start:auto}
+.chat-summary-head:has(.inbox-count) time{margin-left:auto}
+.chat-summary-head .inbox-count{margin:0}
+.chat-summary:has(.inbox-count) .chat-summary-head strong{font-weight:800}
+#unread-menu{position:relative;flex:none;margin:0;padding:0;border:0}
+#unread-menu[hidden]{display:none}
+#unread-menu summary{display:flex;gap:.45rem;align-items:center;cursor:pointer;font-size:.86rem;font-weight:650;list-style:none;padding:.45rem}
+#unread-menu summary::-webkit-details-marker{display:none}
+#unread-menu section{position:absolute;z-index:50;right:0;top:calc(100% + .5rem);width:min(21rem,92vw);max-height:60dvh;overflow:auto;border:1px solid var(--line);background:var(--surface);border-radius:1rem;box-shadow:0 12px 40px #0003;padding:.4rem}
+#unread-menu .unread-link{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.2rem .7rem;padding:.75rem;border-radius:.7rem;text-decoration:none;color:inherit;overflow-wrap:anywhere}
+#unread-menu .unread-link:hover,#unread-menu .unread-link:focus-visible{background:#19d68b20}
+#unread-menu small{grid-column:1;opacity:.8}
+#unread-menu .inbox-count{grid-column:2;grid-row:1/3}
+@media(max-width:850px){#unread-menu section{position:fixed;top:7rem;right:4vw}}

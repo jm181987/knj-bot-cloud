@@ -561,7 +561,7 @@
  });
  // Opening a disclosure is local UI state, not a changed server response.
  function normalizedMarkup(node){
-  const copy=node.cloneNode(true);for(const avatar of copy.querySelectorAll('[data-profile-ready]'))avatar.removeAttribute('data-profile-ready');copy.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit','wa-mark-flash');
+  const copy=node.cloneNode(true);for(const badge of copy.querySelectorAll('.inbox-count'))badge.remove();for(const avatar of copy.querySelectorAll('[data-profile-ready]'))avatar.removeAttribute('data-profile-ready');copy.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit','wa-mark-flash');
   for(const message of copy.querySelectorAll('.wa-quote-selected,.wa-quote-flash,.wa-search-hit,.wa-mark-flash'))message.classList.remove('wa-quote-selected','wa-quote-flash','wa-search-hit','wa-mark-flash');
   for(const trigger of copy.querySelectorAll('[data-message-menu-trigger]'))trigger.setAttribute('aria-expanded','false');
   for(const panel of copy.querySelectorAll('[data-message-menu-panel]')){panel.hidden=true;panel.removeAttribute('popover');panel.removeAttribute('style')}

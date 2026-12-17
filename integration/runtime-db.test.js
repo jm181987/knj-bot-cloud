@@ -149,6 +149,26 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await db.runtimeMessage(ids[1], contact, 'same-event', 'in', 'company two'), true);
     assert.deepEqual((await db.runtimeChat(ids[0], contact)).map(m => m.body), ['company one']);
     assert.deepEqual((await db.runtimeChat(ids[1], contact)).map(m => m.body), ['company two']);
+    // The first two records came from history. Only live events count.
+    const team='agent@example.test', other='owner@example.test', guest='891234567@lid';
+    const pending=async(email=team)=> (await db.runtimeUnread([ids[0]],email)).filter(m=>m.contact===guest).map(m=>m.total);
+    await db.runtimeMessage(ids[0],guest,'seen-history','in','historial');
+    await db.runtimeMessage(ids[0],guest,'seen-out','out','respuesta');
+    assert.deepEqual(await pending(),[]);
+    await db.runtimeReplyResult(ids[0],'seen-history','history');
+    assert.equal(await db.runtimeClaimLive(ids[0],guest,'seen-history'),true);
+    const firstSeen=(await db.runtimeChat(ids[0],guest)).find(m=>m.direction==='in').id;
+    await db.runtimeMessage(ids[0],guest,'seen-live','in','hola',true);
+    assert.deepEqual(await pending(),[2]);
+    await db.runtimeReadThrough(ids[1],team,guest,firstSeen);
+    assert.deepEqual(await pending(),[2]);
+    await db.runtimeReadThrough(ids[0],team,guest,firstSeen);
+    assert.deepEqual(await pending(),[1]);
+    assert.deepEqual(await pending(other),[2]);
+    const lastSeen=(await db.runtimeChat(ids[0],guest)).find(m=>m.external_id==='seen-live').id;
+    await db.runtimeReadThrough(ids[0],team,guest,lastSeen);
+    await db.runtimeReadThrough(ids[0],team,guest,firstSeen);
+    assert.deepEqual(await pending(),[]);
     // Reactions update only the original row, with separate author state and monotonic timestamps.
     const change={contacts:[contact],external:'same-event',direction:'in',own:false,emoji:'❤️',timestamp:1000};
     assert.equal(await db.runtimeReaction(ids[0],change),true);
