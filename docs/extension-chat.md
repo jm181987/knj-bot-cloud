@@ -1,13 +1,20 @@
-# Chat en el panel lateral
+# Extensión de atención al cliente
 
-Desde **Canales → Chat web**, el propietario de un bot activo puede usar **Descargar extensión para Chrome y Edge**. El servidor crea un ZIP específico para ese bot con el dominio HTTPS configurado en `CHANNEL_PUBLIC_BASE_URL`. Si falta el dominio, el panel muestra qué variable configurar.
+El propietario descarga el ZIP en **Canales → Chat web → Descargar extensión de atención al cliente**. El chat debe estar activo y `CHANNEL_PUBLIC_BASE_URL` debe apuntar al dominio HTTPS del portal donde accede el equipo. El ZIP identifica al bot y al servidor. Cada integrante necesita su propia cuenta con acceso a ese bot.
 
-1. Descomprime el ZIP en una carpeta independiente para cada bot y consérvala.
-2. Abre `chrome://extensions` o `edge://extensions` en un navegador de escritorio con panel lateral compatible.
-3. Activa el modo de desarrollador, pulsa **Cargar descomprimida** y elige la carpeta que contiene `manifest.json`.
-4. Fija el icono del bot y ábrelo. Prueba el envío y localiza **Visitante de extensión** en la bandeja multicanal del bot.
-5. Cambia de pestaña y vuelve a abrir el panel. El historial de este visitante se conserva en el mismo perfil.
+## Instalar o actualizar
 
-La extensión es para visitantes del chat público. Usa una identidad aleatoria guardada en el perfil local y separada del chat de la página. Cualquier persona con el ZIP puede conversar con el bot activo y consumir su cuota. El paquete contiene el enlace público del chat. No incluye credenciales de gestión ni acceso a las páginas visitadas.
+1. Quita la extensión de visitante anterior si la instalaste. Descarga el nuevo ZIP de atención y descomprímelo en una carpeta propia para cada bot.
+2. Abre `chrome://extensions` o `edge://extensions` en el navegador de escritorio, activa el modo de desarrollador y selecciona **Cargar descomprimida**. Elige la carpeta que contiene `manifest.json` y consérvala.
+3. En ese mismo perfil del navegador, inicia sesión en el portal. Fija el icono de la extensión y púlsalo para abrir la bandeja lateral.
+4. Si se solicita acceso otra vez, comprueba el dominio, la cuenta y los permisos de acceso de la extensión al sitio. Las restricciones del navegador sobre cookies pueden impedir compartir la sesión. En ese caso puedes usar la bandeja del portal.
 
-La apariencia se actualiza desde la configuración del widget. Pausar el chat web detiene también el acceso desde la extensión. Para cambiar de servidor, enlace público o versión del código, descarga el ZIP actualizado, reemplaza el contenido de la misma carpeta y recarga la extensión. Esta instalación es manual y no cuenta con actualizaciones desde una tienda.
+## Atender
+
+La bandeja muestra los últimos 200 chats web del bot, con un número para distinguir visitantes del mismo nombre. Busca por cliente, número o vista previa. Cada cuenta tiene su propio contador de mensajes sin leer. Al abrir un chat y llegar al final se marca como leído hasta el último mensaje visible. Al instalar la versión por primera vez, los mensajes recibidos sin registro de lectura aparecen como pendientes.
+
+**Tomar chat** pausa las respuestas automáticas de esa conversación. Enviar una respuesta también activa la atención humana. **Devolver al bot** reactiva la automatización. El modo humano es compartido por el equipo y no reserva la conversación para un agente concreto.
+
+Propietarios y agentes pueden responder. Los usuarios de solo lectura pueden consultar los chats. La extensión muestra hasta 100 mensajes por conversación y actualiza la bandeja abierta cada 3,5 segundos. Los borradores se conservan en memoria al cambiar de cliente. Cierra la sesión del portal cuando termines.
+
+El alcance de la extensión es el chat web. WhatsApp y Telegram se atienden desde sus respectivos módulos. Para actualizar el código, descarga la nueva versión y recarga la extensión desde la misma carpeta.

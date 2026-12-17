@@ -11,6 +11,9 @@ export function createChannelStore(pool){
    await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS knj_widget_key_idx ON public.knj_bot_channels(widget_key) WHERE widget_key IS NOT NULL");
    await pool.query("CREATE TABLE IF NOT EXISTS public.knj_channel_threads(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,bot_id bigint NOT NULL,kind text NOT NULL,peer text NOT NULL,name text NOT NULL DEFAULT '',manual boolean NOT NULL DEFAULT false,stage text NOT NULL DEFAULT 'nuevo',created_at timestamptz NOT NULL DEFAULT now(),FOREIGN KEY(bot_id,kind) REFERENCES public.knj_bot_channels(bot_id,kind) ON DELETE CASCADE,UNIQUE(bot_id,kind,peer))");
    await pool.query("CREATE TABLE IF NOT EXISTS public.knj_channel_messages(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,thread_id bigint NOT NULL REFERENCES public.knj_channel_threads(id) ON DELETE CASCADE,external_id text NOT NULL,direction text NOT NULL CHECK(direction IN ('in','out')),body text NOT NULL,status text NOT NULL,source text,created_at timestamptz NOT NULL DEFAULT now(),claimed_at timestamptz,UNIQUE(thread_id,external_id,direction))");
+   await pool.query(`CREATE TABLE IF NOT EXISTS public.knj_operator_reads(
+    thread_id bigint REFERENCES public.knj_channel_threads(id) ON DELETE CASCADE,
+    actor text NOT NULL, through_id bigint NOT NULL,PRIMARY KEY(thread_id,actor))`);
    await pool.query("CREATE INDEX IF NOT EXISTS knj_channel_pending_idx ON public.knj_channel_messages(id) WHERE status='queued'");
    await pool.query("CREATE INDEX IF NOT EXISTS knj_channel_processing_idx ON public.knj_channel_messages(claimed_at) WHERE status='processing'");
    await pool.query("CREATE INDEX IF NOT EXISTS knj_channel_history_idx ON public.knj_channel_messages(thread_id,id DESC)");
@@ -56,6 +59,25 @@ export function createChannelStore(pool){
   },
   async visitorMessages(bot,peer){
    return (await pool.query("SELECT id::text,direction,body,created_at,status,source FROM (SELECT m.id,m.direction,m.body,m.created_at,m.status,m.source FROM public.knj_channel_messages m JOIN public.knj_channel_threads t ON t.id=m.thread_id WHERE t.bot_id=$1 AND t.kind='webchat' AND t.peer=$2 ORDER BY m.id DESC LIMIT 100) recent ORDER BY id::bigint",[bot,peer])).rows;
+  },
+  async operatorThreads(bot,actor){
+   return (await pool.query(`SELECT recent.id::text,recent.name,recent.manual,recent.body,recent.created_at,recent.direction,
+    (SELECT count(*)::int FROM public.knj_channel_messages m WHERE m.thread_id=recent.id
+      AND m.direction='in' AND m.id>coalesce(r.through_id,0)) AS unread
+    FROM (SELECT t.id,t.name,t.manual,last_msg.id AS latest,last_msg.body,last_msg.created_at,last_msg.direction
+     FROM public.knj_channel_threads t JOIN LATERAL
+      (SELECT id,left(body,150) AS body,created_at,direction FROM public.knj_channel_messages
+       WHERE thread_id=t.id ORDER BY id DESC LIMIT 1) last_msg ON true
+     WHERE t.bot_id=$1 AND t.kind='webchat' ORDER BY last_msg.id DESC LIMIT 200) recent
+    LEFT JOIN public.knj_operator_reads r ON r.thread_id=recent.id AND r.actor=$2
+    ORDER BY recent.latest DESC`,[bot,actor])).rows;
+  },
+  async operatorRead(bot,id,actor,through){
+   await pool.query(`INSERT INTO public.knj_operator_reads AS r(thread_id,actor,through_id)
+    SELECT t.id,$3,m.id FROM public.knj_channel_threads t JOIN public.knj_channel_messages m ON t.id=m.thread_id
+    WHERE t.bot_id=$1 AND t.kind='webchat' AND t.id=$2 AND m.id=$4
+    ON CONFLICT(thread_id,actor) DO UPDATE SET through_id=excluded.through_id
+    WHERE r.through_id<excluded.through_id`,[bot,id,actor,through]);
   },
   async threads(bot,kind='all'){
    return (await pool.query("SELECT t.id::text,t.kind,t.name,t.manual,t.stage,latest.body,latest.created_at,latest.direction,latest.status FROM public.knj_channel_threads t JOIN LATERAL (SELECT body,created_at,direction,status,id FROM public.knj_channel_messages m WHERE m.thread_id=t.id ORDER BY m.id DESC LIMIT 1) latest ON true WHERE t.bot_id=$1 AND ($2='all' OR t.kind=$2) ORDER BY latest.id DESC LIMIT 200",[bot,kind])).rows;

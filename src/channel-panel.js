@@ -1,3 +1,4 @@
+import {operatorInbox} from './operator-inbox.js';
 import {chatExtension} from './channel-extension.js';
 import {widgetEditor,widgetSettings} from './widget-settings.js';
 import {channelId,channelKinds} from './channel-runtime.js';
@@ -54,8 +55,8 @@ export function channelSettingsView({bot,rows,csrf,editable,telegramReady,origin
  '<article class="card channel-card"><header><span class="channel-icon web">▤</span><div><h2>Chat web</h2><small>Enlace público para tus clientes</small></div>'+stateChip(web?.enabled)+'</header><p>Comparte el enlace para recibir mensajes directamente desde el navegador.</p>'+
  (web?'<label>Enlace del chat<input id="channel-webchat-link" readonly value="'+H(origin?origin+link:link)+'" aria-label="Enlace del chat web"></label><a href="'+H(link)+'" target="_blank" rel="noopener noreferrer">Abrir chat web →</a><button type="button" class="secondary" data-copy-chat="'+H(link)+'">Copiar enlace</button>':'')+
  (web?.enabled&&editable?(origin?
- '<a class="settings-primary" download href="'+H(urlFor('/channels',id,{extension:'1'}))+'">Descargar extensión para Chrome y Edge</a>'+
- '<details><summary>Cómo instalar el panel lateral</summary><ol><li>Descarga el ZIP y descomprímelo en una carpeta propia para este bot.</li><li>Abre <code>chrome://extensions</code> o <code>edge://extensions</code> y activa el modo de desarrollador.</li><li>Elige Cargar descomprimida y selecciona la carpeta que contiene manifest.json.</li><li>Fija el icono de la extensión y pulsa en él para conversar desde cualquier pestaña.</li></ol><p>Conserva la carpeta. La extensión usa el chat público y no lee las páginas abiertas.</p></details>':
+ '<a class="settings-primary" download href="'+H(urlFor('/channels',id,{extension:'1'}))+'">Descargar extensión de atención al cliente</a>'+
+ '<details><summary>Cómo atender desde Chrome o Edge</summary><ol><li>Descarga el ZIP y descomprímelo en una carpeta propia para este bot.</li><li>Abre <code>chrome://extensions</code> o <code>edge://extensions</code> y activa el modo de desarrollador.</li><li>Elige Cargar descomprimida y selecciona la carpeta que contiene manifest.json.</li><li>Inicia sesión en el portal con tu cuenta de agente o propietario. Pulsa el icono de la extensión para atender a los clientes de este bot.</li></ol><p>Conserva la carpeta. Cada agente debe usar su propia cuenta. El ZIP no contiene contraseñas.</p></details>':
  '<small>Configura CHANNEL_PUBLIC_BASE_URL con el dominio HTTPS para descargar la extensión.</small>'):'')+
  (web?.enabled?form('webchat-pause','<button class="secondary"'+edit+'>Pausar chat web</button>'):form('webchat-enable','<button id="channel-webchat-enable"'+edit+'>Activar chat web</button>'))+
  (web?'<button type="button" class="secondary" data-channel-guide-open="widget" aria-controls="channel-guide-widget" aria-haspopup="dialog">Personalizar e instalar widget</button>':'<p>Activa el chat web para configurar el widget de tu sitio.</p>')+'<small>No necesita credenciales de un proveedor. Utiliza el dominio HTTPS de la plataforma.</small>'+guideButton('web','Chat web')+'</article></section>'+widgetEditor(web,origin,editable,csrf)+channelGuides({id,portal,editable,telegramReady,tg,web})+'<section class="card channel-note"><h2>Un asistente, tres canales</h2><p>Los mensajes de texto de Telegram y chat web utilizan el prompt, conocimiento, reglas y flujos visuales de este bot, con la misma cuota de respuestas automáticas. Las conversaciones y contactos permanecen separados por canal. Los archivos y mensajes multimedia no se procesan en estos dos canales todavía.</p></section><script src="/assets/channel-ui.js?v=widget2" defer></script><link rel="stylesheet" href="/assets/channel.css?v=widget2">';
@@ -82,8 +83,8 @@ export async function channelPanelRequest({req,res,path,bot,role,allowed,portal,
    if(!web?.enabled||!runtime.origin){
     html(res,403,page('Canales','Activa el chat web y configura el dominio HTTPS para descargar la extensión.'));return true
    }
-   const zip=chatExtension(runtime.origin,web,bot.name);
-   res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="knj-chat-'+encodeURIComponent(id)+'.zip"','Content-Length':zip.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   const zip=chatExtension(runtime.origin,id,bot.name);
+   res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="knj-atencion-'+encodeURIComponent(id)+'.zip"','Content-Length':zip.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
    res.end(zip);return true
   }
   let notice='',code=200;
@@ -105,6 +106,7 @@ export async function channelPanelRequest({req,res,path,bot,role,allowed,portal,
   html(res,code,page('Canales de comunicación',channelSettingsView({bot,rows:await runtime.settings(id),csrf,editable,telegramReady:runtime.telegramReady(),origin:runtime.origin,portal,notice:notice||(q.get('saved')==='1'?'Canal actualizado.':''),error:code!==200})));return true;
  }
  if(!['owner','agent','viewer'].includes(role)){html(res,403,page('Acceso','Acceso restringido.'));return true}
+ if(q.get('operator')==='1')return operatorInbox({req,res,bot:id,role,allowed,actor,csrf,runtime,readForm,q});
  const filter=channelKinds.includes(q.get('kind'))?q.get('kind'):'all',selected=q.get('thread')||'';
  if(selected&&!channelId(selected)){html(res,400,page('Conversaciones','Conversación inválida.'));return true}
  let thread=null;if(selected){try{thread=await runtime.thread(id,selected)}catch{html(res,404,page('Conversaciones','Conversación no disponible.'));return true}}

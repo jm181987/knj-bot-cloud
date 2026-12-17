@@ -81,6 +81,30 @@ test('central and tenant channel panels restrict configuration to owners and cha
  const inbox='/channel-inbox?bot=7&thread=1',agentPage=await (await call(inbox,ag)).text(),ac=agentPage.match(/name="csrf" value="([a-f0-9]{64})"/)[1];
  assert.equal((await call('/channel-inbox?bot=8&thread=1',ag)).status,403);assert.equal((await call('/channel-inbox?bot=7&thread=9',ag)).status,404);
  assert.equal((await call(inbox,vi,{action:'send',csrf:ac,body:'test'})).status,403);assert.equal((await call(inbox,ag,{action:'send',csrf:ac,body:'test'})).status,303);assert.deepEqual(calls[1],['7','1','test',agent]);
+ runtime.operatorThreads=async(bot,email)=>{assert.equal(bot,'7');assert.ok([viewer,agent].includes(email));return [{id:'1',name:'Ana',unread:2}]};
+ runtime.mode=async(...args)=>calls.push(args);
+ const op=inbox+'&operator=1',ext='chrome-extension://'+'a'.repeat(32);
+ assert.equal((await call(op,null)).status,303);
+ assert.equal((await call('/channel-inbox?bot=8&operator=1',ag)).status,403);
+ const panel=await (await call(op,ag)).json();
+ assert.equal(panel.write,true);assert.equal(panel.threads[0].unread,2);
+ assert.notEqual(panel.token,ac);
+ const headers={Origin:ext,'X-Operator-Token':panel.token,'Sec-Fetch-Site':'cross-site'};
+ const reply={action:'send',body:'¡Buenos días!'};
+ const restricted=await (await call(op,vi)).json();
+ assert.equal(restricted.write,false);
+ assert.equal((await call(op,vi,reply,{...headers,'X-Operator-Token':restricted.token})).status,403);
+ assert.equal((await call(op,ag,reply,{...headers,Origin:'https://example.com'})).status,403);
+ assert.equal((await call(op,ag,reply,{...headers,'X-Operator-Token':restricted.token})).status,403);
+ assert.equal((await call(op,ag,{action:'manual'},headers)).status,200);
+ assert.deepEqual(calls.at(-1),['7','1',true,agent]);
+ assert.equal((await call(op,ag,reply,headers)).status,200);
+ assert.deepEqual(calls.at(-1),['7','1',reply.body,agent]);
+ assert.equal((await call(op,ag,{action:'auto'},headers)).status,200);
+ assert.deepEqual(calls.at(-1),['7','1',false,agent]);
+ runtime.thread=async()=>({kind:'telegram',allowed:true,enabled:true});
+ assert.equal((await call(op,ag,reply,headers)).status,404);
+
 });
 
 test('visitor labels follow each message, independently of the current chat mode',async()=>{

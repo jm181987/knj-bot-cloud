@@ -1,12 +1,15 @@
 <!doctype html>
 <html lang="es"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Chat</title><link rel="stylesheet" href="panel.css"><script src="panel.js" defer></script>
+<title>Atención al cliente</title><link rel="stylesheet" href="panel.css"><script src="panel.js" defer></script>
 </head><body>
-<header><span id="avatar" aria-hidden="true"></span><div><h1>Chat</h1><small id="company"></small></div></header>
-<main id="log" role="log" aria-label="Conversación"></main>
-<footer>
+<header><button id="back" hidden aria-label="Volver a la bandeja">←</button><div><small id="bot">Chat web</small><h1 id="title">Bandeja de clientes</h1></div><span id="total" hidden></span></header>
+<section id="access" hidden><h2>Accede a tu bandeja</h2><p>Inicia sesión con una cuenta autorizada para este bot en el mismo perfil del navegador.</p><a id="login" target="_blank" rel="noopener noreferrer">Abrir el portal</a><button id="retry">Volver a comprobar</button></section>
+<section id="inbox" hidden><input type="search" id="search" aria-label="Buscar chats" placeholder="Buscar cliente, número o mensaje"><div id="list"></div></section>
+<section id="chat" hidden>
+<div class="toolbar"><span id="mode"></span><button id="switch"></button></div>
+<main id="log" role="log" aria-label="Mensajes del cliente"></main>
+<form hidden><textarea rows="2" required maxlength="4000" aria-label="Respuesta" placeholder="Responder al cliente…"></textarea><button>Enviar</button></form>
+</section>
 <div id="status" role="status">Conectando…</div>
-<form><textarea rows="2" required maxlength="4000" aria-label="Mensaje" placeholder="Escribe un mensaje"></textarea>
-<button disabled aria-label="Enviar mensaje"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M2 3 23 12 2 21 4 13 16 12 4 11Z"/></svg></button></form>
-</footer></body></html>
+</body></html>

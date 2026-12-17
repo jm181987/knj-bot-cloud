@@ -533,6 +533,15 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await cs.thread(bb.id,first.thread),undefined);
     assert.equal(await cs.setThread(bb.id,first.thread,{manual:true},'owner'),undefined);
     assert.equal((await cs.threads(ba.id,'all')).length,2);assert.equal((await cs.history(ba.id,first.thread)).length,1);
+    const operatorCount=async actor=>(await cs.operatorThreads(ba.id,actor)).find(t=>t.id===first.thread).unread;
+    const incomingId=(await cs.history(ba.id,first.thread))[0].id;
+    assert.equal(await operatorCount('staff'),1);
+    await cs.operatorRead(bb.id,first.thread,'staff',incomingId);
+    assert.equal(await operatorCount('staff'),1);
+    await cs.operatorRead(ba.id,first.thread,'staff',incomingId);
+    assert.equal(await operatorCount('staff'),0);
+    assert.equal(await operatorCount('owner'),1);
+    assert.equal((await cs.operatorThreads(ba.id,'staff')).find(t=>t.id===second.thread).unread,1);
     assert.ok(await cs.setThread(ba.id,first.thread,{manual:true,stage:'ganado'},'owner'));
     assert.equal((await cs.thread(ba.id,first.thread)).manual,true);assert.equal((await cs.thread(ba.id,first.thread)).stage,'ganado');
     assert.equal(await db.runtimeAllowed(ba.id),false);

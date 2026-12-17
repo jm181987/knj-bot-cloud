@@ -37,17 +37,17 @@ function archive(files){
 
 const assets=Object.fromEntries(['panel.html','panel.css','panel.js','worker.js'].map(file=>
  [file,readFileSync(new URL('./side-panel/'+file,import.meta.url))]));
-export function chatExtension(origin,web,name){
- if(!web?.enabled||!/^[a-f0-9]{48}$/.test(web.public_key)||!origin||channelBaseUrl(origin)!==origin)throw Error('invalid_extension');
- const title='Chat · '+String(name||'Asistente').replace(/[\r\n]/g,' ').slice(0,50);
+export function chatExtension(origin,bot,name){
+ if(!/^[1-9][0-9]{0,17}$/.test(bot)||!origin||channelBaseUrl(origin)!==origin)throw Error('invalid_extension');
+ const title='Atención · '+String(name||'Asistente').replace(/[\r\n]/g,' ').slice(0,50);
  const manifest={
-  manifest_version:3,name:title,version:'1.0.0',minimum_chrome_version:'116',
-  description:'Abre tu chat en el panel lateral del navegador.',
+  manifest_version:3,name:title,version:'2.0.0',minimum_chrome_version:'116',
+  description:'Atiende los chats de clientes de tu bot desde la bandeja del equipo.',
   icons:{128:'icon.png'},action:{default_title:title},
   background:{service_worker:'worker.js'},permissions:['sidePanel'],
   host_permissions:[origin+'/*'],side_panel:{default_path:'panel.html'},
   content_security_policy:{extension_pages:"default-src 'self'; script-src 'self'; object-src 'none'; connect-src 'self' "+origin}
  };
  return archive({...assets,'icon.png':fallbackIcon(128),'manifest.json':JSON.stringify(manifest,null,2),
-  'config.json':JSON.stringify({url:origin+'/chat-web/'+web.public_key+'?extension=1',name:title})});
+  'config.json':JSON.stringify({origin,bot:String(bot),name:title})});
 }
