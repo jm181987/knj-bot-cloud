@@ -60,7 +60,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    if(thread.manual)return await store.finish(job.id,'manual');
    const history=await store.history(job.bot_id,job.thread_id,job.id);
    const adapter={tenantRules:id=>db.tenantRules(id),tenantKnowledge:id=>db.tenantKnowledge(id),runtimeReserve:id=>store.reserve(id,job.kind),visualFlowContactStage:async()=>thread.stage};
-   const result=await tenantTextReply({db:adapter,id:job.bot_id,cfg:{...cfg,channel:job.kind},body:job.body,history,studio,kind:job.kind,contact:job.thread_id});
+   const result=await db.bookingReply?.(job.bot_id,job.kind+':'+job.thread_id,job.body)??await tenantTextReply({db:adapter,id:job.bot_id,cfg:{...cfg,channel:job.kind},body:job.body,history,studio,kind:job.kind,contact:job.thread_id});
    if(!result.answer)return await store.finish(job.id,result.status,result.source);
    const fresh=await store.thread(job.bot_id,job.thread_id),latest=await db.runtimeConfig(job.bot_id);
    if(!fresh?.enabled||!fresh.allowed||fresh.manual||!latest?.ai_enabled||latest.prompt!==cfg.prompt||JSON.stringify(latest.visual_flow)!==JSON.stringify(cfg.visual_flow)||fresh.stage!==thread.stage)return await store.finish(job.id,'skipped',result.source);
@@ -114,6 +114,11 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
   async mode(bot,id,manual,actor){await validThread(bot,id);if(!await store.setThread(bot,id,{manual:!!manual},actor))throw error('CHANNEL_INACTIVE','No se pudo cambiar el modo de atención.')},
   async stage(bot,id,stage,actor){await validThread(bot,id);if(!flowStages.includes(stage)||!await store.setThread(bot,id,{stage},actor))throw error('CHANNEL_MESSAGE','Etapa comercial inválida.')},
   async send(bot,id,body,actor){const text=channelMessage(body),thread=await validThread(bot,id);if(!thread.enabled||!thread.allowed)throw error('CHANNEL_INACTIVE','Canal o suscripción inactivos.');if(!await store.setThread(bot,id,{manual:true},actor))throw error('CHANNEL_INACTIVE','No se pudo activar la atención humana.');const external=await deliver(bot,thread,text,'manual');await store.manualMessage(bot,id,external,text);return true},
+  async notifyBooking(bot,id,text){
+   const thread=await validThread(bot,id);
+   const external=await deliver(bot,thread,text,'bot');
+   await store.manualMessage(bot,id,external,text,'rule');
+  },
   async tick(){
    if(ticking||active>=4)return;ticking=true;
    try{await store.expireClaims();const jobs=await store.claim(4-active);for(const j of jobs){active++;void processClaim(j).finally(()=>active--).catch(()=>{})}}finally{ticking=false}

@@ -1,0 +1,197 @@
+import {randomUUID} from 'node:crypto';
+const day=86400000;
+export const defaults={enabled:false,zone:'America/Montevideo',days:'1,2,3,4,5',open:'09:00',close:'17:00',pause:'',holidays:'',services:'Consulta|30|0',staff:'Equipo',capacity:1,approval:true,reminders:false,crm:false};
+const list=s=>s.split(/[,\n]/).map(t=>t.trim()).filter(Boolean);
+const minutes=t=>Number(t.slice(0,2))*60+Number(t.slice(3));
+const time=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+const services=c=>c.services.split('\n').map(s=>s.split('|').map(t=>t.trim()));
+const clock=t=>/^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+export function validate(c){
+ const p=c.pause.split('-');
+ if(!/^[1-7](,[1-7])*$/.test(c.days)||!clock(c.open)||!clock(c.close)||c.open>=c.close||
+ c.pause&&(p.length!==2||!p.every(clock)||p[0]>=p[1])||!Number.isInteger(c.capacity)||c.capacity<1||c.capacity>30||
+ list(c.holidays).some(d=>!/^\d{4}-\d\d-\d\d$/.test(d))||!list(c.staff).length||list(c.staff).length>20||
+ services(c).length>15||services(c).some(([name,n,price])=>!name||name.length>50||!Number.isInteger(+n)||+n<10||+n>480||!/^\d{1,8}(\.\d{1,2})?$/.test(price))||
+ list(c.staff).some(x=>x.length>40)||new Set(list(c.staff)).size!==list(c.staff).length||!Intl.supportedValuesOf('timeZone').concat('UTC').includes(c.zone))throw Error('settings');
+}
+export function local(c,ms){
+ return new Intl.DateTimeFormat('sv-SE',{timeZone:c.zone,dateStyle:'short',timeStyle:'short',hourCycle:'h23'}).format(ms);
+}
+function instant(c,date,t){
+ const toMs=s=>Date.parse(s.replace(' ','T')+':00Z');
+ const guess=toMs(date+' '+t);
+ return guess*2-toMs(local(c,guess));
+}
+export function available(c,rows,date,index,person,now,except){
+ if(!/^\d{4}-\d\d-\d\d$/.test(date)||date<local(c,now).slice(0,10)||date>local(c,now+90*day).slice(0,10)||!list(c.days).includes(String(new Date(date).getUTCDay()||7))||list(c.holidays).includes(date)||!list(c.staff).includes(person))return [];
+ const [name,n,price]=services(c)[index],duration=+n,slots=[],[from,to]=c.pause.split('-');
+ for(let i=minutes(c.open);i+duration<=minutes(c.close);i+=duration){
+  if(c.pause&&time(i)<to&&time(i+duration)>from)continue;
+  const start=instant(c,date,time(i)),end=start+duration*60000;
+  if(start<=now||local(c,start)!==date+' '+time(i)||local(c,end)!==date+' '+time(i+duration))continue;
+  if(rows.filter(r=>r.id!==except&&r.status!=='cancelada'&&r.person===person&&r.start<end&&r.end>start).length<c.capacity)
+   slots.push({start,end,name,price,person,when:date+' '+time(i)});
+ }
+ return slots;
+}
+const menu=items=>items.map((v,i)=>(i+1)+'. '+v).join('\n');
+const summary=r=>r.name+' · '+r.person+' · '+r.when+' · $'+r.price;
+export function converse(data,who,text,now=Date.now()){
+ const {config:c,rows,sessions}=data;
+ const t=text.trim().toLowerCase(),mine=rows.filter(r=>r.who===who&&r.start>now&&r.status!=='cancelada');
+ let s=sessions[who];
+ if(!c.enabled)return null;
+ if(s&&s.until<now){delete sessions[who];s=null}
+ const finish=msg=>{delete sessions[who];return msg};
+ const start=()=>{sessions[who]={until:now+1800000,step:'service'};return 'Elegí el servicio por número. Para salir escribí SALIR.\n'+menu(services(c).map(([n,m,p])=>n+' · '+m+' min · $'+p))};
+ if(!s){
+  if(/\b(cancelar|reprogramar|cambiar|ver|consultar|mis)\b.*\b(citas?|turnos?|reservas?)\b/.test(t)){
+   if(!mine.length)return 'No hay citas próximas en esta conversación.';
+   const act=t.includes('cancelar')?'cancel':'move',show=menu(mine.map(r=>summary(r)+' · '+r.status));
+   if(!/cancelar|reprogramar|cambiar/.test(t))return show;
+   sessions[who]={step:'select',act,ids:mine.map(r=>r.id),until:now+1800000};return 'Elegí la cita por número o escribí SALIR.\n'+show;
+  }
+  return /\b(agendar|reservar|agenda|turno|cita|reserva)\b/.test(t)&&!t.includes('no quiero')?start():null;
+ }
+ if(['salir','cancelar','no'].includes(t))return finish('Operación cancelada. Tus citas anteriores siguen iguales.');
+ const i=/^[1-9]\d?$/.test(t)?Number(t)-1:-1;
+ const retry='Elegí una opción válida o escribí SALIR.';
+ if(s.step==='select'){
+  const r=mine.find(r=>r.id===s.ids[i]);if(!r)return retry;
+  s.old=r.id;s.customer=r.customer;s.phone=r.phone;
+  if(s.act==='cancel'){s.step='cancel';return '¿Cancelar '+summary(r)+'? Escribí CONFIRMAR o SALIR.'}
+  s.step='service';return 'Elegí servicio.\n'+menu(services(c).map(v=>v[0]));
+ }
+ if(s.step==='service'){
+  if(!services(c)[i])return retry;s.index=i;s.step='staff';return 'Elegí profesional o equipo.\n'+menu(list(c.staff));
+ }
+ if(s.step==='staff'){
+  if(!list(c.staff)[i])return retry;s.person=list(c.staff)[i];s.step='date';return 'Indicá fecha AAAA-MM-DD, hoy o mañana ('+c.zone+').';
+ }
+ const options=()=>available(c,rows,s.date,s.index,s.person,now,s.old);
+ if(s.step==='date'){
+  s.date=['hoy','mañana'].includes(t)?local(c,now+(t==='hoy'?0:day)).slice(0,10):t;
+  const slots=options();if(!slots.length)return 'Sin horarios disponibles. Probá otra fecha AAAA-MM-DD dentro de los próximos 90 días o SALIR.';
+  s.step='time';s.times=slots.map(r=>r.when.slice(-5));return 'Elegí hora para '+s.date+' (HH:MM).\n'+s.times.join(' · ');
+ }
+ const confirm=()=>{s.step='confirm';return summary(s.slot)+' · '+s.customer+' · '+s.phone+'. Escribí CONFIRMAR o SALIR.'};
+ if(s.step==='time'){
+  if(!s.times.includes(t))return retry;
+  s.slot=options().find(r=>r.when.endsWith(t));if(!s.slot){s.step='date';return 'Horario ocupado. Indicá otra fecha.'}
+  if(s.old)return confirm();
+  s.step='name';return '¿A nombre de quién?';
+ }
+ if(s.step==='name'){if(t.length<2||t.length>90)return 'Ingresá tu nombre.';s.customer=text.trim();s.step='phone';return 'Indicá tu teléfono con código de país.'}
+ if(s.step==='phone'){if(!/^\+?[0-9 -]{7,22}$/.test(t)||t.replace(/\D/g,'').length<7)return 'Ingresá un teléfono válido.';s.phone=t;return confirm()}
+ if(t!=='confirmar')return 'Escribí CONFIRMAR o SALIR.';
+ const old=mine.find(r=>r.id===s.old);
+ if(s.old&&!old)return finish('La cita cambió. Consultá tus citas nuevamente.');
+ if(s.step==='cancel'){old.status='cancelada';return finish('Cita cancelada.')}
+ if(!options().some(r=>r.start===s.slot.start)){s.step='date';return 'Ese horario ya no está libre. Indicá otra fecha.'}
+ if(old)old.status='cancelada';
+ const r={...s.slot,id:randomUUID(),who,customer:s.customer,phone:s.phone,status:c.approval?'pendiente':'confirmada'};
+ rows.push(r);return finish('Cita '+r.status+(c.approval?' de aprobación':'')+'. '+summary(r)+' ('+c.zone+').');
+}
+
+export function bookingStore(pool){
+ async function locked(id,fn,create=false){
+  const q=await pool.connect();
+  try{
+   await q.query('BEGIN');
+   if(create)await q.query("INSERT INTO public.knj_agenda(bot_id,data) VALUES($1,$2) ON CONFLICT DO NOTHING",[id,{config:defaults,rows:[],sessions:{}}]);
+   const d=(await q.query('SELECT data FROM public.knj_agenda WHERE bot_id=$1 FOR UPDATE',[id])).rows[0]?.data;
+   if(!d){await q.query('COMMIT');return null}
+   const before=JSON.stringify(d),count=d.rows.length;
+   for(const [key,s] of Object.entries(d.sessions))if(s.until<Date.now())delete d.sessions[key];
+   const result=await fn(d,q);
+   if(before!==JSON.stringify(d)){
+    for(const r of d.rows.slice(count)){
+     if(d.config.crm&&r.who.startsWith('whatsapp:'))await q.query("INSERT INTO public.knj_tenant_contacts(bot_id,contact,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",[id,r.who.slice(9),r.customer]);
+    }
+    await q.query('UPDATE public.knj_agenda SET data=$2 WHERE bot_id=$1',[id,d]);
+   }
+   await q.query('COMMIT');return result;
+  }catch(e){await q.query('ROLLBACK');throw e}finally{q.release()}
+ }
+ return {
+  async initAgenda(){await pool.query('CREATE TABLE IF NOT EXISTS public.knj_agenda(bot_id bigint PRIMARY KEY REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,data jsonb NOT NULL)')},
+  async bookingReply(id,who,body){
+   const answer=await locked(id,d=>converse(d,who,body));
+   return answer?{answer,source:'rule'}:null;
+  },
+  async agenda(id,form,owner){
+   return locked(id,async(d,q)=>{
+    if(!form)return {config:d.config,rows:d.rows};
+    const get=k=>String(form.get(k)||'').trim(),act=get('op');
+    if(act==='settings'&&owner){
+     const c=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,typeof v==='boolean'?form.has(k):typeof v==='number'?Number(get(k)):get(k).slice(0,1200)]));
+     validate(c);d.config=c;d.sessions={};return;
+    }
+    const r=d.rows.find(x=>x.id===get('id')&&x.status!=='cancelada'&&x.start>Date.now());
+    if(act==='new'&&d.config.enabled){
+     const who=get('who'),[kind,peer]=who.split(':');
+     if(!peer||who!==kind+':'+peer||!get('customer')||!/^\+?[0-9 -]{7,22}$/.test(get('phone')))throw Error('contact');
+     const found=kind==='whatsapp'?await q.query('SELECT 1 FROM public.knj_runtime_messages WHERE bot_id=$1 AND contact=$2 LIMIT 1',[id,peer]):await q.query('SELECT 1 FROM public.knj_channel_threads WHERE bot_id=$1 AND kind=$2 AND id=$3',[id,kind,peer]);
+     if(!found.rowCount)throw Error('unknown');
+     const slot=available(d.config,d.rows,get('date'),Number(get('service')),get('person'),Date.now()).find(x=>x.when.endsWith(' '+get('hour')));
+     if(!slot)throw Error('slot');
+     d.rows.push({...slot,id:randomUUID(),who,customer:get('customer').slice(0,90),phone:get('phone'),status:'confirmada',notify:true});
+    }else if(r&&['confirmada','cancelada'].includes(act)&&r.status!==act){r.status=act;r.notify=true}
+    else if(r&&act==='move'){
+     const i=services(d.config).findIndex(v=>v[0]===r.name);
+     const slot=available(d.config,d.rows,get('date'),i,r.person,Date.now(),r.id).find(x=>x.when.endsWith(' '+get('hour')));
+     if(!slot)throw Error('slot');
+     Object.assign(r,slot,{notify:true,sent:[]});
+    }else throw Error('invalid');
+    d.sessions={};
+   },true);
+  },
+  async agendaTick(send){
+   const ids=await pool.query("SELECT bot_id FROM public.knj_agenda WHERE data->'config'->>'enabled'='true'");
+   for(const {bot_id:id} of ids.rows){
+    const jobs=await locked(id,d=>{
+     const jobs=[];
+     for(const r of d.rows){
+      const left=r.start-Date.now();
+      if(left<=0)continue;
+      const h=left<=3600000?1:left<=86400000?24:0;
+      const reminder=d.config.reminders&&r.status==='confirmada'&&h&&!r.sent?.includes(h);
+      if(!r.notify&&!reminder)continue;
+      jobs.push({who:r.who,text:(r.notify?'Cita '+r.status:'Recordatorio de cita')+'. '+summary(r)+' ('+d.config.zone+').',rid:r.id});
+      r.notify=false;if(h)(r.sent??=[]).push(h);
+     }
+     return jobs;
+    });
+    for(const job of jobs||[]){
+     try{await send(id,job.who,job.text)}catch{
+      await locked(id,d=>{const r=d.rows.find(x=>x.id===job.rid);if(r)r.failed=true});
+     }
+    }
+   }
+  }
+ };
+}
+
+const esc=v=>String(v??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
+export function agendaView({config:c,rows},bot,csrf,owner,q,error){
+ const base='/customer-workspace?module=tasks&bot='+encodeURIComponent(bot)+'&agenda=1';
+ const who=q.get('who')||'',today=local(c,Date.now()).slice(0,10);
+ const date=/^\d{4}-\d\d-\d\d$/.test(q.get('date'))&&Number.isFinite(Date.parse(q.get('date')))?q.get('date'):today;
+ const span=[1,7,30].includes(+q.get('span'))?+q.get('span'):7;
+ const field=(k,label,type='text',value='',required=true)=>'<label>'+label+'<input name="'+k+'" type="'+type+'" value="'+esc(value)+'" '+(required?'required':'')+'></label>';
+ const form=body=>'<form method="post"><input type="hidden" name="csrf" value="'+esc(csrf)+'">'+body+'</form>';
+ const dateTime=field('date','Fecha','date',date)+field('hour','Hora','time');
+ const settings=owner?'<details class="card" '+(!c.enabled?'open':'')+'><summary>Configurar agenda</summary>'+form(
+ Object.entries({enabled:'Activar reservas por chat',approval:'Requerir aprobación del equipo',reminders:'Recordar 24 h y 1 h antes',crm:'Agregar contactos de WhatsApp al CRM'}).map(([k,v])=>'<label><input type="checkbox" name="'+k+'" '+(c[k]?'checked':'')+'>'+v+'</label>').join('')+
+ field('zone','Zona horaria','text',c.zone)+field('days','Días separados por coma (lunes 1, domingo 7)','text',c.days)+field('open','Desde','time',c.open)+field('close','Hasta','time',c.close)+field('pause','Descanso HH:MM-HH:MM','text',c.pause,false)+field('holidays','Fechas cerradas AAAA-MM-DD separadas por coma','text',c.holidays,false)+field('staff','Profesionales separados por coma','text',c.staff)+field('capacity','Cupos por profesional','number',c.capacity)+'<label>Servicios · uno por línea (nombre|minutos|precio)<textarea required name="services">'+esc(c.services)+'</textarea></label><button name="op" value="settings">Guardar configuración</button>')+'</details>':'';
+ const add=who&&c.enabled?'<section class="card"><h2>Agendar desde la conversación</h2>'+form('<input name="who" type="hidden" value="'+esc(who)+'">'+field('customer','Nombre')+field('phone','Teléfono','tel')+'<label>Servicio<select name="service">'+services(c).map(([n,m],i)=>'<option value="'+i+'">'+esc(n)+' · '+m+' min</option>').join('')+'</select></label><label>Profesional<select name="person">'+list(c.staff).map(x=>'<option>'+esc(x)+'</option>').join('')+'</select></label>'+dateTime+'<button name="op" value="new">Confirmar cita y avisar</button>')+'</section>':'';
+ const calendar=Array.from({length:span},(_,i)=>{
+  const d=new Date(Date.parse(date)+i*day).toISOString().slice(0,10);
+  const items=rows.filter(r=>local(c,r.start).startsWith(d)).sort((a,b)=>a.start-b.start);
+  return '<section class="card"><h3>'+d+'</h3>'+(!items.length?'Sin citas':items.map(r=>{
+   const [kind,key]=r.who.split(':'),href=(kind==='whatsapp'?'/customer-inbox?contact=':'/channel-inbox?thread=')+encodeURIComponent(key)+'&bot='+encodeURIComponent(bot);
+   return '<article><strong>'+esc(local(c,r.start).slice(-5)+' · '+r.customer+' · '+r.status)+'</strong><p>'+esc(r.name+' · '+r.person+' · $'+r.price+' · '+r.phone)+' · <a href="'+esc(href)+'">'+esc(kind)+'</a></p>'+(r.failed?'<p role="alert">Aviso no confirmado. Revisá el chat.</p>':'')+(r.status!=='cancelada'&&r.start>Date.now()?form('<input name="id" type="hidden" value="'+esc(r.id)+'">'+(r.status==='pendiente'?'<button name="op" value="confirmada">Aprobar</button>':'')+'<details><summary>Reprogramar</summary>'+dateTime.replaceAll('required','')+'<button name="op" value="move">Guardar nueva fecha</button></details><details><summary>Cancelar cita</summary><button name="op" value="cancelada">Confirmar cancelación</button></details>'):'')+'</article>';
+  }).join(''))+'</section>';
+ }).join('');
+ return '<h1>Reservas · '+(c.enabled?'Activas':'Desactivadas')+'</h1><a href="'+esc(base.split('&agenda')[0])+'">Volver a tareas</a><p>'+esc(c.zone)+' · El cliente puede escribir «agendar», «mis citas», «reprogramar cita» o «cancelar cita».</p>'+(error?'<p role="alert">No se guardó. Revisá los datos y la disponibilidad.</p>':'')+add+settings+'<form method="get"><input type="hidden" name="module" value="tasks"><input type="hidden" name="agenda" value="1"><input type="hidden" name="bot" value="'+esc(bot)+'">'+field('date','A partir de','date',date)+[1,7,30].map(n=>'<button name="span" value="'+n+'">'+n+' días</button>').join('')+'</form>'+calendar;
+}
