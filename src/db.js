@@ -1,3 +1,4 @@
+import {createChannelStore} from './channel-store.js';
 import {normalizeFlow} from './visual-flow.js';
 import {duplicateManagedBot} from './bot-duplication.js';
 import {createManagementKeyStore} from './management-key-store.js';
@@ -28,6 +29,7 @@ export function createDatabase(url=process.env.DATABASE_URL){
   const pool=new Pool({connectionString:parsed.toString(),ssl:{rejectUnauthorized:mode==='verify-full',...(ca?{ca}:{})},max:4,connectionTimeoutMillis:5000,idleTimeoutMillis:30000,statement_timeout:10000});
   pool.on('error',()=>console.error('Database idle connection error'));
   return {
+    channels:createChannelStore(pool),
     management:createManagementStore(pool),
     managementKeys:createManagementKeyStore(pool),
     async init(){

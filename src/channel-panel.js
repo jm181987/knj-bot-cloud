@@ -1,0 +1,90 @@
+import {channelId,channelKinds} from './channel-runtime.js';
+import {flowStages} from './visual-flow.js';
+import {esc} from './central-accounts.js';
+const H=v=>esc(v);
+const labels={telegram:'Telegram',webchat:'Chat web'};
+const glyph={telegram:'✈',webchat:'▤'};
+const statusLabels={queued:'En cola',processing:'Procesando',sent:'Enviada',manual:'Atención humana',inactive:'Canal inactivo',bot_disabled:'IA pausada',quota:'Cuota agotada',gateway_disabled:'IA no configurada',skipped:'Configuración cambió',error:'Error de envío',uncertain:'Entrega no confirmada'};
+const hidden=(name,value)=>'<input type="hidden" name="'+H(name)+'" value="'+H(value)+'">';
+const urlFor=(path,bot,params={})=>path+'?'+new URLSearchParams({bot,...params}).toString();
+const date=v=>{const d=new Date(v);return Number.isNaN(d.getTime())?'':d.toLocaleString('es',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})};
+const stateChip=active=>'<span class="channel-chip '+(active?'is-active':'')+'">'+(active?'Activo':'Pausado')+'</span>';
+export function channelBotPicker(bots,path){
+ return '<div class="channel-heading"><div><h1>'+(path==='/channels'?'Canales de comunicación':'Bandeja multicanal')+'</h1><p>Selecciona una instancia.</p></div></div><div class="channel-bot-grid">'+bots.filter(b=>b.local_runtime).map(b=>'<a class="card channel-bot" href="'+H(urlFor(path,b.id))+'"><strong>'+H(b.name)+'</strong><small>'+H(b.company_name)+'</small><span>Abrir →</span></a>').join('')+'</div><link rel="stylesheet" href="/assets/channel.css">';
+}
+export function channelSettingsView({bot,rows,csrf,editable,telegramReady,origin,portal,notice='',error=false}){
+ const web=rows.find(x=>x.kind==='webchat'),tg=rows.find(x=>x.kind==='telegram'),id=String(bot.bot_id||bot.id),form=(action,content)=>'<form method="post">'+hidden('csrf',csrf)+hidden('action',action)+content+'</form>';
+ const edit=editable?'':' disabled',link=web?'/chat-web/'+web.public_key:'';
+ return '<div class="channel-heading"><div><small>'+H(bot.company_name||'')+' / '+H(bot.name)+'</small><h1>Canales de comunicación</h1><p>Conecta los canales de atención de este bot.</p></div><a class="settings-primary" href="'+H(urlFor('/channel-inbox',id))+'">Abrir bandeja multicanal</a></div>'+(notice?'<p class="'+(error?'error':'setting-notice')+'" role="status">'+H(notice)+'</p>':'')+
+ '<section class="channel-card-grid"><article class="card channel-card"><header><span class="channel-icon wa">W</span><div><h2>WhatsApp</h2><small>Sesión de WhatsApp existente</small></div></header><p>Conexión mediante el motor actual y su QR independiente.</p><a href="'+H(urlFor(portal?'/customer-bot':'/runtime-admin',id))+'">Gestionar WhatsApp e IA →</a></article>'+
+ '<article class="card channel-card"><header><span class="channel-icon tg">✈</span><div><h2>Telegram</h2><small>Bot de Telegram privado</small></div>'+stateChip(tg?.enabled)+'</header>'+(tg?.username?'<p>Cuenta: <a href="https://t.me/'+H(tg.username)+'" target="_blank" rel="noopener noreferrer">@'+H(tg.username)+'</a></p>':'<p>Conecta un bot dedicado creado en BotFather.</p>')+
+ (!telegramReady?'<p class="error">Configura el dominio HTTPS público en CHANNEL_PUBLIC_BASE_URL y la clave MASTER_ENCRYPTION_KEY.</p>':'')+
+ form('telegram-connect','<label>Token de BotFather<input name="token" type="password" autocomplete="off" required maxlength="180" placeholder="Token del bot de Telegram"'+edit+(!telegramReady?' disabled':'')+'></label><button'+edit+(!telegramReady?' disabled':'')+'>'+(tg?'Reconectar Telegram':'Conectar Telegram')+'</button>')+
+ (tg?.enabled?form('telegram-pause','<button class="secondary"'+edit+'>Pausar Telegram</button>'):'')+
+ '<small>No compartas el token. Debe ser un bot dedicado que no esté conectado a otra integración.</small></article>'+
+ '<article class="card channel-card"><header><span class="channel-icon web">▤</span><div><h2>Chat web</h2><small>Enlace público para tus clientes</small></div>'+stateChip(web?.enabled)+'</header><p>Comparte el enlace para recibir mensajes directamente desde el navegador.</p>'+
+ (web?'<label>Enlace del chat<input readonly value="'+H(origin?origin+link:link)+'" aria-label="Enlace del chat web"></label><a href="'+H(link)+'" target="_blank" rel="noopener noreferrer">Abrir chat web →</a><button type="button" class="secondary" data-copy-chat="'+H(link)+'">Copiar enlace</button>':'')+
+ (web?.enabled?form('webchat-pause','<button class="secondary"'+edit+'>Pausar chat web</button>'):form('webchat-enable','<button'+edit+'>Activar chat web</button>'))+
+ '<small>No necesita credenciales de un proveedor. Utiliza el dominio HTTPS de la plataforma.</small></article></section><section class="card channel-note"><h2>Un asistente, tres canales</h2><p>Los mensajes de texto de Telegram y chat web utilizan el prompt, conocimiento, reglas y flujos visuales de este bot, con la misma cuota de respuestas automáticas. Las conversaciones y contactos permanecen separados por canal. Los archivos y mensajes multimedia no se procesan en estos dos canales todavía.</p></section><script src="/assets/channel-ui.js" defer></script><link rel="stylesheet" href="/assets/channel.css">';
+}
+function threadName(t){return t?.name||labels[t?.kind]||'Contacto'}
+function threadItem(t,bot,filter,key){return '<a class="channel-thread '+(String(t.id)===key?'is-selected':'')+'" href="'+H(urlFor('/channel-inbox',bot,{kind:filter,thread:String(t.id)}))+'"><span class="channel-icon '+(t.kind==='telegram'?'tg':'web')+'">'+glyph[t.kind]+'</span><span class="channel-thread-main"><strong>'+H(threadName(t))+'</strong><small>'+H(labels[t.kind])+' · '+H(t.body||'')+'</small></span><time>'+H(date(t.created_at))+'</time></a>'}
+function messageItem(m){return '<article class="channel-message '+(m.direction==='out'?'out':'in')+'"><p>'+H(m.body)+'</p><small>'+H(date(m.created_at))+(m.direction==='in'?' · '+H(statusLabels[m.status]||m.status):m.source==='manual'?' · Agente':' · '+H(m.source==='flow'?'Flujo':m.source==='rule'?'Regla':'IA'))+'</small></article>'}
+export function channelInboxView({bot,threads,thread,messages,filter,role,allowed,csrf,portal,notice='',error=false}){
+ const id=String(bot.bot_id||bot.id),selected=String(thread?.id||''),write=allowed&&['owner','agent'].includes(role),enabled=thread?.enabled&&thread?.allowed,base=urlFor('/channel-inbox',id,{kind:filter,...(selected?{thread:selected}:{})});
+ const form=(action,inner)=>'<form method="post" action="'+H(base)+'">'+hidden('csrf',csrf)+hidden('action',action)+inner+'</form>';
+ return '<div class="channel-heading"><div><small>'+H(bot.company_name||'')+' / '+H(bot.name)+'</small><h1>Bandeja multicanal</h1><p>Atiende todas las conversaciones de Telegram y chat web.</p></div><div class="channel-links"><a class="secondary" href="'+H(urlFor(portal?'/customer-inbox':'/runtime-conversations',id))+'">WhatsApp</a>'+(role==='owner'?'<a class="settings-primary" href="'+H(urlFor('/channels',id))+'">Gestionar canales</a>':'')+'</div></div>'+(notice?'<p class="'+(error?'error':'setting-notice')+'" role="status">'+H(notice)+'</p>':'')+
+ '<div class="channel-inbox" id="channel-inbox" data-poll="'+H(base)+'"><aside class="channel-list"><nav class="channel-filters" aria-label="Filtrar canal">'+[['all','Todos'],['telegram','Telegram'],['webchat','Chat web']].map(([v,n])=>'<a '+(filter===v?'aria-current="page"':'')+' href="'+H(urlFor('/channel-inbox',id,{kind:v}))+'">'+n+'</a>').join('')+'</nav><div id="channel-threads">'+(threads.map(t=>threadItem(t,id,filter,selected)).join('')||'<p class="channel-empty">Aún no hay conversaciones en este canal.</p>')+'</div></aside>'+
+ '<section class="channel-thread-panel">'+(thread?'<header class="channel-chat-header"><div class="channel-person"><span class="channel-icon '+(thread.kind==='telegram'?'tg':'web')+'">'+glyph[thread.kind]+'</span><div><h2>'+H(threadName(thread))+'</h2><small>'+H(labels[thread.kind])+' · '+(thread.manual?'Atención humana':'Automático')+'</small></div></div><div class="channel-chat-actions">'+(write?form(thread.manual?'auto':'manual','<button class="secondary">'+(thread.manual?'Volver a IA':'Activar modo humano')+'</button>'):'')+(write?form('stage','<label class="channel-sr" for="channel-stage">Etapa comercial</label><select name="stage" id="channel-stage">'+flowStages.map(s=>'<option'+(s===thread.stage?' selected':'')+'>'+s+'</option>').join('')+'</select><button class="secondary">Guardar etapa</button>'):'')+'</div></header><div class="channel-log" id="channel-log" role="log" aria-live="polite">'+messages.map(messageItem).join('')+'</div>'+(write&&enabled?form('send','<div class="channel-compose"><label class="channel-sr" for="channel-message">Mensaje</label><textarea name="body" id="channel-message" required maxlength="4000" rows="1" placeholder="Escribe una respuesta…"></textarea><button>Enviar</button></div><small class="channel-compose-hint">Al responder manualmente se pausa la IA para este contacto.</small>'):'<p class="channel-empty">Solo lectura o canal inactivo.</p>'):'<div class="channel-inbox-empty"><span class="channel-icon web">▤</span><h2>Selecciona una conversación</h2><p>Los mensajes recibidos se mostrarán aquí.</p></div>')+'</section></div><link rel="stylesheet" href="/assets/channel.css"><script src="/assets/channel-ui.js" defer></script>';
+}
+
+export async function channelPanelRequest({req,res,path,bot,role,allowed,portal,csrf,actor,runtime,readForm,html,page,redirect}){
+ if(!runtime){html(res,503,page('Canales','Módulo temporalmente no disponible.'));return true}
+ const id=String(bot.bot_id||bot.id),q=new URL(req.url,'http://localhost').searchParams;
+ const editable=allowed&&role==='owner';
+ if(path==='/channels'){
+  if(role!=='owner'){html(res,403,page('Acceso','Acceso restringido.'));return true}
+  let notice='',code=200;
+  if(req.method==='POST'){
+   try{
+    const form=await readForm(req);
+    if(!editable||form.get('csrf')!==csrf||req.headers['sec-fetch-site']==='cross-site'){html(res,403,page('Acceso','Solicitud no autorizada.'));return true}
+    switch(form.get('action')){
+     case 'webchat-enable':await runtime.enableWeb(id,actor);break;
+     case 'webchat-pause':await runtime.pause(id,'webchat',actor);break;
+     case 'telegram-connect':await runtime.connectTelegram(id,form.get('token'),actor);break;
+     case 'telegram-pause':await runtime.pause(id,'telegram',actor);break;
+     default:throw Error('invalid');
+    }
+    redirect(res,urlFor(path,id,{saved:'1'}));return true;
+   }catch(e){code=400;notice=String(e?.code||'').startsWith('CHANNEL_')?e.message:'No se pudo guardar el canal.'}
+  }else if(req.method!=='GET'){html(res,405,page('Canales','Método no permitido.'));return true}
+  html(res,code,page('Canales de comunicación',channelSettingsView({bot,rows:await runtime.settings(id),csrf,editable,telegramReady:runtime.telegramReady(),origin:runtime.origin,portal,notice:notice||(q.get('saved')==='1'?'Canal actualizado.':''),error:code!==200})));return true;
+ }
+ if(!['owner','agent','viewer'].includes(role)){html(res,403,page('Acceso','Acceso restringido.'));return true}
+ const filter=channelKinds.includes(q.get('kind'))?q.get('kind'):'all',selected=q.get('thread')||'';
+ if(selected&&!channelId(selected)){html(res,400,page('Conversaciones','Conversación inválida.'));return true}
+ let thread=null;if(selected){try{thread=await runtime.thread(id,selected)}catch{html(res,404,page('Conversaciones','Conversación no disponible.'));return true}}
+ let code=200,notice='';
+ if(req.method==='POST'){
+  if(!thread||!allowed||!['owner','agent'].includes(role)||req.headers['sec-fetch-site']==='cross-site'){html(res,403,page('Acceso','Solicitud no autorizada.'));return true}
+  try{
+   const f=await readForm(req);if(f.get('csrf')!==csrf){html(res,403,page('Acceso','Sesión inválida.'));return true}
+   switch(f.get('action')){
+    case 'send':await runtime.send(id,selected,f.get('body'),actor);break;
+    case 'manual':await runtime.mode(id,selected,true,actor);break;
+    case 'auto':await runtime.mode(id,selected,false,actor);break;
+    case 'stage':await runtime.stage(id,selected,f.get('stage'),actor);break;
+    default:throw Error('invalid');
+   }
+   redirect(res,urlFor(path,id,{kind:filter,thread:selected,saved:'1'}));return true;
+  }catch(e){code=400;notice=String(e?.code||'').startsWith('CHANNEL_')?e.message:'No se pudo completar la operación.'}
+ }else if(req.method!=='GET'){html(res,405,page('Conversaciones','Método no permitido.'));return true}
+ const threads=await runtime.threads(id,filter),messages=thread?await runtime.history(id,selected):[];
+ if(q.get('data')==='1'&&req.method==='GET'){
+  res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+  // No provider chat IDs, session hashes, credentials or other tenant information in the payload.
+  res.end(JSON.stringify({threads:threads.map(t=>({id:t.id,kind:t.kind,name:t.name,body:t.body,created_at:t.created_at})),messages}));return true;
+ }
+ html(res,code,page('Bandeja multicanal',channelInboxView({bot,threads,thread,messages,filter,role,allowed,csrf,portal,notice:notice||(q.get('saved')==='1'?'Cambios guardados.':''),error:code!==200})));return true;
+}

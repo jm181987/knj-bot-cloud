@@ -71,6 +71,7 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     await db.initRuntimeInbox();
     await db.initRuntimeAttachments();
     await db.initTenantWorkspace();
+    await db.channels.init();await db.channels.init();
     await db.initTenantNames();
     await db.initTenantMedia();
     await db.initConversationEnhancements();
@@ -455,6 +456,48 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     await assert.rejects(store.patchAccount(ba.id,ca.id,apiOwner.email,{role:'agent'},null,'test-api'),{status:409});
     assert.equal((await store.patchAccount(ba.id,ca.id,'api-agent@example.invalid',{enabled:false},null,'test-api')).enabled,false);
     {
+    // Multichannel works independently of the WhatsApp session and shares the subscription quota.
+    const cs=db.channels,webKey='a'.repeat(48),otherKey='b'.repeat(48),tgKey='c'.repeat(48),peer='d'.repeat(64),peer2='e'.repeat(64);
+    assert.equal((await cs.webConfigure(ba.id,webKey,'owner')).public_key,webKey);
+    assert.equal((await cs.webConfigure(ba.id,'f'.repeat(48),'owner')).public_key,webKey);
+    await cs.webConfigure(bb.id,otherKey,'owner');
+    assert.equal((await cs.publicConfig(webKey,'webchat')).bot_id,ba.id);
+    const webInput={bot:ba.id,kind:'webchat',key:webKey,peer,name:'Visitante web',external:'message-1',body:'Mensaje bot A'};
+    const first=await cs.receive(webInput);assert.equal(first.status,'queued');
+    assert.equal((await cs.receive(webInput)).status,'duplicate');
+    const second=await cs.receive({...webInput,peer:peer2,body:'Visitante separado'});assert.notEqual(second.thread,first.thread);
+    await cs.receive({...webInput,bot:bb.id,key:otherKey,body:'Mensaje bot B'});
+    assert.equal((await cs.receive({...webInput,bot:bb.id})).status,'inactive');
+    assert.equal((await cs.visitorMessages(ba.id,peer))[0].body,'Mensaje bot A');
+    assert.equal((await cs.visitorMessages(ba.id,peer2))[0].body,'Visitante separado');
+    assert.equal((await cs.visitorMessages(bb.id,peer))[0].body,'Mensaje bot B');
+    assert.equal(await cs.thread(bb.id,first.thread),undefined);
+    assert.equal(await cs.setThread(bb.id,first.thread,{manual:true},'owner'),undefined);
+    assert.equal((await cs.threads(ba.id,'all')).length,2);assert.equal((await cs.history(ba.id,first.thread)).length,1);
+    assert.ok(await cs.setThread(ba.id,first.thread,{manual:true,stage:'ganado'},'owner'));
+    assert.equal((await cs.thread(ba.id,first.thread)).manual,true);assert.equal((await cs.thread(ba.id,first.thread)).stage,'ganado');
+    assert.equal(await db.runtimeAllowed(ba.id),false);
+    const before=Number((await db.tenantSubscription(ba.id)).used);
+    assert.equal(await cs.reserve(ba.id,'webchat'),true);assert.equal(Number((await db.tenantSubscription(ba.id)).used),before+1);
+    const tg={key:tgKey,providerId:'1234567',username:'test_telegram',cipher:'encrypted-fixture',hash:'hash-fixture'};
+    assert.equal((await cs.telegramPrepare(ba.id,tg,'owner')).public_key,tgKey);
+    assert.equal(await cs.enableTelegram(ba.id,'wrong','owner'),undefined);assert.ok(await cs.enableTelegram(ba.id,tg.hash,'owner'));
+    assert.equal((await cs.settings(ba.id)).find(c=>c.kind==='telegram').secret_cipher,undefined);
+    await assert.rejects(cs.telegramPrepare(bb.id,{...tg,key:'9'.repeat(48)},'owner'),{code:'23505'});
+    const telegramInput={bot:ba.id,kind:'telegram',key:tgKey,webhookHash:tg.hash,peer:'123456',name:'Telegram user',external:'update:1',body:'Hola de Telegram'};
+    assert.equal((await cs.receive({...telegramInput,webhookHash:'wrong'})).status,'inactive');
+    const tf=await cs.receive(telegramInput);assert.equal(tf.status,'queued');
+    const claims=await cs.claim(4);assert.equal(claims.length,4);
+    assert.equal((await cs.claim(4)).length,0);
+    for(const job of claims){await cs.finish(job.id,'sent','flow','Respuesta '+job.kind,'out-'+job.id)}
+    assert.equal((await cs.visitorMessages(ba.id,peer)).at(-1).body,'Respuesta webchat');assert.equal((await cs.history(ba.id,tf.thread)).at(-1).body,'Respuesta telegram');
+    assert.ok(await cs.manualMessage(ba.id,first.thread,'manual-test','Respuesta humana'));
+    assert.equal(await cs.manualMessage(bb.id,first.thread,'manual-test','No permitido'),undefined);
+    assert.ok(await cs.disable(ba.id,'webchat','owner'));assert.equal(await cs.reserve(ba.id,'webchat'),false);
+    assert.equal((await cs.receive({...webInput,external:'paused'})).status,'inactive');
+    assert.equal((await cs.publicConfig(webKey,'webchat')).enabled,false);
+    }
+    {
     // Duplicating a bot copies its behavior and knowledge, but creates no live session or tenant data.
     const cloneContact='59800033333@s.whatsapp.net';
     await store.patchBot(ba.id,ca.id,{expires:'2099-12-31'},'test-api');
@@ -514,6 +557,7 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await db.runtimeSecret(cloned.id,'creds'),undefined);
     assert.equal(await db.runtimeSecret(ba.id,'creds'),secret);
     assert.equal((await db.runtimeChats(cloned.id)).length,0);
+    assert.deepEqual(await db.channels.settings(cloned.id),[]);assert.deepEqual(await db.channels.threads(cloned.id,'all'),[]);
     assert.equal((await db.tenantContacts(cloned.id)).length,0);
     assert.equal((await db.tenantTasks(cloned.id)).length,0);
     assert.equal((await db.centralAccounts(cloned.id)).length,0);
