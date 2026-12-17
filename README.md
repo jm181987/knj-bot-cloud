@@ -222,7 +222,7 @@ En **Canales de comunicación**, selecciona un bot local. Cada tarjeta incluye e
 ### Instalar el widget en un sitio externo
 
 1. Usa el dominio HTTPS público del panel en `CHANNEL_PUBLIC_BASE_URL` o `SAAS_PUBLIC_URL`. En **Canales de comunicación → Chat web**, activa el chat y abre **Personalizar e instalar widget**.
-2. Marca **Mostrar en sitios autorizados** y registra hasta diez dominios HTTPS exactos, sin rutas ni comodines. Incluye por separado `ejemplo.com` y `www.ejemplo.com` si usas ambos. Personaliza nombre, bienvenida, color, posición y logo opcional (PNG, JPEG o WebP de hasta 4 MB, reducido en el navegador a 64 × 64).
+2. Marca **Mostrar en sitios autorizados** y registra hasta diez dominios HTTPS exactos, sin rutas ni comodines. Incluye por separado `ejemplo.com` y `www.ejemplo.com` si usas ambos. Elige una paleta o ajusta el color de cabecera, botones, fondo y burbujas mediante selector o código hexadecimal. La vista previa muestra también la tipografía, tamaño de texto, esquinas, posición, ancho, estilo y tamaño del botón flotante. Personaliza el nombre, subtítulo, bienvenida, texto del campo y logo opcional (PNG, JPEG o WebP de hasta 4 MB, reducido en el navegador a 64 × 64).
 3. Guarda y copia el script generado. Pégalo una vez antes de `</body>` en la plantilla del sitio. Si usas CSP, permite el origen del panel en `script-src` y `frame-src`. Comprueba que el proxy no añada una prohibición global de iframes a `/chat-widget/`. El enlace directo y la administración conservan sus restricciones.
 4. Prueba desde el sitio publicado y revisa **Bandeja multicanal → Chat web**. El código no cambia al editar el diseño. Recarga la página para ver los cambios.
 

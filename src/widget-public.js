@@ -1,3 +1,4 @@
+import {appearance} from './widget-settings.js';
 import {readFileSync} from 'node:fs';
 import {esc} from './central-accounts.js';
 import {visitorToken,digest} from './channel-runtime.js';
@@ -5,12 +6,12 @@ const loader=readFileSync(new URL('./widget-loader.js',import.meta.url));
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function frame(key,site,w){
  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(w.title)}</title>
- <link rel="stylesheet" href="/assets/channel.css?v=widget1"><script src="/assets/channel-ui.js?v=widget1" defer></script></head>
- <body class="webchat-body widget-body"><main class="webchat-app" id="webchat-app" data-site="${esc(site)}" data-key="${key}" data-position="${esc(w.position)}" data-color="${esc(w.color)}" data-welcome="${esc(w.welcome)}">
+ <link rel="stylesheet" href="/assets/channel.css?v=widget2"><script src="/assets/channel-ui.js?v=widget2" defer></script></head>
+ <body class="webchat-body widget-body"><main class="webchat-app" id="webchat-app" data-site="${esc(site)}" data-key="${key}" data-position="${esc(w.position)}" data-style="${esc(JSON.stringify(appearance(w)))}" data-caption="${esc(w.caption||'Chatea con nosotros')}" data-welcome="${esc(w.welcome)}">
  <header class="webchat-header">${w.logo?'<img class="webchat-avatar" alt="" src="'+esc(w.logo)+'">':'<span class="webchat-avatar" aria-hidden="true">'+esc(Array.from(w.title)[0])+'</span>'}
- <div><strong>${esc(w.title)}</strong></div><button type="button" id="widget-minimize" aria-label="Minimizar chat">−</button></header>
+ <div><strong>${esc(w.title)}</strong>${w.subtitle?'<span>'+esc(w.subtitle)+'</span>':''}</div><button type="button" id="widget-minimize" aria-label="Minimizar chat">−</button></header>
  <div id="webchat-log" class="webchat-log" role="log" aria-live="polite"><div class="webchat-welcome">${esc(w.welcome)}</div></div>
- <form id="webchat-form"><label class="channel-sr" for="webchat-input">Tu mensaje</label><textarea id="webchat-input" required maxlength="4000" rows="1" placeholder="Escribe un mensaje…"></textarea><button type="submit" id="webchat-send">Enviar</button></form>
+ <form id="webchat-form"><label class="channel-sr" for="webchat-input">Tu mensaje</label><textarea id="webchat-input" required maxlength="4000" rows="1" placeholder="${esc(w.placeholder||'Escribe un mensaje…')}"></textarea><button type="submit" id="webchat-send">Enviar</button></form>
  <div id="webchat-status" role="status">Atención automatizada o por un agente.</div></main></body></html>`;
 }
 export async function widgetRequest(req,res,url,runtime,json,readJson){

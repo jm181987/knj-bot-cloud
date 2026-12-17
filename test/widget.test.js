@@ -60,3 +60,18 @@ test('widget only frames allowed sites and isolates conversations by site and vi
  assert.deepEqual((await (await fetch(base+'/chat-web/'+direct+'?messages=1',{headers:{Cookie:'knj_webchat='+token}})).json()).messages,[]);
  active=false;assert.equal((await send()).status,403);assert.equal((await read(site,headers)).status,403);
 });
+
+test('widget appearance round trips, defaults to the saved brand and rejects unsafe CSS',()=>{
+ const classic=parse();
+ assert.equal(classic.accent,fields.color);
+ assert.equal(classic.width,'390');
+ const changes={accent:'#efefef',background:'#121212',incoming:'#151515',outgoing:'#123abc',font:'serif',size:'18',width:'460',corners:'24',launcher:'label',diameter:'68',caption:'Habla con nosotros',subtitle:'Soporte',placeholder:'Tu consulta'};
+ const saved=parse(changes);
+ for(const [name,value] of Object.entries(changes))assert.equal(saved[name],value);
+ const view=widgetEditor({widget:saved,enabled:true},'',true,'token');
+ assert.match(view,/value="serif" selected/);
+ assert.match(view,/name="accent" value="#efefef"/);
+ assert.match(view,/value="Habla con nosotros"/);
+ assert.match(view,/class="widget-activation"><input type="checkbox"[^>]+><span>Mostrar en sitios autorizados/);
+ for(const invalid of [{font:'constructor'},{width:'100vw'},{accent:'blue'},{background:'url(x)'},{outgoing:'#000'},{incoming:'black'},{diameter:'0'},{size:'44'},{corners:'-1'},{launcher:'script'},{caption:'a'.repeat(21)}])assert.throws(()=>parse(invalid),{code:'CHANNEL_WIDGET'});
+});
