@@ -5,6 +5,7 @@ import {EventEmitter} from 'node:events';
 import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
+import {defaults,local} from '../src/booking.js';
 import {createDatabase} from '../src/db.js';
 import {createMultiBot, vault} from '../src/multibot.js';
 import {createRuntimeLeases} from '../src/runtime-leases.js';
@@ -71,6 +72,7 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     await db.initRuntimeInbox();
     await db.initRuntimeAttachments();
     await db.initTenantWorkspace();
+    await db.initAgenda();await db.initAgenda();
     await db.channels.init();await db.channels.init();
     await db.initTenantNames();
     await db.initTenantMedia();
@@ -84,6 +86,33 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
       }, 'test-token-' + i);
       ids.push(created.bot);
       await db.runtimeDesired(created.bot, true);
+    }
+
+    // Real PostgreSQL verifies the same configured professional is shared across channels,
+    // confirmation is atomic under concurrent requests and separate companies stay isolated.
+    {
+    const settings=new URLSearchParams({op:'settings'});
+    for(const [k,v] of Object.entries({...defaults,enabled:true,approval:false,staff:'Maiko,Ana',services:'Reunión|30|0',days:'1,2,3,4,5,6,7'})){
+      if(typeof v!=='boolean'||v)settings.set(k,String(v));
+    }
+    await db.agenda(ids[0],settings,true);
+    await db.agenda(ids[1],settings,true);
+    const date=local(defaults,Date.now()+3*86400000).slice(0,10);
+    const requests=['whatsapp:59800000000@s.whatsapp.net','telegram:1','webchat:2'];
+    for(const who of requests){
+      const first=await db.bookingReply(ids[0],who,'Quiero una reunión con Maiko para '+date);
+      assert.match(first.answer,/con Maiko/);
+      for(const body of ['10:00','Cliente prueba','+59812345678'])assert.ok((await db.bookingReply(ids[0],who,body)).answer);
+    }
+    assert.equal((await db.agenda(ids[0])).rows.length,0);
+    const confirmations=await Promise.all(requests.map(who=>db.bookingReply(ids[0],who,'confirmar')));
+    assert.equal(confirmations.filter(r=>r.answer.includes('Cita confirmada')).length,1);
+    assert.equal(confirmations.filter(r=>r.answer.includes('ya no está libre')).length,2);
+    const reserved=(await db.agenda(ids[0])).rows;
+    assert.equal(reserved.length,1);assert.equal(reserved[0].person,'Maiko');assert.equal(reserved[0].when,date+' 10:00');
+    assert.equal((await db.agenda(ids[1])).rows.length,0);
+    for(const body of ['Quiero una reunión con Maiko para '+date,'10:00','Cliente prueba','+59812345678','confirmar'])assert.ok((await db.bookingReply(ids[1],requests[0],body)).answer);
+    assert.equal((await db.agenda(ids[1])).rows.length,1);
     }
 
     const wantedRows=await db.runtimeWanted();

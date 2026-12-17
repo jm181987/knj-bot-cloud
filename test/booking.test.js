@@ -82,3 +82,43 @@ test('missing booking configuration gives a truthful reply without invoking crea
  assert.equal(await store.bookingReply(7,'whatsapp:1@lid','hola'),null);
  assert.ok(sql.every(s=>!s.startsWith('INSERT')&&!s.startsWith('UPDATE')));
 });
+
+test('named meeting intent works with singular reunión and Portuguese, without a booking keyword',()=>{
+ for(const message of ['Quiero agendar una reunión con Maiko','Quiero reunirme con Maiko','Me gustaría tener una reunión con Maiko','Reunión con Maiko','Quero marcar uma reunião com Maiko','Gostaria de me reunir com Maiko','Quiero marcar con Maiko'])assert.equal(bookingIntent(message),'new',message);
+ for(const message of ['No quiero reunirme con Maiko','no quiero marcar una reunión','Quiero hablar con Maiko','¿Quién es Maiko?','Quiero marcar un producto como favorito'])assert.equal(bookingIntent(message),null,message);
+ assert.equal(bookingIntent('quiero cancelar mi reunión con Maiko'),'cancel');
+ assert.equal(bookingIntent('quiero reprogramar la reunión con Maiko'),'move');
+});
+test('named meeting retains the configured person and service across WhatsApp, Telegram and webchat',()=>{
+ for(const who of ['whatsapp:123@lid','telegram:2','webchat:3']){
+  const d=state();Object.assign(d.config,{approval:false,services:'Reunión|30|0\nConsulta|60|50',staff:'Ana,Maiko Silva'});
+  const first=converse(d,who,'Quiero reunirme con Maiko mañana',now);
+  assert.match(first,/2027-03-02 con Maiko Silva/);
+  assert.equal(d.sessions[who].person,'Maiko Silva');
+  assert.equal(d.sessions[who].index,0);
+  for(const input of ['10:00','Cliente','+59812345678'])converse(d,who,input,now);
+  assert.equal(d.rows.length,0);
+  assert.match(converse(d,who,'Sí, confirmo',now),/Cita confirmada/);
+  assert.equal(d.rows.length,1);assert.deepEqual([d.rows[0].name,d.rows[0].person,d.rows[0].who,d.rows[0].when],['Reunión','Maiko Silva',who,'2027-03-02 10:00']);
+ }
+});
+test('unconfigured and ambiguous professionals cannot be assigned or replaced without a choice',()=>{
+ for(const staff of ['Equipo','Maiko Silva,Maiko Pérez']){
+  const d=state(),who='webchat:1';Object.assign(d.config,{staff,services:'Reunión|30|0'});
+  assert.match(converse(d,who,'Quiero una reunión con Maiko para mañana',now),/No encontré un profesional único/);
+  assert.equal(d.sessions[who].person,undefined);
+  assert.equal(d.sessions[who].step,'staff');
+  converse(d,who,'confirmar',now);assert.equal(d.rows.length,0);
+  assert.equal(d.sessions[who].person,undefined);
+ }
+});
+test('named meeting does not invent an unconfigured service or offer a conflicting slot',()=>{
+ const d=state(),a='webchat:1',b='telegram:2';
+ Object.assign(d.config,{staff:'Maiko,Ana',services:'Consulta|30|0',approval:false});
+ assert.match(converse(d,a,'Quiero una reunión con Maiko el martes',now),/elegí el servicio/);
+ assert.match(converse(d,a,'Consulta',now),/2027-03-02 con Maiko/);
+ for(const input of ['10:00','Cliente','+59812345678','confirmar'])converse(d,a,input,now);
+ assert.equal(d.rows[0].person,'Maiko');
+ assert.match(converse(d,b,'Quiero una reunión con Maiko mañana',now),/elegí el servicio/);
+ const slots=converse(d,b,'1',now);assert.ok(!slots.includes('10:00'));assert.ok(slots.includes('10:30'));
+});
