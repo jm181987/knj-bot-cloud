@@ -141,7 +141,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
  if(req.method==='POST'){
   const form=await readForm(req);
   if(form.get('csrf')!==data.csrf){html(res,403,page('Agenda','Sesión inválida'));return true}
-  try{await call('agenda',form,owner);redirect(res,path+'?'+q.toString());return true}catch{failed=true}
+  try{await call('agenda',form,owner);const op=String(form.get('op')||'');q.set('saved',op);q.delete('move');q.delete('preview');if(op==='new'||op==='move'){q.set('date',String(form.get('date')));if(op==='new'){q.set('view','upcoming');q.delete('who')}}redirect(res,path+'?'+q.toString());return true}catch{failed=true}
  }
  html(res,failed?400:200,page('Agenda',agendaView(await call('agenda'),bot,data.csrf,owner,q,failed)));return true
 }
