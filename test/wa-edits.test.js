@@ -58,7 +58,7 @@ test('runtime syncs edits without inserting a separate message or triggering AI;
  assert.deepEqual(changes.map(([id,c])=>[id,c.external,c.direction,c.body]),[['1','incoming','in','Texto corregido'],['1','incoming','in','Otra corrección']]);
  assert.equal(rows.length,0);assert.equal(sends.length,0);
  assert.deepEqual(await bot.edit(1,jid,'1','Texto nuevo'),{saved:true});
- assert.deepEqual(sends[0],{contact:jid,payload:{text:'Texto nuevo',edit:{remoteJid:jid,id:'original',fromMe:true}}});
+ assert.deepEqual(sends[0],{contact:jid,payload:{text:'Asesor humano:\nTexto nuevo',edit:{remoteJid:jid,id:'original',fromMe:true}}});
  assert.equal(changes[2][1].external,'original');assert.equal(changes[2][1].body,'Texto nuevo');assert.equal(rows.length,0);
  await bot.send(1,jid,'Nuevo mensaje');assert.equal(stamps.length,1);assert.equal(stamps[0][2],'event2');
 });

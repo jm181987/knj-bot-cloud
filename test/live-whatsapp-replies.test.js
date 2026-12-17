@@ -16,5 +16,5 @@ test('history followed by live notification generates and sends exactly one resp
  assert.equal(rows.get('in1').reply_status,'history');assert.equal(sent.length,0);
  ev.emit('messages.upsert',{type:'notify',messages:[msg,msg]});
  for(let i=0;i<20&&rows.get('in1').reply_status!=='sent';i++)await new Promise(setImmediate);
- assert.equal(rows.get('in1').reply_status,'sent');assert.equal(sent.length,1);assert.equal(sent[0].contact,'123@lid');assert.equal(sent[0].message.text,'respuesta');assert.equal(calls.length,1);assert.match(calls[0].messages[0].content,/custom/);
+ assert.equal(rows.get('in1').reply_status,'sent');assert.equal(sent.length,1);assert.equal(sent[0].contact,'123@lid');assert.equal(sent[0].message.text,'Asistente virtual:\nrespuesta');assert.equal(calls.length,1);assert.match(calls[0].messages[0].content,/custom/);
 });

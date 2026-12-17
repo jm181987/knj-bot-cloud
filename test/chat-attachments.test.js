@@ -66,8 +66,8 @@ test('runtime sends attachments only to an existing authorized connected contact
  await assert.rejects(bot.sendAttachment(1,'456@lid',input),/invalid_chat/);
  await assert.rejects(bot.sendAttachment(2,person,input),/disconnected/);
  allowed=false;await assert.rejects(bot.sendAttachment(1,person,input),/inactive/);allowed=true;assert.equal(calls.length,0);
- assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true});assert.equal(calls[0][0],'manual');assert.equal(calls[1][2].image,jpeg);assert.match(calls[2].at(-1),/Imagen: photo.jpg/);assert.equal(calls[3][0],'archive');assert.equal(calls[3].at(-1).bytes,jpeg);
- await bot.send(1,person,'hola');assert.equal(calls.find(c=>c[0]==='send'&&c[2].text)[2].text,'hola');
+ assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true});assert.equal(calls[0][0],'manual');assert.equal(calls[1][2].image,jpeg);assert.equal(calls[1][2].caption,'Asesor humano');assert.match(calls[2].at(-1),/Imagen: photo.jpg/);assert.equal(calls[3][0],'archive');assert.equal(calls[3].at(-1).bytes,jpeg);
+ await bot.send(1,person,'hola');assert.equal(calls.find(c=>c[0]==='send'&&c[2].text)[2].text,'Asesor humano:\nhola');
  historyFailure=true;assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:false});
 });
 test('portal attachment route checks session, bot, role and CSRF before sending',async()=>{
