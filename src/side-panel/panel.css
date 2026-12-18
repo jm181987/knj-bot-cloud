@@ -33,3 +33,13 @@ article{border-radius:14px 14px 14px 3px;background:white;box-shadow:0 1px 3px #
 article small{display:block;font-size:.75rem;font-weight:600;color:#176655;margin-bottom:4px}
 textarea{flex:1;font-size:1rem}
 #status{padding:7px 12px;border-top:1px solid var(--line)}
+#inbox{grid-template-rows:auto auto minmax(0,1fr)}
+#filters{display:flex;flex-wrap:wrap;gap:5px;padding:12px 12px 0}
+#filters button{background:#edf2f5;color:#405565;font-size:.8rem;border-radius:20px;padding:7px 9px}
+#filters button[aria-pressed=true]{background:var(--teal);color:white}
+.line{flex-wrap:wrap;gap:6px}
+.line .channel{padding:2px 7px;border-radius:6px;font-size:.77rem;font-weight:650}
+.line .whatsapp{background:#d8f7e6;color:#13673c}
+.line .telegram{background:#dff1ff;color:#175e94}
+.line .webchat{background:#efe8ff;color:#5f3b97}
+.toolbar{flex-wrap:wrap}

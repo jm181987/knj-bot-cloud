@@ -37,6 +37,7 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  assert.throws(()=>chatExtension(origin,'invalid',bot.name));
  const view=editable=>channelSettingsView({bot,editable,rows:[web],origin,csrf:'test'});
  assert.match(view(true),/extension=1/);
+ assert.match(channelSettingsView({bot,editable:true,rows:[],origin,csrf:'fixture'}),/Descargar extensión multicanal/);
  assert.doesNotMatch(view(false),/extension=1/);
 });
 
@@ -47,7 +48,7 @@ test('lateral inbox opens a customer, sends, hands back to automation and clears
  const nodes={},sent=[];
  function node(key){
   return nodes[key]??={value:'',dataset:{},children:[],scrollHeight:40,clientHeight:50,scrollTop:0,
-   querySelector:node,append(...items){this.children.push(...items)},focus(){},
+   setAttribute(){},querySelector:node,append(...items){this.children.push(...items)},focus(){},
    replaceChildren(...items){this.children=items;this.lastElementChild=items.at(-1)}};
  }
  const document={getElementById:node,querySelector:node,createElement:()=>node(Symbol()),createTextNode:t=>t,addEventListener(){}};
@@ -56,20 +57,25 @@ test('lateral inbox opens a customer, sends, hands back to automation and clears
   if(url==='config.json')return {json:async()=>({origin,bot:'7',name:'Soporte'})};
   assert.equal(opts.credentials,'include');
   if(!active)return {type:'opaqueredirect'};
-  const visitor={id:'2',name:'Ana',body:'Hola',manual,enabled:true,unread:1};
+  const visitor={kind:'webchat',id:'webchat:2',name:'Ana',body:'Hola',manual,enabled:true,unread:1};
   if(opts.body){
    assert.equal(opts.headers['X-Operator-Token'],'token');
    sent.push(Object.fromEntries(opts.body));
    if(opts.body.get('action')!=='read')manual=opts.body.get('action')!=='auto';
   }
   return {ok:true,headers:{get:()=>'application/json'},json:async()=>({
-   token:'token',write:true,threads:[visitor],thread:url.endsWith('&thread=2')?visitor:null,
+   token:'token',write:true,threads:[visitor,{kind:'telegram',name:'Luis',id:'telegram:1',unread:3,body:'Hola'},{kind:'whatsapp',name:'Paz',id:'whatsapp:2',unread:2,body:'Hola'}],thread:url.endsWith('&thread=webchat%3A2')?visitor:null,
    messages:[{id:'9',direction:'in',body:'Hola'}]})};
  };
  await runInNewContext(readFileSync(new URL('../src/side-panel/panel.js',import.meta.url),'utf8'),
   {document,fetch,URLSearchParams,AbortSignal,setInterval:cb=>{tick=cb}});
  await flush();
- assert.equal(nodes.total.textContent,'1 sin leer');
+ assert.equal(nodes.total.textContent,'6 sin leer');
+ assert.equal(nodes.list.children.length,3);
+ nodes.whatsapp.onclick();assert.equal(nodes.list.children.length,1);
+ assert.equal(nodes.whatsapp.textContent,'WhatsApp · 2');
+ nodes.telegram.onclick();assert.equal(nodes.telegram.textContent,'Telegram · 3');
+ nodes.webchat.onclick();assert.equal(nodes.webchat.textContent,'Chat web · 1');
  nodes.list.children[0].onclick();await flush();
  assert.equal(nodes.title.textContent,'Ana #2');
  assert.deepEqual(sent[0],{action:'read',through:'9'});
@@ -96,7 +102,7 @@ test('background unread badge survives a closed panel and clears on read or sign
  };
  const fetch=async(path,opts)=>{
   if(path===url('config.json'))return {json:async()=>({origin,bot:'7'})};
-  assert.equal(path,origin+'/channel-inbox?operator=1&badge=1&bot=7');
+  assert.equal(path,origin+'/channel-inbox?operator=2&badge=1&bot=7');
   assert.equal(opts.credentials,'include');
   return {ok:loggedIn,status:loggedIn?200:0,headers:{get:()=>'application/json'},json:async()=>({unread:total})};
  };

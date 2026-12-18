@@ -68,7 +68,18 @@ test('central and tenant channel panels restrict configuration to owners and cha
  const grant=email=>({...rows[0],role:email===agent?'agent':email===viewer?'viewer':'owner'});
  const commercial={ready:()=>true,managedBots:async()=>rows,portalCandidates:async email=>[owner,agent,viewer].includes(email)?[{...grant(email),password_hash:hash,email}]:[],portalBots:async email=>[grant(email)]};
  const calls=[],runtime={settings:async()=>[],telegramReady:()=>true,origin,enableWeb:async(bot,actor)=>calls.push({bot,actor}),thread:async(bot,id)=>{if(bot!=='7'||id!=='1')throw Error('not found');return {id:'1',kind:'webchat',name:'Visitor',manual:false,stage:'nuevo',enabled:true,allowed:true}},threads:async()=>[{id:'1',kind:'webchat',name:'Visitor',body:'hi'}],history:async()=>[],send:async(...args)=>calls.push(args)};
- const admin=createAdmin({db:{},env:{SAAS_ADMIN_ENABLED:'true',ADMIN_EMAIL:adminEmail,ADMIN_PASSWORD:password},commercial,channels:()=>runtime});
+ const contact='59899999999@s.whatsapp.net';
+ const multibot={
+  tenant:async(method,bot,...args)=>{
+   assert.equal(bot,'7');
+   if(method==='runtimeOperatorChats')return [{id:'1',contact,name:'Cliente',unread:3,created_at:'2027-03-10'}];
+   if(method==='runtimeOperatorContact')return args[0]==='1'?{contact,enabled:true}:null;
+   if(method==='runtimeReadThrough')calls.push([method,...args]);
+  },
+  manual:async()=>false,chat:async()=>[{id:'45',body:'Hola',direction:'in',external_id:'private'}],
+  send:async(...args)=>calls.push(['wa',...args]),setManual:async(...args)=>calls.push(['mode',...args])
+ };
+ const admin=createAdmin({db:{},multibot,env:{SAAS_ADMIN_ENABLED:'true',ADMIN_EMAIL:adminEmail,ADMIN_PASSWORD:password},commercial,channels:()=>runtime});
  const server=createServer(async(req,res)=>{if(!await admin(req,res)){res.writeHead(404);res.end()}});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections()}));
  const base='http://127.0.0.1:'+server.address().port;
  const call=(path,cookie,body,headers={})=>fetch(base+path,{redirect:'manual',method:body?'POST':'GET',headers:{...(cookie?{Cookie:cookie}:{}),...headers},...(body?{body:new URLSearchParams(body)}:{})});
@@ -106,6 +117,35 @@ test('central and tenant channel panels restrict configuration to owners and cha
  assert.deepEqual(calls.at(-1),['7','1',false,agent]);
  runtime.thread=async()=>({kind:'telegram',allowed:true,enabled:true});
  assert.equal((await call(op,ag,reply,headers)).status,404);
+
+ const route='/channel-inbox?bot=7&operator=2';
+ runtime.operatorThreads=async(bot,email,kind)=>[{id:kind==='telegram'?'2':'1',name:'Cliente',kind,unread:kind==='telegram'?4:2,created_at:kind==='telegram'?'2027-03-09':'2027-03-08'}];
+ runtime.thread=async(bot,id)=>({kind:id==='2'?'telegram':'webchat',name:'Cliente',peer:'private',enabled:true,allowed:true});
+ const merged=await (await call(route,ag)).json();
+ assert.deepEqual(merged.threads.map(t=>t.id),['whatsapp:1','telegram:2','webchat:1']);
+ assert.deepEqual(await (await call(route+'&badge=1',ag)).json(),{unread:9});
+ const multiHeaders={...headers,'X-Operator-Token':merged.token};
+ const wa=route+'&thread=whatsapp:1';
+ const data=await (await call(wa,ag)).json();
+ assert.equal(data.thread.kind,'whatsapp');
+ assert.doesNotMatch(JSON.stringify(data),/@s.whatsapp.net|private/);
+ assert.equal((await call(wa,ag,reply,multiHeaders)).status,200);
+ assert.deepEqual(calls.at(-1),['wa','7',contact,reply.body]);
+ assert.equal((await call(wa,ag,{action:'read',through:'45'},multiHeaders)).status,200);
+ assert.deepEqual(calls.at(-1),['runtimeReadThrough',agent,contact,'45']);
+ assert.equal((await call(wa,ag,{action:'auto'},multiHeaders)).status,200);
+ assert.deepEqual(calls.at(-1),['mode','7',contact,false]);
+ for(const [kind,id] of [['telegram','2'],['webchat','1']]){
+  assert.equal((await call(route+'&thread='+kind+':'+id,ag,reply,multiHeaders)).status,200);
+  assert.deepEqual(calls.at(-1),['7',id,reply.body,agent]);
+ }
+ assert.equal((await call(route+'&thread=telegram:1',ag,reply,multiHeaders)).status,404);
+ assert.equal((await call(route+'&thread=whatsapp:9',ag,reply,multiHeaders)).status,404);
+ assert.equal((await call(route+'&thread=whatsapp:1:2',ag,reply,multiHeaders)).status,400);
+ assert.equal((await call(wa,ag,reply,headers)).status,403);
+ const viewerToken=(await (await call(route,vi)).json()).token;
+ assert.equal((await call(wa,vi,reply,{...headers,'X-Operator-Token':viewerToken})).status,403);
+ assert.equal((await call('/channel-inbox?bot=8&operator=2',ag)).status,403);
 
 });
 

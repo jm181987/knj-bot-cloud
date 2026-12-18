@@ -130,7 +130,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
     const bot=new URL(req.url,'http://localhost').searchParams.get('bot'),row=rows.find(r=>String(r.bot_id)===bot&&r.local_runtime);
     if(!row||path==='/channels'&&row.role!=='owner'){html(res,403,page('Acceso','Acceso restringido.'));return true}
     Object.assign(pageContext.getStore(),{role:row.role,csrf:data.csrf,portal:true,bot,path});
-    return channelPanelRequest({req,res,path,bot:row,brandAsset:kind=>multibot.tenant('brandAsset',kind),role:row.role,allowed:!!row.allowed,portal:true,csrf:data.csrf,actor:data.email,runtime:channels(),readForm,html,page,redirect});
+    return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role:row.role,allowed:!!row.allowed,portal:true,csrf:data.csrf,actor:data.email,runtime:channels(),readForm,html,page,redirect});
    }
    if(path==='/visual-flows'){
      const bot=new URL(req.url,'http://localhost').searchParams.get('bot'),row=rows.find(r=>String(r.bot_id)===bot&&r.local_runtime&&r.role==='owner');
@@ -335,7 +335,7 @@ let result,notice='',savedContact='',draft={};try{if(req.method==='POST'){const 
    const bot=new URL(req.url,'http://localhost').searchParams.get('bot'),bots=await commercial.managedBots();
    if(!bot&&req.method==='GET'){html(res,200,page('Canales',channelBotPicker(bots,path)));return true}
    const row=bots.find(b=>String(b.id)===bot&&b.local_runtime);if(!row){html(res,404,page('Canales','Bot no disponible.'));return true}
-   return channelPanelRequest({req,res,path,bot:row,brandAsset:kind=>multibot.tenant('brandAsset',kind),role:'owner',allowed:true,portal:false,csrf:data.csrf,actor:data.email,runtime:channels(),readForm,html,page,redirect});
+   return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role:'owner',allowed:true,portal:false,csrf:data.csrf,actor:data.email,runtime:channels(),readForm,html,page,redirect});
   }
 
   if(path==='/visual-flows'){

@@ -60,24 +60,24 @@ export function createChannelStore(pool){
   async visitorMessages(bot,peer){
    return (await pool.query("SELECT id::text,direction,body,created_at,status,source FROM (SELECT m.id,m.direction,m.body,m.created_at,m.status,m.source FROM public.knj_channel_messages m JOIN public.knj_channel_threads t ON t.id=m.thread_id WHERE t.bot_id=$1 AND t.kind='webchat' AND t.peer=$2 ORDER BY m.id DESC LIMIT 100) recent ORDER BY id::bigint",[bot,peer])).rows;
   },
-  async operatorThreads(bot,actor){
-   return (await pool.query(`SELECT recent.id::text,recent.name,recent.manual,recent.body,recent.created_at,recent.direction,
+  async operatorThreads(bot,actor,kind='webchat'){
+   return (await pool.query(`SELECT recent.id::text,recent.kind,recent.name,recent.manual,recent.body,recent.created_at,recent.direction,
     (SELECT count(*)::int FROM public.knj_channel_messages m WHERE m.thread_id=recent.id
       AND m.direction='in' AND m.id>coalesce(r.through_id,0)) AS unread
-    FROM (SELECT t.id,t.name,t.manual,last_msg.id AS latest,last_msg.body,last_msg.created_at,last_msg.direction
+    FROM (SELECT t.id,t.kind,t.name,t.manual,last_msg.id AS latest,last_msg.body,last_msg.created_at,last_msg.direction
      FROM public.knj_channel_threads t JOIN LATERAL
       (SELECT id,left(body,150) AS body,created_at,direction FROM public.knj_channel_messages
        WHERE thread_id=t.id ORDER BY id DESC LIMIT 1) last_msg ON true
-     WHERE t.bot_id=$1 AND t.kind='webchat' ORDER BY last_msg.id DESC LIMIT 200) recent
+     WHERE t.bot_id=$1 AND t.kind=$3 ORDER BY last_msg.id DESC LIMIT 200) recent
     LEFT JOIN public.knj_operator_reads r ON r.thread_id=recent.id AND r.actor=$2
-    ORDER BY recent.latest DESC`,[bot,actor])).rows;
+    ORDER BY recent.latest DESC`,[bot,actor,kind])).rows;
   },
-  async operatorRead(bot,id,actor,through){
+  async operatorRead(bot,id,actor,through,kind='webchat'){
    await pool.query(`INSERT INTO public.knj_operator_reads AS r(thread_id,actor,through_id)
     SELECT t.id,$3,m.id FROM public.knj_channel_threads t JOIN public.knj_channel_messages m ON t.id=m.thread_id
-    WHERE t.bot_id=$1 AND t.kind='webchat' AND t.id=$2 AND m.id=$4
+    WHERE t.bot_id=$1 AND t.kind=$5 AND t.id=$2 AND m.id=$4
     ON CONFLICT(thread_id,actor) DO UPDATE SET through_id=excluded.through_id
-    WHERE r.through_id<excluded.through_id`,[bot,id,actor,through]);
+    WHERE r.through_id<excluded.through_id`,[bot,id,actor,through,kind]);
   },
   async threads(bot,kind='all'){
    return (await pool.query("SELECT t.id::text,t.kind,t.name,t.manual,t.stage,latest.body,latest.created_at,latest.direction,latest.status FROM public.knj_channel_threads t JOIN LATERAL (SELECT body,created_at,direction,status,id FROM public.knj_channel_messages m WHERE m.thread_id=t.id ORDER BY m.id DESC LIMIT 1) latest ON true WHERE t.bot_id=$1 AND ($2='all' OR t.kind=$2) ORDER BY latest.id DESC LIMIT 200",[bot,kind])).rows;

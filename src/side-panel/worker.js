@@ -14,7 +14,7 @@ async function refresh(){
  const request=++revision;
  try{
   const {origin,bot}=await fetch(chrome.runtime.getURL('config.json')).then(r=>r.json());
-  const r=await fetch(origin+'/channel-inbox?operator=1&badge=1&bot='+encodeURIComponent(bot),{
+  const r=await fetch(origin+'/channel-inbox?operator=2&badge=1&bot='+encodeURIComponent(bot),{
    credentials:'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000)
   });
   let total=0;

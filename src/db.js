@@ -285,6 +285,29 @@ export function createDatabase(url=process.env.DATABASE_URL){
     async runtimeDocumentContext(id,contact,external,quotedExternal=null){return (await pool.query("SELECT document_text AS text,document_name AS name,document_scope AS scope,document_partial AS partial FROM public.knj_runtime_messages m WHERE m.bot_id=$1 AND m.contact=$2 AND m.direction='in' AND m.wa_revoked_at IS NULL AND m.document_text IS NOT NULL AND m.document_expires_at>now() AND m.id<(SELECT id FROM public.knj_runtime_messages WHERE bot_id=$1 AND contact=$2 AND external_id=$3 AND direction='in') AND ($4::text IS NULL OR m.external_id=$4) ORDER BY m.id DESC LIMIT 3",[id,contact,external,quotedExternal])).rows},
     async runtimeExpireDocumentTexts(){return (await pool.query("WITH due AS (SELECT id FROM public.knj_runtime_messages WHERE document_text IS NOT NULL AND document_expires_at<=now() ORDER BY document_expires_at LIMIT 200 FOR UPDATE SKIP LOCKED) UPDATE public.knj_runtime_messages m SET document_text=NULL,document_name=NULL,document_scope=NULL,document_partial=NULL,document_expires_at=NULL FROM due WHERE m.id=due.id")).rowCount},
     async runtimeContactExists(id,contact){return (await pool.query('SELECT EXISTS(SELECT 1 FROM public.knj_runtime_messages WHERE bot_id=$1 AND contact=$2) AS present',[id,contact])).rows[0]?.present===true},
+    async runtimeOperatorChats(bot,email){
+      // The first message ID identifies this thread without exposing the WhatsApp address.
+      return (await pool.query(`SELECT t.first_id::text AS id,t.contact,
+        coalesce(nullif(c.name,''),n.name,'') AS name,coalesce(cm.manual,false) AS manual,
+        CASE WHEN m.wa_revoked_at IS NULL THEN left(m.body,150) ELSE '[Mensaje eliminado]' END AS body,
+        m.created_at,m.direction,
+        (SELECT count(*)::int FROM public.knj_runtime_messages x WHERE x.bot_id=$1 AND x.contact=t.contact
+          AND x.direction='in' AND x.inbox_live AND x.wa_revoked_at IS NULL AND x.id>coalesce(r.through_id,0)) AS unread
+        FROM (SELECT contact,min(id) AS first_id,max(id) AS latest FROM public.knj_runtime_messages
+          WHERE bot_id=$1 GROUP BY contact ORDER BY max(id) DESC LIMIT 200) t
+        JOIN public.knj_runtime_messages m ON m.id=t.latest AND m.bot_id=$1
+        LEFT JOIN public.knj_runtime_chat_modes cm ON cm.bot_id=$1 AND cm.contact=t.contact
+        LEFT JOIN public.knj_runtime_reads r ON r.bot_id=$1 AND r.contact=t.contact AND r.email=$2
+        LEFT JOIN public.knj_tenant_contacts c ON c.bot_id=$1 AND c.contact=t.contact
+        LEFT JOIN LATERAL (SELECT name FROM public.knj_tenant_names WHERE bot_id=$1 AND contact=t.contact
+          ORDER BY CASE source WHEN 'saved' THEN 1 WHEN 'verified' THEN 2 ELSE 3 END LIMIT 1) n ON true
+        ORDER BY t.latest DESC`,[bot,email])).rows
+    },
+    async runtimeOperatorContact(bot,id){
+      return (await pool.query(`SELECT m.contact,b.runtime_status='connected' AND b.desired_running AS enabled
+        FROM public.knj_runtime_messages m JOIN public.knj_managed_bots b ON b.id=m.bot_id
+        WHERE m.bot_id=$1 AND m.id=$2 AND b.enabled AND b.deleted_at IS NULL AND b.local_runtime`,[bot,id])).rows[0]
+    },
     async runtimeChats(id){return (await pool.query("SELECT latest.*,coalesce(nullif(c.name,''),n.name,'') AS name FROM (SELECT DISTINCT ON(contact) contact,body,direction,created_at,id FROM public.knj_runtime_messages WHERE bot_id=$1 ORDER BY contact,id DESC) latest LEFT JOIN public.knj_tenant_contacts c ON c.bot_id=$1 AND c.contact=latest.contact LEFT JOIN LATERAL (SELECT name FROM public.knj_tenant_names WHERE bot_id=$1 AND contact=latest.contact ORDER BY CASE source WHEN 'saved' THEN 1 WHEN 'verified' THEN 2 ELSE 3 END LIMIT 1) n ON true ORDER BY latest.id DESC LIMIT 200",[id])).rows},
     async runtimeSearchMessages(id,contact,input){return searchRuntimeMessages(pool,id,contact,input)},
     async runtimeStarredMessages(id,contact,before){return starredMessages(pool,id,contact,before)},

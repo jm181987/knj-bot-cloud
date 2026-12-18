@@ -3,9 +3,10 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Atención al cliente</title><link rel="stylesheet" href="panel.css"><script src="panel.js" defer></script>
 </head><body>
-<header><button id="back" hidden aria-label="Volver a la bandeja">←</button><div><small id="bot">Chat web</small><h1 id="title">Bandeja de clientes</h1></div><span id="total" hidden></span></header>
+<header><button id="back" hidden aria-label="Volver a la bandeja">←</button><div><small id="bot">Atención multicanal</small><h1 id="title">Bandeja de clientes</h1></div><span id="total" hidden></span></header>
 <section id="access" hidden><h2>Accede a tu bandeja</h2><p>Inicia sesión con una cuenta autorizada para este bot en el mismo perfil del navegador.</p><a id="login" target="_blank" rel="noopener noreferrer">Abrir el portal</a><button id="retry">Volver a comprobar</button></section>
-<section id="inbox" hidden><input type="search" id="search" aria-label="Buscar chats" placeholder="Buscar cliente, número o mensaje"><div id="list"></div></section>
+<section id="inbox" hidden>
+<nav id="filters" aria-label="Filtrar por canal"><button id="all" aria-pressed="true">Todos</button><button id="whatsapp" aria-pressed="false">WhatsApp</button><button id="telegram" aria-pressed="false">Telegram</button><button id="webchat" aria-pressed="false">Chat web</button></nav><input type="search" id="search" aria-label="Buscar chats" placeholder="Buscar cliente, número o mensaje"><div id="list"></div></section>
 <section id="chat" hidden>
 <div class="toolbar"><span id="mode"></span><button id="switch"></button></div>
 <main id="log" role="log" aria-label="Mensajes del cliente"></main>

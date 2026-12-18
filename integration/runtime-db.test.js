@@ -168,6 +168,10 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await db.runtimeClaimLive(ids[0],guest,'seen-history'),true);
     const firstSeen=(await db.runtimeChat(ids[0],guest)).find(m=>m.direction==='in').id;
     await db.runtimeMessage(ids[0],guest,'seen-live','in','hola',true);
+    const waRow=(await db.runtimeOperatorChats(ids[0],team)).find(r=>r.contact===guest);
+    assert.equal(waRow.unread,2);
+    assert.equal((await db.runtimeOperatorContact(ids[0],waRow.id)).contact,guest);
+    assert.equal(await db.runtimeOperatorContact(ids[1],waRow.id),undefined);
     assert.deepEqual(await pending(),[2]);
     await db.runtimeReadThrough(ids[1],team,guest,firstSeen);
     assert.deepEqual(await pending(),[2]);
@@ -564,6 +568,14 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     const telegramInput={bot:ba.id,kind:'telegram',key:tgKey,webhookHash:tg.hash,peer:'123456',name:'Telegram user',external:'update:1',body:'Hola de Telegram'};
     assert.equal((await cs.receive({...telegramInput,webhookHash:'wrong'})).status,'inactive');
     const tf=await cs.receive(telegramInput);assert.equal(tf.status,'queued');
+    const tgList=async()=>(await cs.operatorThreads(ba.id,'staff','telegram'));
+    assert.deepEqual((await tgList()).map(r=>r.id),[tf.thread]);
+    assert.equal((await tgList())[0].unread,1);
+    const tgMessage=(await cs.history(ba.id,tf.thread))[0].id;
+    await cs.operatorRead(ba.id,tf.thread,'staff',tgMessage,'webchat');
+    assert.equal((await tgList())[0].unread,1);
+    await cs.operatorRead(ba.id,tf.thread,'staff',tgMessage,'telegram');
+    assert.equal((await tgList())[0].unread,0);
     const claims=await cs.claim(4);assert.equal(claims.length,4);
     assert.equal((await cs.claim(4)).length,0);
     for(const job of claims){await cs.finish(job.id,'sent','flow','Respuesta '+job.kind,'out-'+job.id)}
