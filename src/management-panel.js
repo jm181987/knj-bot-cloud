@@ -13,9 +13,11 @@ const scopeLabels={
  'bots:read':'Consultar bots','bots:write':'Crear y editar bots',
  'settings:read':'Consultar configuración','settings:write':'Modificar IA y conversación',
  'instances:read':'Consultar instancias','instances:write':'Gestionar conexión',
- 'instances:qr':'Obtener QR de WhatsApp','accounts:read':'Consultar usuarios','accounts:write':'Crear y editar accesos'
+ 'instances:qr':'Obtener QR de WhatsApp','accounts:read':'Consultar usuarios','accounts:write':'Crear y editar accesos',
+ 'messages:read':'Consultar mensajes y conversaciones','messages:write':'Enviar mensajes de WhatsApp',
+ 'webhooks:read':'Consultar webhook de mensajería','webhooks:write':'Configurar webhook de mensajería'
 };
-const groups=[['Empresas','companies'],['Bots','bots'],['IA y configuración','settings'],['WhatsApp','instances'],['Usuarios','accounts']];
+const groups=[['Empresas','companies'],['Bots','bots'],['IA y configuración','settings'],['WhatsApp','instances'],['Usuarios','accounts'],['Mensajes','messages'],['Webhooks','webhooks']];
 const samples={
  'POST /companies':{name:'Nombre de empresa',slug:'reemplaza-slug',plan:'pro',status:'trial',currency:'USD',fee_cents:0},
  'PATCH /companies/{id}':{status:'active'},
@@ -24,7 +26,9 @@ const samples={
  'PATCH /bots/{id}/settings':{prompt:'Eres un asistente de atención al cliente.',conversation_settings:{documentAnalysisEnabled:true}},
  'POST /bots/{id}/accounts':{email:'usuario@example.invalid',role:'agent',password:'CAMBIAR'},
  'PATCH /bots/{id}/accounts/{email}':{enabled:false},
- 'POST /instances/{id}/actions':{action:'start'}
+ 'POST /instances/{id}/actions':{action:'start'},
+ 'POST /instances/{id}/messages':{to:'59894920949',type:'text',text:'Hola'},
+ 'PUT /instances/{id}/webhook':{url:'https://example.com/knj-webhook',secret:'CAMBIAR-ESTE-SECRETO',events:['message.received','message.status'],enabled:true}
 };
 const endpoints=Object.entries(spec.paths).flatMap(([path,operations])=>Object.entries(operations).map(([method,v])=>({method:method.toUpperCase(),path:path==='/'?prefix:prefix+path,key:method.toUpperCase()+' '+path,summary:v.summary,permission:v.description?.replace(/^Permiso: /,'').replace(/\.$/,'')||'Cualquier clave',body:samples[method.toUpperCase()+' '+path]||null})));
 export const validManagementTab=v=>tabs.some(t=>t[0]===v)?v:'keys';

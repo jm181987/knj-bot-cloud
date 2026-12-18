@@ -1,0 +1,184 @@
+# API de mensajería WhatsApp (v1)
+
+Enviar y leer mensajes de WhatsApp de una instancia y recibir eventos por
+webhook, usando la misma API administrativa, claves y aislamiento por empresa
+que el resto de `/api/v1/admin` (ver [management-api.md](management-api.md)).
+Pensada para que un CRM externo converse por la instancia sin entrar al panel.
+
+Base: `https://TU-DOMINIO/api/v1/admin`. Cabecera
+`Authorization: Bearer <TOKEN>` (token de 64 hex de una clave creada en el
+panel o por `SAAS_MANAGEMENT_API_KEYS`; nunca pegues un token real en código
+ni en ejemplos versionados). En los ejemplos, `TOKEN` es un valor ficticio que
+debe venir de tu gestor de secretos y `456` es el ID de la instancia
+(bot local), visible en `GET /instances`.
+
+Permisos (scopes) nuevos, independientes del resto:
+
+| Scope | Permite |
+|---|---|
+| `messages:write` | Enviar mensajes |
+| `messages:read` | Leer mensaje, conversaciones e historial |
+| `webhooks:write` | Crear/reemplazar/borrar el webhook de la instancia |
+| `webhooks:read` | Consultar el webhook (nunca devuelve el secreto) |
+
+Una clave limitada a una empresa solo accede a instancias de esa empresa;
+fuera de ámbito la respuesta es `404`, igual que si no existiera. Errores:
+`{"error":{"code":"...","message":"..."},"request_id":"..."}` con 400
+validación, 401 autenticación, 403 permiso, 404 no existe/fuera de ámbito,
+409 instancia no conectada o no permitida, 429 límite (120/min por clave).
+
+## Enviar un mensaje
+
+`POST /instances/{id}/messages` (`messages:write`) → `201`
+
+```bash
+BASE='https://TU-DOMINIO/api/v1/admin'
+# TOKEN ficticio de ejemplo: usa el real desde tu gestor de secretos.
+curl -sS -X POST "$BASE/instances/456/messages" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"to":"59894920949","type":"text","text":"Hola, ¿en qué te ayudo?"}'
+```
+
+```json
+{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","to":"59894920949","type":"text","status":"sent","created_at":"2026-12-18T13:04:00.000Z"}}
+```
+
+- `to`: teléfono con código de país, 8 a 15 dígitos; acepta `+`, espacios y
+  guiones (`+598 94 920 949`). No hace falta que el contacto exista: se puede
+  escribir a un número nuevo. El envío **no** pone la conversación en modo
+  manual: el bot sigue respondiendo según su configuración.
+- `type`: `text` | `image` | `document` | `audio`.
+  - `text`: campo `text` (1 a 8000 caracteres), sin campos de media.
+  - Media: `media_url` **HTTPS pública obligatoria** (sin localhost ni IP
+    privadas). La descarga la hace Baileys al enviar, así que la URL debe
+    seguir accesible hasta que WhatsApp acepte el mensaje; no se suben
+    archivos por esta API. `caption` opcional en imagen/documento (máx. 1024,
+    no en audio), `filename` solo en documento, `mimetype` opcional.
+- Límites de tamaño de WhatsApp (orientativos, los impone WhatsApp): imagen
+  ~16 MB, audio ~16 MB, documento ~100 MB. Si el archivo supera el límite o la
+  URL no responde, el envío falla con `503`.
+- `409` si la instancia no está conectada a WhatsApp o el bot/empresa no está
+  permitido (suspendido, vencido). Consulta el estado en
+  `GET /instances/{id}` antes de enviar.
+- El `201` confirma que WhatsApp aceptó el mensaje (`status:"sent"`), no que
+  el destinatario lo recibió: sigue el estado con el GET de abajo o con el
+  webhook `message.status`. Los POST no son idempotentes: un reintento tras
+  timeout puede duplicar el mensaje.
+
+Media:
+
+```bash
+curl -sS -X POST "$BASE/instances/456/messages" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"to":"59894920949","type":"document","media_url":"https://cdn.example.com/factura.pdf","filename":"factura.pdf","mimetype":"application/pdf","caption":"Tu factura"}'
+```
+
+## Leer mensajes y conversaciones
+
+`GET /instances/{id}/messages/{message_id}` (`messages:read`): un mensaje por
+su `id` externo (el devuelto al enviar o recibido por webhook).
+
+```json
+{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","contact":"59894920949","direction":"out","body":"Hola","type":"text","status":"delivered","created_at":"2026-12-18T13:04:00.000Z"}}
+```
+
+`status` se mapea del acuse de WhatsApp (`wa_status`), best-effort:
+`pending` → `sent` → `delivered` → `read` → `played`, o `error`. Un entrante
+sin acuse es `received`; un saliente sin acuse todavía es `sent`. WhatsApp no
+siempre emite todos los acuses: no asumas que `read` llegará.
+
+`GET /instances/{id}/conversations?limit=50&after=CURSOR` (`messages:read`):
+conversaciones 1:1 ordenadas por actividad más reciente primero.
+
+```json
+{"data":[{"contact":"59894920949","last_body":"gracias","last_direction":"out","last_at":"2026-12-18T13:03:00.000Z"}],"pagination":{"next_after":"12345"}}
+```
+
+`GET /instances/{id}/conversations/{phone}/messages?limit=50&after=CURSOR`:
+mensajes de esa conversación, más reciente primero, mismo shape que el GET de
+mensaje. `phone` son los dígitos con código de país.
+
+Paginación: `limit` 1 a 100 (50 por defecto). `after` es un **cursor opaco**:
+pasa tal cual el `pagination.next_after` de la página anterior (`null` =
+última página). No lo construyas ni lo interpretes.
+
+```bash
+curl -sS "$BASE/instances/456/conversations?limit=20" -H "Authorization: Bearer $TOKEN"
+curl -sS "$BASE/instances/456/conversations/59894920949/messages?limit=20" -H "Authorization: Bearer $TOKEN"
+curl -sS "$BASE/instances/456/messages/3EB0A1B2C3D4" -H "Authorization: Bearer $TOKEN"
+```
+
+## Webhook saliente
+
+Un webhook por instancia. `GET /instances/{id}/webhook` (`webhooks:read`),
+`PUT` (`webhooks:write`) crea o reemplaza, `DELETE` (`webhooks:write`) lo
+borra. La respuesta nunca incluye el secreto, solo `secret_set`:
+
+```bash
+curl -sS -X PUT "$BASE/instances/456/webhook" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"url":"https://crm.example.com/knj-webhook","secret":"UN-SECRETO-LARGO-DE-EJEMPLO","events":["message.received","message.status"],"enabled":true}'
+```
+
+```json
+{"data":{"instance_id":"456","url":"https://crm.example.com/knj-webhook","events":["message.received","message.status"],"enabled":true,"secret_set":true}}
+```
+
+- `url`: HTTPS pública; se rechazan localhost, IP privadas e intranet.
+- `secret`: 16 a 200 caracteres, **obligatorio la primera vez**; en PUT
+  posteriores puedes omitirlo para conservar el actual, o enviar uno nuevo
+  para rotarlo. Se guarda en la base de datos (hace falta para firmar): quien
+  tenga acceso a la BD puede leerlo, trátalo como credencial.
+- `events`: subconjunto de `message.received` (entrante en vivo, no historial
+  sincronizado) y `message.status` (cambio de acuse de un saliente).
+- `enabled`: `false` pausa la entrega sin borrar la configuración.
+
+Entrega: `POST` JSON con timeout de 10 s, **sin seguir redirects** (un 3xx se
+considera fallo) y **sin reintentos en v1**: si tu endpoint está caído o
+responde error, el evento se pierde. Reconcilia con los GET de conversaciones
+/mensajes. La entrega es fire-and-forget: nunca bloquea al bot.
+
+```json
+{"event":"message.received","instance_id":"456","company_id":"123","message":{"id":"3EB0A1B2C3D4","contact":"59894920949","direction":"in","body":"hola","type":"text","status":"received","created_at":"2026-12-18T13:02:00.000Z"}}
+```
+
+Cabeceras: `X-KNJ-Event: message.received` y
+`X-KNJ-Signature: sha256=<HMAC_SHA256(secret, cuerpo_crudo)>` en hex.
+Verifica la firma sobre el **cuerpo crudo exacto** recibido, antes de parsear
+JSON, con comparación en tiempo constante:
+
+```js
+import {createHmac,timingSafeEqual} from 'node:crypto';
+function verify(secret,rawBody,header){
+  const expected='sha256='+createHmac('sha256',secret).update(rawBody).digest('hex');
+  const a=Buffer.from(expected),b=Buffer.from(header||'');
+  return a.length===b.length&&timingSafeEqual(a,b);
+}
+```
+
+Responde `2xx` rápido y procesa en segundo plano. Los eventos pueden llegar
+fuera de orden o repetidos ante reconexiones: deduplica por `message.id` +
+`event` + `status`.
+
+## Limitaciones reales
+
+- **Baileys no es la API oficial de WhatsApp.** Es un cliente no oficial
+  vinculado como dispositivo: Meta puede restringir o banear el número,
+  sobre todo con envíos masivos a contactos que no escribieron primero. No
+  hay ventana de 24 h ni plantillas como en la Cloud API oficial, pero
+  tampoco garantías de entrega ni de permanencia del protocolo.
+- La instancia debe estar conectada (sesión vinculada por QR) y permitida;
+  si el teléfono se desvincula, los envíos dan `409` hasta revincular.
+- Media solo por URL HTTPS pública que Baileys descarga; sin subida de
+  archivos ni media entrante descargable por esta API (el `body` de un
+  entrante con adjunto puede ser su caption o un marcador).
+- Estados y tipos de mensajes históricos son best-effort según lo guardado;
+  `type` puede venir como `text` en mensajes antiguos sin adjunto archivado.
+- Contactos `@lid` (identidad oculta de WhatsApp) se exponen con sus dígitos
+  internos, que no son un teléfono marcable; responder a ese `contact` por
+  `to` puede no llegar a la misma persona.
+- La validación de URL rechaza hosts privados literales pero no resuelve DNS:
+  un dominio público que resuelva a una IP privada no se detecta. No apuntes
+  el webhook ni `media_url` a infraestructura interna.
+- Sin reintentos de webhook, sin cola persistente y sin idempotencia de
+  envío en v1 (ver arriba).

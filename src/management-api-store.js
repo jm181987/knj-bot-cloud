@@ -1,6 +1,7 @@
 import {newBotToken,tokenHash} from './entitlements.js';
 import {enhancementSettings} from './conversation-enhancements.js';
-import {conflict,missing} from './management-api-validation.js';
+import {conflict,missing,invalid} from './management-api-validation.js';
+import {jidToPhone,messageStatus} from './messaging-webhook.js';
 
 // Projections intentionally exclude token_hash, ai_secret, runtime_qr and credential tables.
 const companySelect='c.id::text AS id,c.name,c.slug,c.plan,c.status,c.currency,c.fee_cents::text AS fee_cents,c.email';
@@ -24,7 +25,16 @@ async function assertAccountLimit(q,b,role,oldEmail){
   const counts=await row(q,"SELECT count(*) FILTER (WHERE enabled AND role='owner')::int AS owners,count(*) FILTER (WHERE enabled AND role<>'owner')::int AS members FROM public.knj_central_accounts WHERE bot_id=$1 AND ($2::text IS NULL OR email<>$2)",[b.id,oldEmail]);
   if(role==='owner'?counts.owners>=1:counts.members>=b.user_limit)throw conflict('Se alcanzó el límite de cuentas.');
 }
+
+// Messaging API projections. The webhook secret is stored as-is because HMAC
+// signing needs it; it is never selected into an API response (secret_set only).
+const messageSelect="m.external_id AS id,m.contact,m.direction,m.body,m.created_at,m.wa_status,coalesce(a.kind,'text') AS type";
+const messageFrom='public.knj_runtime_messages m JOIN public.knj_managed_bots b ON b.id=m.bot_id JOIN public.knj_companies c ON c.id=b.company_id LEFT JOIN public.knj_runtime_attachments a ON a.message_id=m.id';
+const messageResult=(instanceId,r)=>r&&({id:r.id,instance_id:String(instanceId),contact:jidToPhone(r.contact),direction:r.direction,body:r.body,type:r.type!=='text'?r.type:({'[image]':'image','[document]':'document','[audio]':'audio'})[r.body]||'text',status:messageStatus(r.wa_status,r.direction),created_at:r.created_at});
+const webhookResult=(instanceId,r)=>({instance_id:String(instanceId),url:r?.url??null,events:r?.events??[],enabled:!!r?.enabled,secret_set:!!r?.secret_set});
 export function createManagementStore(pool){
+ let webhookTable=null;
+ const ensureWebhooks=()=>webhookTable??=pool.query("CREATE TABLE IF NOT EXISTS public.knj_bot_webhooks (bot_id bigint PRIMARY KEY REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,url text NOT NULL,secret text NOT NULL,events text[] NOT NULL DEFAULT '{}',enabled boolean NOT NULL DEFAULT true,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now())").catch(e=>{webhookTable=null;throw e});
  return {
   async listCompanies(scope,after,limit){return (await pool.query('SELECT '+companySelect+' FROM public.knj_companies c WHERE c.deleted_at IS NULL AND c.id>$1 AND ($2::bigint IS NULL OR c.id=$2) ORDER BY c.id LIMIT $3',[after,scope,limit])).rows.map(companyResult)},
   company:(id,scope)=>company(pool,id,scope),
@@ -86,6 +96,56 @@ export function createManagementStore(pool){
     if(old.role==='owner'&&next.email!==previous)await q.query('UPDATE public.knj_companies SET email=$3 WHERE id=$1 AND email=$2',[b.company_id,previous,next.email]);
     await audit(q,actor,'account.update','bot:'+id);return a;
   })},
+  async getMessage(id,scope,messageId){
+    return messageResult(id,await row(pool,'SELECT '+messageSelect+' FROM '+messageFrom+' WHERE m.bot_id=$1 AND '+botWhere+' AND m.external_id=$3 ORDER BY m.id DESC LIMIT 1',[id,scope,messageId]));
+  },
+  async listConversations(id,scope,after,limit){
+    if(!await bot(pool,id,scope))throw missing();
+    const rows=(await pool.query("SELECT latest.contact,latest.body AS last_body,latest.direction AS last_direction,latest.created_at AS last_at,latest.id::text AS cursor FROM (SELECT DISTINCT ON(contact) contact,body,direction,created_at,id FROM public.knj_runtime_messages WHERE bot_id=$1 AND (contact LIKE '%@s.whatsapp.net' OR contact LIKE '%@lid') ORDER BY contact,id DESC) latest JOIN public.knj_managed_bots b ON b.id=$1 JOIN public.knj_companies c ON c.id=b.company_id WHERE "+botWhere+" AND ($3::bigint IS NULL OR latest.id<$3) ORDER BY latest.id DESC LIMIT $4",[id,scope,after,limit])).rows;
+    return rows.map(r=>({contact:jidToPhone(r.contact),last_body:r.last_body,last_direction:r.last_direction,last_at:r.last_at,cursor:r.cursor}));
+  },
+  async listConversationMessages(id,scope,contact,after,limit){
+    if(!await bot(pool,id,scope))throw missing();
+    const rows=(await pool.query('SELECT '+messageSelect+',m.id::text AS cursor FROM '+messageFrom+' WHERE m.bot_id=$1 AND '+botWhere+' AND m.contact=$3 AND ($4::bigint IS NULL OR m.id<$4) ORDER BY m.id DESC LIMIT $5',[id,scope,contact,after,limit])).rows;
+    return rows.map(r=>({...messageResult(id,r),cursor:r.cursor}));
+  },
+  async getWebhook(id,scope){
+    if(!await bot(pool,id,scope))throw missing();
+    await ensureWebhooks();
+    return webhookResult(id,await row(pool,'SELECT w.url,w.events,w.enabled,(w.secret IS NOT NULL) AS secret_set FROM public.knj_bot_webhooks w JOIN public.knj_managed_bots b ON b.id=w.bot_id JOIN public.knj_companies c ON c.id=b.company_id WHERE w.bot_id=$1 AND '+botWhere,[id,scope]));
+  },
+  async putWebhook(id,scope,v,actor){
+    await ensureWebhooks();
+    return transaction(pool,async q=>{
+      const b=await bot(q,id,scope,true);if(!b?.local_runtime)throw missing();
+      const existing=await row(q,'SELECT secret FROM public.knj_bot_webhooks WHERE bot_id=$1 FOR UPDATE',[id]);
+      const secret=v.secret??existing?.secret;
+      if(!secret)throw invalid('El secreto del webhook es obligatorio la primera vez.');
+      const saved=await row(q,'INSERT INTO public.knj_bot_webhooks(bot_id,url,secret,events,enabled) VALUES($1,$2,$3,$4,$5) ON CONFLICT(bot_id) DO UPDATE SET url=excluded.url,secret=excluded.secret,events=excluded.events,enabled=excluded.enabled,updated_at=now() RETURNING url,events,enabled,true AS secret_set',[id,v.url,secret,v.events,v.enabled]);
+      await audit(q,actor,'webhook.update','bot:'+id);
+      return webhookResult(id,saved);
+    });
+  },
+  async deleteWebhook(id,scope,actor){
+    await ensureWebhooks();
+    return transaction(pool,async q=>{
+      const b=await bot(q,id,scope,true);if(!b?.local_runtime)throw missing();
+      await q.query('DELETE FROM public.knj_bot_webhooks WHERE bot_id=$1',[id]);
+      await audit(q,actor,'webhook.delete','bot:'+id);
+      return webhookResult(id,null);
+    });
+  },
+  // Internal only (webhook dispatch): includes the secret, never expose via API.
+  async webhookConfigForDispatch(botId){
+    await ensureWebhooks();
+    return row(pool,'SELECT w.url,w.secret,w.events,w.enabled,b.company_id::text AS company_id FROM public.knj_bot_webhooks w JOIN public.knj_managed_bots b ON b.id=w.bot_id JOIN public.knj_companies c ON c.id=b.company_id WHERE w.bot_id=$1 AND b.deleted_at IS NULL AND c.deleted_at IS NULL',[botId]);
+  },
+  async messageForDispatch(botId,messageId){
+    const r=await row(pool,'SELECT '+messageSelect+' FROM '+messageFrom+' WHERE m.bot_id=$1 AND b.deleted_at IS NULL AND c.deleted_at IS NULL AND m.external_id=$2 ORDER BY m.id DESC LIMIT 1',[botId,messageId]);
+    if(!r)return null;
+    const {instance_id,...message}=messageResult(botId,r);
+    return message;
+  },
   audit:(actor,action,target)=>audit(pool,actor,action,target)
  };
 }

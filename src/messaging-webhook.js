@@ -1,0 +1,167 @@
+import {createHmac} from 'node:crypto';
+import {invalid,object} from './management-api-validation.js';
+
+// Messaging API helpers + outgoing webhook delivery.
+// Delivery is fire-and-forget with NO retries in v1: a failed/timed-out
+// delivery is logged by the caller and lost. Receivers must reconcile via
+// the read endpoints (see docs/messaging-api.md).
+
+export const webhookEvents=Object.freeze(['message.received','message.status']);
+export const messageTypes=Object.freeze(['text','image','document','audio']);
+
+// wa_status (Baileys WAMessageStatus) -> API status. null depends on direction.
+export function messageStatus(waStatus,direction){
+  if(waStatus===null||waStatus===undefined)return direction==='in'?'received':'sent';
+  return {0:'error',1:'pending',2:'sent',3:'delivered',4:'read',5:'played'}[waStatus]??(direction==='in'?'received':'sent');
+}
+
+// Accepts "+598 94 920 949", "598-9492-0949", "59894920949". Returns digits.
+export function normalizePhone(value){
+  if(typeof value!=='string')throw invalid('Campo inválido: to.');
+  const digits=value.replace(/[\s()-]/g,'').replace(/^\+/,'');
+  if(!/^\d{8,15}$/.test(digits))throw invalid('Teléfono inválido: usa 8 a 15 dígitos con código de país.');
+  return digits;
+}
+export const phoneToJid=phone=>phone+'@s.whatsapp.net';
+// "59894920949@s.whatsapp.net" / "59894920949:3@s.whatsapp.net" / lid -> digits part.
+export const jidToPhone=contact=>String(contact??'').split('@')[0].split(':')[0];
+
+function isPrivateIpv4(host){
+  const parts=host.split('.');
+  if(parts.length!==4||parts.some(p=>!/^\d{1,3}$/.test(p)||Number(p)>255))return false;
+  const [a,b]=parts.map(Number);
+  return a===0||a===10||a===127||(a===169&&b===254)||(a===172&&b>=16&&b<=31)||
+    (a===192&&b===168)||(a===192&&b===0)||(a===198&&(b===18||b===19))||a>=224;
+}
+function isPrivateHost(hostname){
+  const host=hostname.toLowerCase().replace(/\.$/,'').replace(/^\[|\]$/g,'');
+  if(!host||host==='localhost'||host.endsWith('.localhost')||host.endsWith('.local')||host.endsWith('.internal'))return true;
+  if(isPrivateIpv4(host))return true;
+  if(host.includes(':')){ // IPv6 literal
+    if(host==='::'||host==='::1')return true;
+    if(/^(fe[89ab]|f[cd])/.test(host))return true; // link-local fe80::/10, unique-local fc00::/7
+    const mapped=host.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if(mapped)return isPrivateIpv4(mapped[1]);
+    return false;
+  }
+  return !host.includes('.'); // bare intranet names are not public endpoints
+}
+// HTTPS-only public URL. Note: this validates the literal host; it does not
+// resolve DNS, so a public name resolving to a private address is not
+// detected (documented limitation). Redirects are never followed on delivery.
+export function validateHttpsUrl(value,field='url'){
+  if(typeof value!=='string'||value.length>2048||value.includes('\0'))throw invalid('Campo inválido: '+field+'.');
+  let url;
+  try{url=new URL(value)}catch{throw invalid('URL inválida: '+field+'.')}
+  if(url.protocol!=='https:'||url.username||url.password||isPrivateHost(url.hostname))
+    throw invalid('La URL debe ser HTTPS pública (sin localhost ni IP privadas): '+field+'.');
+  return url.toString();
+}
+
+function optionalString(v,key,max){
+  if(!Object.hasOwn(v,key)||v[key]===undefined)return undefined;
+  if(typeof v[key]!=='string'||v[key].length>max||v[key].includes('\0'))throw invalid('Campo inválido: '+key+'.');
+  return v[key];
+}
+
+export function messageFields(v){
+  object(v,['to','type','text','media_url','caption','filename','mimetype']);
+  const to=normalizePhone(v.to);
+  if(!messageTypes.includes(v.type))throw invalid('Campo inválido: type.');
+  const out={to,type:v.type};
+  if(v.type==='text'){
+    if(['media_url','caption','filename','mimetype'].some(k=>Object.hasOwn(v,k)))throw invalid('Un mensaje de texto no admite media_url, caption, filename ni mimetype.');
+    const text=optionalString(v,'text',8000);
+    if(!text||!text.trim())throw invalid('Campo inválido: text.');
+    out.text=text;
+    return out;
+  }
+  if(Object.hasOwn(v,'text'))throw invalid('Para media usa caption, no text.');
+  out.media_url=validateHttpsUrl(v.media_url,'media_url');
+  const caption=optionalString(v,'caption',1024);
+  if(caption!==undefined){
+    if(v.type==='audio')throw invalid('Un audio no admite caption.');
+    out.caption=caption;
+  }
+  const filename=optionalString(v,'filename',255);
+  if(filename!==undefined){
+    if(v.type!=='document'||!filename.trim()||/[/\\]/.test(filename))throw invalid('Campo inválido: filename.');
+    out.filename=filename.trim();
+  }
+  const mimetype=optionalString(v,'mimetype',100);
+  if(mimetype!==undefined){
+    if(!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(mimetype))throw invalid('Campo inválido: mimetype.');
+    out.mimetype=mimetype.toLowerCase();
+  }
+  return out;
+}
+
+// Baileys sendMessage payload for validated fields. Media is by URL only;
+// Baileys downloads it, so the URL must stay reachable until WhatsApp accepts it.
+export function baileysPayload(fields){
+  if(fields.type==='text')return {text:fields.text};
+  const media={url:fields.media_url};
+  if(fields.type==='image')return {image:media,...(fields.caption!==undefined?{caption:fields.caption}:{}),...(fields.mimetype?{mimetype:fields.mimetype}:{})};
+  if(fields.type==='audio')return {audio:media,...(fields.mimetype?{mimetype:fields.mimetype}:{})};
+  return {document:media,fileName:fields.filename||'documento',...(fields.caption!==undefined?{caption:fields.caption}:{}),...(fields.mimetype?{mimetype:fields.mimetype}:{})};
+}
+
+export function webhookFields(v){
+  object(v,['url','secret','events','enabled']);
+  const out={url:validateHttpsUrl(v.url,'url'),events:[],enabled:true};
+  if(!Array.isArray(v.events)||v.events.length>webhookEvents.length||new Set(v.events).size!==v.events.length||v.events.some(e=>!webhookEvents.includes(e)))
+    throw invalid('Campo inválido: events.');
+  out.events=[...v.events];
+  if(Object.hasOwn(v,'enabled')){
+    if(typeof v.enabled!=='boolean')throw invalid('Campo inválido: enabled.');
+    out.enabled=v.enabled;
+  }
+  if(Object.hasOwn(v,'secret')&&v.secret!==undefined){
+    if(typeof v.secret!=='string'||v.secret.length<16||v.secret.length>200||v.secret.includes('\0'))
+      throw invalid('El secreto del webhook debe tener entre 16 y 200 caracteres.');
+    out.secret=v.secret;
+  }
+  return out;
+}
+
+export const signWebhook=(secret,rawBody)=>'sha256='+createHmac('sha256',secret).update(rawBody).digest('hex');
+
+// One delivery attempt. Never follows redirects (a 3xx is a failure), so a
+// public URL cannot bounce the payload to a private host.
+export async function deliverWebhook({config,event,instance_id,company_id,message,fetchImpl=globalThis.fetch,timeoutMs=10000}){
+  if(!config?.enabled||!config.url||!config.secret||!config.events?.includes(event))return false;
+  const rawBody=JSON.stringify({event,instance_id:String(instance_id),company_id:company_id==null?null:String(company_id),message});
+  const response=await fetchImpl(config.url,{
+    method:'POST',
+    redirect:'manual',
+    signal:AbortSignal.timeout(timeoutMs),
+    headers:{'Content-Type':'application/json','X-KNJ-Event':event,'X-KNJ-Signature':signWebhook(config.secret,rawBody)},
+    body:rawBody
+  });
+  if(response.status>=300&&response.status<400)throw Error('webhook_redirect_not_followed');
+  if(!response.ok)throw Error('webhook_http_'+response.status);
+  return true;
+}
+
+// Fire-and-forget dispatcher: resolves false instead of throwing so webhook
+// problems can never block or break the bot flow. getMessage optionally
+// enriches partial messages (status events) with body/type/created_at.
+export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutMs=10000,log=console.warn}={}){
+  return {
+    async dispatch(instanceId,event,message){
+      try{
+        const config=await getConfig(instanceId);
+        if(!config?.enabled||!config.events?.includes(event))return false;
+        let full=message;
+        if(getMessage&&message?.body===undefined){
+          const stored=await getMessage(instanceId,message.id).catch(()=>null);
+          if(stored)full={...stored,...message};
+        }
+        return await deliverWebhook({config,event,instance_id:instanceId,company_id:config.company_id,message:full,fetchImpl,timeoutMs});
+      }catch(e){
+        log('Messaging webhook delivery failed',String(instanceId),event,e?.code||e?.name||'error');
+        return false;
+      }
+    }
+  };
+}
