@@ -88,6 +88,8 @@ test('central and tenant channel panels restrict configuration to owners and cha
  assert.equal((await call('/channel-inbox?bot=8&operator=1',ag)).status,403);
  const panel=await (await call(op,ag)).json();
  assert.equal(panel.write,true);assert.equal(panel.threads[0].unread,2);
+ assert.deepEqual(await (await call('/channel-inbox?bot=7&operator=1&badge=1',ag)).json(),{unread:2});
+ assert.equal((await call('/channel-inbox?bot=8&operator=1&badge=1',ag)).status,403);
  assert.notEqual(panel.token,ac);
  const headers={Origin:ext,'X-Operator-Token':panel.token,'Sec-Fetch-Site':'cross-site'};
  const reply={action:'send',body:'¡Buenos días!'};

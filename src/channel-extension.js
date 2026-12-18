@@ -1,6 +1,6 @@
 import {crc32} from 'node:zlib';
 import {readFileSync} from 'node:fs';
-import {fallbackIcon} from './pwa.js';
+import {fallbackIcon,normalizeIcon} from './pwa.js';
 import {channelBaseUrl} from './channel-runtime.js';
 
 // Stored ZIP entries. All filenames and sources are local and fixed.
@@ -37,17 +37,30 @@ function archive(files){
 
 const assets=Object.fromEntries(['panel.html','panel.css','panel.js','worker.js'].map(file=>
  [file,readFileSync(new URL('./side-panel/'+file,import.meta.url))]));
-export function chatExtension(origin,bot,name){
+export async function extensionIcon(web,brandAsset){
+ const logo=web.widget?.logo;
+ if(typeof logo==='string'&&/^data:image\/png;base64,iVBORw0KGgo/.test(logo)){
+  try{return await normalizeIcon(Buffer.from(logo.split(',')[1],'base64'),128)}catch{}
+ }
+ if(brandAsset)for(const kind of ['logo','app512','app192','app180']){
+  try{
+   const asset=await brandAsset(kind);
+   if(asset?.content)return await normalizeIcon(asset.content,128);
+  }catch{}
+ }
+ return fallbackIcon(128);
+}
+export function chatExtension(origin,bot,name,icon=fallbackIcon(128)){
  if(!/^[1-9][0-9]{0,17}$/.test(bot)||!origin||channelBaseUrl(origin)!==origin)throw Error('invalid_extension');
  const title='Atención · '+String(name||'Asistente').replace(/[\r\n]/g,' ').slice(0,50);
  const manifest={
-  manifest_version:3,name:title,version:'2.0.0',minimum_chrome_version:'116',
+  manifest_version:3,name:title,version:'2.1.0',minimum_chrome_version:'116',
   description:'Atiende los chats de clientes de tu bot desde la bandeja del equipo.',
-  icons:{128:'icon.png'},action:{default_title:title},
-  background:{service_worker:'worker.js'},permissions:['sidePanel'],
+  icons:{128:'icon.png'},action:{default_title:title,default_icon:'icon.png'},
+  background:{service_worker:'worker.js'},permissions:['sidePanel','alarms'],
   host_permissions:[origin+'/*'],side_panel:{default_path:'panel.html'},
   content_security_policy:{extension_pages:"default-src 'self'; script-src 'self'; object-src 'none'; connect-src 'self' "+origin}
  };
- return archive({...assets,'icon.png':fallbackIcon(128),'manifest.json':JSON.stringify(manifest,null,2),
+ return archive({...assets,'icon.png':icon,'manifest.json':JSON.stringify(manifest,null,2),
   'config.json':JSON.stringify({origin,bot:String(bot),name:title})});
 }

@@ -11,7 +11,11 @@
   const n=document.createElement(tag);n.textContent=text;return n;
  }
  function status(message){el('status').textContent=message}
+ function badge(count){
+  globalThis.chrome?.runtime?.sendMessage({type:'operator-badge',count}).catch(()=>{});
+ }
  function clear(){
+  badge(0);
   revision++;current=session=previous=through=error='';threads=[];field.value='';drafts.clear();
   el('log').replaceChildren();el('list').replaceChildren();el('search').value='';
   el('access').hidden=false;
@@ -58,6 +62,7 @@
   el('access').hidden=true;el('back').hidden=!current;
   el('chat').hidden=!current;el('inbox').hidden=!!current;
   const total=data.threads.reduce((sum,t)=>sum+t.unread,0);
+  badge(total);
   el('total').hidden=!total;el('total').textContent=total+' sin leer';
   if(JSON.stringify(threads)!==JSON.stringify(data.threads)||!threads.length){threads=data.threads;list()}
   const t=data.thread;
@@ -99,7 +104,7 @@
   const log=el('log'),id=log.lastElementChild?.dataset.id,rev=revision;
   if(!current||!id||id===through||document.hidden||log.scrollHeight-log.scrollTop-log.clientHeight>12)return;
   through=id;
-  try{await request(current,{action:'read',through:id})}catch{if(revision===rev)through=''}
+  try{if(await request(current,{action:'read',through:id}))badge()}catch{if(revision===rev)through=''}
  }
  async function act(action){
   if(saving||!current||!session||form.hidden)return;

@@ -24,7 +24,8 @@ test('owner download contains a host-scoped operator panel without visitor keys 
   i=start+size;
  }
  const manifest=JSON.parse(files.get('manifest.json'));
- assert.deepEqual(manifest.permissions,['sidePanel']);
+ assert.deepEqual(manifest.permissions,['sidePanel','alarms']);
+ assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
  assert.deepEqual(JSON.parse(files.get('config.json')),{origin,bot:'7',name:'Atención · Soporte'});
@@ -80,4 +81,32 @@ test('lateral inbox opens a customer, sends, hands back to automation and clears
  active=false;await tick();
  assert.equal(nodes.access.hidden,false);
  assert.equal(nodes.log.children.length,0);
+});
+
+test('background unread badge survives a closed panel and clears on read or sign out',async()=>{
+ const events={},updates=[];
+ const event=name=>({addListener:cb=>{events[name]=cb}});
+ const url=path=>'chrome-extension://'+'a'.repeat(32)+'/'+path;
+ let alarm,total=4,loggedIn=true;
+ const chrome={
+  runtime:{getManifest:()=>({action:{default_title:'Equipo'}}),getURL:url,onInstalled:event('install'),onStartup:event('start'),onMessage:event('message')},
+  action:{setBadgeText:({text})=>updates.push(text),setBadgeBackgroundColor(){},setBadgeTextColor(){},setTitle(){}},
+  sidePanel:{setPanelBehavior(){}},
+  alarms:{get:async()=>alarm,create:(name,opts)=>{alarm={name,...opts}},onAlarm:event('alarm')}
+ };
+ const fetch=async(path,opts)=>{
+  if(path===url('config.json'))return {json:async()=>({origin,bot:'7'})};
+  assert.equal(path,origin+'/channel-inbox?operator=1&badge=1&bot=7');
+  assert.equal(opts.credentials,'include');
+  return {ok:loggedIn,status:loggedIn?200:0,headers:{get:()=>'application/json'},json:async()=>({unread:total})};
+ };
+ runInNewContext(readFileSync(new URL('../src/side-panel/worker.js',import.meta.url),'utf8'),
+  {chrome,fetch,AbortSignal,navigator:{userAgent:'Chrome/130.0'}});
+ await events.install();assert.equal(alarm.periodInMinutes,0.5);assert.equal(updates.at(-1),'4');
+ total=1000;await events.alarm(alarm);assert.equal(updates.at(-1),'999+');
+ total=0;await events.alarm(alarm);assert.equal(updates.at(-1),'');
+ await new Promise(resolve=>events.message({type:'operator-badge',count:6},{url:url('panel.html')},resolve));
+ assert.equal(updates.at(-1),'6');
+ loggedIn=false;await events.alarm(alarm);assert.equal(updates.at(-1),'');
+ alarm=null;await events.start();assert.ok(alarm);
 });

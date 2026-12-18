@@ -8,6 +8,10 @@ export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime
   res.end(JSON.stringify(data));return true;
  };
  if(!actor||!csrf||!allowed||!['owner','agent','viewer'].includes(role))return reply(403,{});
+ if(req.method==='GET'&&q.get('badge')==='1'){
+  const threads=await runtime.operatorThreads(bot,actor);
+  return reply(200,{unread:threads.reduce((total,t)=>total+t.unread,0)});
+ }
  const token=createHmac('sha256',csrf).update('operator:'+bot).digest('hex');
  const write=role!=='viewer',id=q.get('thread');
  if(id&&!channelId(id))return reply(400,{});

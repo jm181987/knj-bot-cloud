@@ -18,3 +18,9 @@ La bandeja muestra los últimos 200 chats web del bot, con un número para disti
 Propietarios y agentes pueden responder. Los usuarios de solo lectura pueden consultar los chats. La extensión muestra hasta 100 mensajes por conversación y actualiza la bandeja abierta cada 3,5 segundos. Los borradores se conservan en memoria al cambiar de cliente. Cierra la sesión del portal cuando termines.
 
 El alcance de la extensión es el chat web. WhatsApp y Telegram se atienden desde sus respectivos módulos. Para actualizar el código, descarga la nueva versión y recarga la extensión desde la misma carpeta.
+
+## Icono y mensajes sin leer
+
+Fija la extensión en la barra del navegador. La versión 2.1 usa el logo del widget de chat web y, si falta, el logo de la plataforma o su icono de aplicación. El ZIP incluye la imagen al descargarlo. Para actualizar el logo, reemplaza los archivos de la carpeta instalada y pulsa **Recargar** en la página de extensiones.
+
+Con el panel cerrado, la extensión consulta el total de mensajes sin leer de la bandeja del agente cada 30 segundos en navegadores Chromium 120 o posteriores y cada minuto en versiones anteriores compatibles. El navegador debe estar en ejecución y la sesión del portal debe estar activa. El navegador puede retrasar una consulta durante la suspensión. El contador muestra hasta 999 y después indica **999+**. Al pasar el cursor por el icono se ve la cantidad exacta. Si no quedan pendientes o se pierde el acceso, se oculta el contador.
