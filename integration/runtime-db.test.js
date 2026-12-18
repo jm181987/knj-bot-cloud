@@ -124,6 +124,10 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     ]);
     }
 
+    const initialPrompt=await db.runtimeConfig(ids[12]);
+    await bot.save(ids[12],{prompt:'A\r\n'+'ñ'.repeat(3998),enabled:false});
+    assert.equal((await db.runtimeConfig(ids[12])).prompt,'A\n'+'ñ'.repeat(3998));
+    await bot.save(ids[12],{prompt:initialPrompt.prompt,enabled:initialPrompt.ai_enabled});
     const wantedRows=await db.runtimeWanted();
     assert.equal(wantedRows[0].name,'Test bot 1');
     assert.equal(wantedRows[0].company_name,'Test company 1');
