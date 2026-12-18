@@ -95,7 +95,10 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     for(const [k,v] of Object.entries({...defaults,enabled:true,approval:false,staff:'Maiko,Ana',services:'Reunión|30|0',days:'1,2,3,4,5,6,7'})){
       if(typeof v!=='boolean'||v)settings.set(k,String(v));
     }
+    settings.set('ownerWhatsApp','+59899111111');
+    settings.set('staffWhatsApp','Maiko|+59899222222');
     await db.agenda(ids[0],settings,true);
+    settings.delete('ownerWhatsApp');settings.delete('staffWhatsApp');
     await db.agenda(ids[1],settings,true);
     const date=local(defaults,Date.now()+3*86400000).slice(0,10);
     const requests=['whatsapp:59800000000@s.whatsapp.net','telegram:1','webchat:2'];
@@ -113,6 +116,12 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal((await db.agenda(ids[1])).rows.length,0);
     for(const body of ['Quiero una reunión con Maiko para '+date,'10:00','Cliente prueba','+59812345678','confirmar'])assert.ok((await db.bookingReply(ids[1],requests[0],body)).answer);
     assert.equal((await db.agenda(ids[1])).rows.length,1);
+    const notices=[];
+    await Promise.all([1,2].map(()=>db.agendaTick(async(bot,who,text,role)=>notices.push([String(bot),who,role]))));
+    assert.deepEqual(notices,[
+      [String(ids[0]),'whatsapp:59899111111@s.whatsapp.net','propietario'],
+      [String(ids[0]),'whatsapp:59899222222@s.whatsapp.net','profesional']
+    ]);
     }
 
     const wantedRows=await db.runtimeWanted();

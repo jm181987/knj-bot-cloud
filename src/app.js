@@ -84,9 +84,9 @@ async function initialize(){
  const reminders=setInterval(async()=>{
   if(reminding)return;
   reminding=true;
-  try{await database.agendaTick(async(id,who,text)=>{
+  try{await database.agendaTick(async(id,who,text,role)=>{
    const [kind,peer]=who.split(':');
-   if(kind==='whatsapp')return multi.notifyBooking(id,peer,text);
+   if(kind==='whatsapp')return multi.notifyBooking(id,peer,text,role);
    return channelRuntime.notifyBooking(id,peer,text);
   })}catch{console.warn('Agenda unavailable')}finally{reminding=false}
  },60000);reminders.unref();

@@ -1,12 +1,14 @@
+import {collectAlerts,elapsedWindows,phoneNumber,queueChange,validateAlerts} from './booking-alerts.js';
 import {randomUUID} from 'node:crypto';
 const day=86400000;
-export const defaults={enabled:false,zone:'America/Montevideo',days:'1,2,3,4,5',open:'09:00',close:'17:00',pause:'',holidays:'',services:'Consulta|30|0',staff:'Equipo',capacity:1,approval:true,reminders:false,crm:false};
+export const defaults={enabled:false,zone:'America/Montevideo',days:'1,2,3,4,5',open:'09:00',close:'17:00',pause:'',holidays:'',services:'Consulta|30|0',staff:'Equipo',capacity:1,approval:true,reminders:false,reminder24:true,reminder1:true,reminder15:false,ownerWhatsApp:'',staffWhatsApp:'',clientWhatsApp:false,crm:false};
 const list=s=>s.split(/[,\n]/).map(t=>t.trim()).filter(Boolean);
 const minutes=t=>Number(t.slice(0,2))*60+Number(t.slice(3));
 const time=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
 const services=c=>c.services.split('\n').map(s=>s.split('|').map(t=>t.trim()));
 const clock=t=>/^([01]\d|2[0-3]):[0-5]\d$/.test(t);
 export function validate(c){
+ validateAlerts(c);
  const p=c.pause.split('-');
  if(!/^[1-7](,[1-7])*$/.test(c.days)||!clock(c.open)||!clock(c.close)||c.open>=c.close||
  c.pause&&(p.length!==2||!p.every(clock)||p[0]>=p[1])||!Number.isInteger(c.capacity)||c.capacity<1||c.capacity>30||
@@ -125,6 +127,10 @@ export function converse(data,who,text,now=Date.now()){
  const t=normalize(text),intent=bookingIntent(text),mine=rows.filter(r=>r.who===who&&r.start>now&&r.status!=='cancelada');
  let s=sessions[who];
  if(!c.enabled)return intent?unavailable:null;
+ if(t==='baja whatsapp'&&!who.startsWith('whatsapp:')){
+  for(const r of mine){r.waConsent=false;r.retry=r.retry?.filter(j=>j.role!=='cliente')}
+  return 'Desactivamos los avisos por WhatsApp de tus citas actuales. Los seguirás recibiendo por este chat.';
+ }
  if(s&&s.until<now){delete sessions[who];s=null}
  const staff=list(c.staff),catalog=services(c);
  const finish=msg=>{delete sessions[who];return msg};
@@ -195,7 +201,8 @@ export function converse(data,who,text,now=Date.now()){
   s.person=staff[i];return s.index===undefined?askService():askDate();
  }
  if(s.step==='date')return offerDate(t);
- const confirm=()=>{s.step='confirm';return 'Revisá tu cita antes de confirmar:\nServicio: '+s.slot.name+'\nProfesional: '+s.slot.person+'\nFecha y hora: '+s.slot.when+' ('+c.zone+')\nNombre: '+s.customer+'\nTeléfono: '+s.phone+'\nPrecio: $'+s.slot.price+'\n\n'+(c.approval?'Respondé SÍ para enviar la solicitud al equipo. Todavía no estará confirmada.':'Respondé SÍ para confirmar la reserva.')+' Escribí SALIR para cancelar.'};
+ const offerWhatsApp=()=>c.clientWhatsApp&&!who.startsWith('whatsapp:')&&phoneNumber(s.phone);
+ const confirm=()=>{s.step='confirm';return 'Revisá tu cita antes de confirmar:\nServicio: '+s.slot.name+'\nProfesional: '+s.slot.person+'\nFecha y hora: '+s.slot.when+' ('+c.zone+')\nNombre: '+s.customer+'\nTeléfono: '+s.phone+'\nPrecio: $'+s.slot.price+'\n\n'+(c.approval?'Respondé SÍ para enviar la solicitud al equipo. Todavía no estará confirmada.':'Respondé SÍ para confirmar la reserva.')+(offerWhatsApp()?'\nPara recibir también avisos y recordatorios de esta cita en tu WhatsApp '+s.phone+', respondé CONFIRMAR WHATSAPP. Si respondés SÍ solo te avisaremos aquí. Podés escribir BAJA WHATSAPP en este chat.':'')+' Escribí SALIR para cancelar.'};
  if(s.step==='time'){
   const selected=selectedTime(t);
   if(!s.times.includes(selected))return retry;
@@ -209,17 +216,26 @@ export function converse(data,who,text,now=Date.now()){
   s.customer=name;s.step='phone';return 'Indicá tu teléfono con código de país.';
  }
  if(s.step==='phone'){const phone=t.replace(/^(?:(?:mi|meu|o meu)\s+(?:telefono|celular|numero)(?:\s+(?:es|e))?\s*:?\s*)/,'').replace(/[() .-]/g,'');if(!/^\+?\d{7,15}$/.test(phone))return 'Ingresá un teléfono válido.';s.phone=phone;return confirm()}
- if(!/^(?:confirmar|confirmo|confirmado|si|sim|si[, ]+confirmo|sim[, ]+confirmo|si[, ]+confirmar|sim[, ]+confirmar|si[, ]+por favor|sim[, ]+por favor|confirmo la cita|confirmo a cita)[.!]*$/.test(t))return 'Escribí CONFIRMAR o SALIR.';
+ const waConsent=!!(s.step==='confirm'&&offerWhatsApp()&&t==='confirmar whatsapp');
+ if(!waConsent&&!/^(?:confirmar|confirmo|confirmado|si|sim|si[, ]+confirmo|sim[, ]+confirmo|si[, ]+confirmar|sim[, ]+confirmar|si[, ]+por favor|sim[, ]+por favor|confirmo la cita|confirmo a cita)[.!]*$/.test(t))return 'Escribí CONFIRMAR o SALIR.';
  const old=mine.find(r=>r.id===s.old);
  if(s.old&&!old)return finish('La cita cambió. Consultá tus citas nuevamente.');
- if(s.step==='cancel'){old.status='cancelada';for(const child of rows)if(child.replaces===old.id&&child.status==='pendiente')child.status='cancelada';return finish('Cita cancelada.')}
+ if(s.step==='cancel'){old.status='cancelada';queueChange(old,'cancel');
+  for(const child of rows)if(child.replaces===old.id&&child.status==='pendiente'){child.status='cancelada';queueChange(child,'cancel')}
+  return finish('Cita cancelada.')}
  // Recompute availability and use the freshly validated configured slot.
  const slot=s.step==='confirm'&&s.slot&&options().find(r=>r.start===s.slot.start);
  if(!slot){s.step='date';return 'Ese horario ya no está libre. Indicá otra fecha.'}
- if(old&&(!c.approval||old.status==='pendiente'))old.status='cancelada';
+ if(old&&(!c.approval||old.status==='pendiente'))retire(old,slot.person);
  const r={...slot,replaces:old?.status==='confirmada'?old.id:old?.replaces,id:randomUUID(),who,customer:s.customer,phone:s.phone,status:c.approval?'pendiente':'confirmada'};
- if(r.status==='confirmada')r.sent=[1,24].filter(h=>r.start-now<=h*3600000);
+ r.waConsent=waConsent;queueChange(r,old?'move':'new');
+ if(r.status==='confirmada')r.sent=elapsedWindows(r.start,now);
  rows.push(r);return finish((c.approval?'Solicitud recibida: cita pendiente de aprobación. Te avisaremos cuando el equipo confirme.':'Cita confirmada. Tu horario está reservado.')+'\n'+summary(r)+' ('+c.zone+').');
+}
+
+function retire(old,person){
+ old.status='cancelada';old.notify=false;delete old.change;delete old.retry;
+ if(old.person!==person)old.change='reassigned';
 }
 
 export function bookingStore(pool){
@@ -254,28 +270,33 @@ export function bookingStore(pool){
     const get=k=>String(form.get(k)||'').trim(),act=get('op');
     if(act==='settings'&&owner){
      const c=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,typeof v==='boolean'?form.has(k):typeof v==='number'?Number(get(k)):get(k).slice(0,1200)]));
-     validate(c);d.config=c;d.sessions={};return;
+     if(!form.has('alertSettings')&&!form.has('reminder24')&&!form.has('reminder1')&&!form.has('reminder15')){c.reminder24=true;c.reminder1=true}
+     if(get('staffWhatsApp').length>1200)throw Error('settings');
+     validate(c);d.config=c;d.sessions={};
+     for(const row of d.rows)if(row.retry){delete row.retry;row.failed=true}
+     return;
     }
     const r=d.rows.find(x=>x.id===get('id')&&x.status!=='cancelada'&&x.start>Date.now());
     if(act==='new'&&d.config.enabled){
      const who=get('who'),[kind,peer]=who.split(':');
      if(!['whatsapp','telegram','webchat'].includes(kind)||!peer||who!==kind+':'+peer||!get('customer')||!/^\+?[0-9 -]{7,22}$/.test(get('phone')))throw Error('contact');
+     if(kind!=='whatsapp'&&d.config.clientWhatsApp&&form.has('waConsent')&&!phoneNumber(get('phone')))throw Error('contact');
      const found=kind==='whatsapp'?await q.query('SELECT 1 FROM public.knj_runtime_messages WHERE bot_id=$1 AND contact=$2 LIMIT 1',[id,peer]):await q.query('SELECT 1 FROM public.knj_channel_threads WHERE bot_id=$1 AND kind=$2 AND id=$3',[id,kind,peer]);
      if(!found.rowCount)throw Error('unknown');
      const slot=available(d.config,d.rows,get('date'),Number(get('service')),get('person'),Date.now()).find(x=>x.when.endsWith(' '+get('hour')));
      if(!slot)throw Error('slot');
-     d.rows.push({...slot,id:randomUUID(),who,customer:get('customer').slice(0,90),phone:get('phone'),status:'confirmada',notify:true});
-    }else if(r&&['confirmada','cancelada'].includes(act)&&r.status!==act){r.status=act;r.notify=true;r.failed=false;
+     d.rows.push({...slot,id:randomUUID(),who,customer:get('customer').slice(0,90),phone:get('phone'),waConsent:!!(kind!=='whatsapp'&&d.config.clientWhatsApp&&form.has('waConsent')&&phoneNumber(get('phone'))),status:'confirmada',notify:true,change:'new'});
+    }else if(r&&['confirmada','cancelada'].includes(act)&&r.status!==act){r.status=act;queueChange(r,act==='confirmada'&&r.replaces?'move':act,true);
      if(act==='confirmada'&&r.replaces){
       const previous=d.rows.find(x=>x.id===r.replaces&&x.who===r.who&&x.status==='confirmada');
-      if(previous)previous.status='cancelada';
+      if(previous)retire(previous,r.person);
      }
-     if(act==='cancelada')for(const child of d.rows)if(child.replaces===r.id&&child.status==='pendiente')child.status='cancelada';}
+     if(act==='cancelada')for(const child of d.rows)if(child.replaces===r.id&&child.status==='pendiente'){child.status='cancelada';queueChange(child,'cancel')}}
     else if(r&&act==='move'){
      const i=services(d.config).findIndex(v=>v[0]===r.name);
      const slot=available(d.config,d.rows,get('date'),i,r.person,Date.now(),r.id).find(x=>x.when.endsWith(' '+get('hour')));
      if(!slot)throw Error('slot');
-     Object.assign(r,slot,{notify:true,sent:[]});
+     Object.assign(r,slot,{sent:[]});queueChange(r,'move',true);
     }else throw Error('invalid');
     delete d.sessions[r?.who||get('who')];
    },true);
@@ -283,22 +304,18 @@ export function bookingStore(pool){
   async agendaTick(send){
    const ids=await pool.query("SELECT bot_id FROM public.knj_agenda WHERE data->'config'->>'enabled'='true'");
    for(const {bot_id:id} of ids.rows){
-    const jobs=await locked(id,d=>{
-     const jobs=[];
-     for(const r of d.rows){
-      const left=r.start-Date.now();
-      if(left<=0)continue;
-      const h=left<=3600000?1:left<=86400000?24:0;
-      const reminder=d.config.reminders&&r.status==='confirmada'&&h&&!r.sent?.includes(h);
-      if(!r.notify&&!reminder)continue;
-      jobs.push({who:r.who,text:(r.notify?'Cita '+r.status:'Recordatorio de cita')+'. '+summary(r)+' ('+d.config.zone+').',rid:r.id});
-      r.notify=false;if(h)(r.sent??=[]).push(h);
-     }
-     return jobs;
-    });
+    const jobs=await locked(id,d=>collectAlerts(d,Date.now(),summary));
     for(const job of jobs||[]){
-     try{await send(id,job.who,job.text)}catch{
-      await locked(id,d=>{const r=d.rows.find(x=>x.id===job.rid);if(r)r.failed=true});
+     try{
+      await send(id,job.who,job.text,job.role);
+     }catch(e){
+      await locked(id,d=>{
+       const r=d.rows.find(x=>x.id===job.rid);
+       if(!r||r.start!==job.start||r.change)return;
+       if(e?.code==='WA_NOT_CONNECTED'&&job.until>Date.now()+60000){
+        (r.retry??=[]).push(job);
+       }else r.failed=true;
+      });
      }
     }
    }
@@ -334,7 +351,7 @@ export function agendaView({config:c,rows},bot,csrf,owner,q,error,now=Date.now()
  const row=r=>{
   const [kind,key]=r.who.split(':'),href=(kind==='whatsapp'?'/customer-inbox?contact=':'/channel-inbox?thread=')+encodeURIComponent(key)+'&bot='+encodeURIComponent(bot);
   const active=r.status!=='cancelada'&&r.start>now;
-  return '<article class="agenda-appointment"><div class="agenda-time"><strong>'+esc(local(c,r.start).slice(-5))+'</strong><small>hasta '+esc(r.end?local(c,r.end).slice(-5):'—')+'</small></div><div class="agenda-person"><div class="agenda-title"><strong>'+esc(r.customer)+'</strong>'+status(r)+'</div><p>'+esc(r.name)+' · '+esc(r.person)+(Number(r.price)>0?' · $'+esc(r.price):'')+'</p><small>'+esc(r.phone)+' · '+esc(channel[kind]||kind)+'</small>'+(r.replaces&&r.status==='pendiente'?'<p><small>Solicitud de cambio de horario</small></p>':'')+(r.failed?'<p class="error" role="alert">No se pudo enviar el aviso. Revisá el chat.</p>':'')+'</div><div class="agenda-actions">'+(active&&r.status==='pendiente'?post(hidden('id',r.id)+'<button name="op" value="confirmada">Confirmar cita</button>'):'')+link('Ver conversación',href)+(active?'<details><summary>Más acciones</summary><div class="agenda-more">'+link('Cambiar horario',params({move:r.id,date:local(c,r.start).slice(0,10),preview:'1'}))+post(hidden('id',r.id)+'<details><summary class="agenda-danger">Cancelar cita</summary><p>Se cancelará este horario y se avisará al cliente.</p><button class="secondary agenda-danger" name="op" value="cancelada">Sí, cancelar cita</button></details>')+'</div></details>':'')+'</div></article>';
+  return '<article class="agenda-appointment"><div class="agenda-time"><strong>'+esc(local(c,r.start).slice(-5))+'</strong><small>hasta '+esc(r.end?local(c,r.end).slice(-5):'—')+'</small></div><div class="agenda-person"><div class="agenda-title"><strong>'+esc(r.customer)+'</strong>'+status(r)+'</div><p>'+esc(r.name)+' · '+esc(r.person)+(Number(r.price)>0?' · $'+esc(r.price):'')+'</p><small>'+esc(r.phone)+' · '+esc(channel[kind]||kind)+'</small>'+(r.replaces&&r.status==='pendiente'?'<p><small>Solicitud de cambio de horario</small></p>':'')+(r.failed?'<p class="error" role="alert">Algún aviso no se pudo enviar. Revisá el canal y la conexión.</p>':'')+'</div><div class="agenda-actions">'+(active&&r.status==='pendiente'?post(hidden('id',r.id)+'<button name="op" value="confirmada">Confirmar cita</button>'):'')+link('Ver conversación',href)+(active?'<details><summary>Más acciones</summary><div class="agenda-more">'+link('Cambiar horario',params({move:r.id,date:local(c,r.start).slice(0,10),preview:'1'}))+post(hidden('id',r.id)+'<details><summary class="agenda-danger">Cancelar cita</summary><p>Se cancelará este horario y se avisará al cliente.</p><button class="secondary agenda-danger" name="op" value="cancelada">Sí, cancelar cita</button></details>')+'</div></details>':'')+'</div></article>';
  };
  const source=view==='day'?rows.filter(r=>r.status!=='cancelada'):view==='pending'?pending:view==='upcoming'?upcoming:history;
  const visible=source.filter(r=>view==='pending'||(local(c,r.start).slice(0,10)>=date&&local(c,r.start).slice(0,10)<shift(date,view==='day'?1:span))).sort((a,b)=>view==='history'?b.start-a.start:a.start-b.start);
@@ -343,7 +360,12 @@ export function agendaView({config:c,rows},bot,csrf,owner,q,error,now=Date.now()
  const calendar=Array.from(grouped,([d,items])=>'<section class="agenda-day card"><h2>'+esc(niceDate(d))+' <small>'+items.length+(items.length===1?' cita':' citas')+'</small></h2>'+items.map(row).join('')+'</section>').join('');
  const windowFilter=view==='day'?'<h2>'+esc(niceDate(date))+'</h2>':view==='pending'?'<p class="agenda-hint">Todas las solicitudes futuras que esperan tu confirmación.</p>':'<div class="agenda-filter">'+link('‹ Anterior',params({date:shift(date,-span)}))+getForm(field('date','Desde','date',date)+select('span','Período',[[1,'1 día'],[7,'7 días'],[30,'30 días']],span)+'<button class="secondary">Ver fechas</button>',false)+link('Siguiente ›',params({date:shift(date,span)}))+link('Hoy',params({date:today}))+'</div>';
  const settings=owner?'<details id="configurar" class="card agenda-settings" '+(q.has('settings')||error&&!who&&!q.has('move')?'open':'')+'><summary>Configuración de la agenda</summary>'+post(
- '<div class="agenda-checks">'+Object.entries({enabled:'Permitir reservas por chat',approval:'Confirmación manual por el equipo',reminders:'Enviar recordatorios (24 h y 1 h antes)',crm:'Agregar contactos de WhatsApp al CRM'}).map(([k,v])=>'<label><input type="checkbox" name="'+k+'" '+(c[k]?'checked':'')+'>'+v+'</label>').join('')+'</div><h3>Disponibilidad</h3><div class="agenda-fields">'+field('zone','Zona horaria','text',c.zone)+field('days','Días (lunes = 1, domingo = 7)','text',c.days)+field('open','Apertura','time',c.open)+field('close','Cierre','time',c.close)+field('pause','Descanso (HH:MM-HH:MM)','text',c.pause,false)+field('holidays','Fechas cerradas (AAAA-MM-DD)','text',c.holidays,false)+'</div><h3>Profesionales y servicios</h3><div class="agenda-fields">'+field('staff','Profesionales separados por coma','text',c.staff)+field('capacity','Cupos por profesional','number',c.capacity,true,'min="1" max="30"')+'</div><label>Servicios (nombre|minutos|precio, uno por línea)<textarea required name="services">'+esc(c.services)+'</textarea></label><button name="op" value="settings">Guardar configuración</button>')+'</details>':'';
+ '<div class="agenda-checks">'+Object.entries({enabled:'Permitir reservas por chat',approval:'Confirmación manual por el equipo',crm:'Agregar contactos de WhatsApp al CRM'}).map(([k,v])=>'<label><input type="checkbox" name="'+k+'" '+(c[k]?'checked':'')+'>'+v+'</label>').join('')+'</div><h3>Avisos por WhatsApp</h3>'+hidden('alertSettings','1')+
+ '<p>Indicá números con código de país. Dejá en blanco los destinatarios que no deban recibir avisos de solicitudes, confirmaciones, cambios y cancelaciones.</p>'+
+ field('ownerWhatsApp','WhatsApp del propietario','tel',c.ownerWhatsApp||'',false,'placeholder="+59899123456"')+
+ '<label>WhatsApp de profesionales (una línea por profesional, nombre exacto y número)<textarea name="staffWhatsApp" maxlength="1200" placeholder="Maiko|+59899123456">'+esc(c.staffWhatsApp||'')+'</textarea></label>'+
+ '<div class="agenda-checks">'+Object.entries({clientWhatsApp:'Ofrecer avisos por WhatsApp al cliente de chat web o Telegram con su autorización',reminders:'Enviar recordatorios a los destinatarios de citas confirmadas',reminder24:'24 horas antes',reminder1:'1 hora antes',reminder15:'15 minutos antes'}).map(([k,v])=>'<label><input type="checkbox" name="'+k+'" '+((c[k]??defaults[k])?'checked':'')+'>'+v+'</label>').join('')+
+ '</div><p>Los clientes mantienen los avisos en el canal original. Para enviar por WhatsApp, vinculá la instancia de este bot.</p><h3>Disponibilidad</h3><div class="agenda-fields">'+field('zone','Zona horaria','text',c.zone)+field('days','Días (lunes = 1, domingo = 7)','text',c.days)+field('open','Apertura','time',c.open)+field('close','Cierre','time',c.close)+field('pause','Descanso (HH:MM-HH:MM)','text',c.pause,false)+field('holidays','Fechas cerradas (AAAA-MM-DD)','text',c.holidays,false)+'</div><h3>Profesionales y servicios</h3><div class="agenda-fields">'+field('staff','Profesionales separados por coma','text',c.staff)+field('capacity','Cupos por profesional','number',c.capacity,true,'min="1" max="30"')+'</div><label>Servicios (nombre|minutos|precio, uno por línea)<textarea required name="services">'+esc(c.services)+'</textarea></label><button name="op" value="settings">Guardar configuración</button>')+'</details>':'';
  // A separate availability step prevents typing an occupied time or accidentally submitting another action.
  const moving=rows.find(r=>r.id===q.get('move')&&r.status!=='cancelada'&&r.start>now);
  const create=!!who&&c.enabled&&!moving;
@@ -355,7 +377,7 @@ export function agendaView({config:c,rows},bot,csrf,owner,q,error,now=Date.now()
   const bookingDate=date<today?today:date,preview=q.get('preview')==='1'&&service>=0;
   const slots=preview?available(c,rows,bookingDate,service,person,now,moving?.id):[];
   const controls=(moving?hidden('move',moving.id):select('service','Servicio',catalog.map(([n,m,p],i)=>[i,n+' · '+m+' min'+(+p?' · $'+p:'')]),service)+select('person','Profesional',staff.map(n=>[n,n]),person))+field('date','Fecha','date',bookingDate,true,'min="'+today+'" max="'+shift(today,90)+'"')+hidden('preview','1')+'<button class="secondary">Buscar horarios</button>';
-  const bookingForm=slots.length?post((moving?hidden('id',moving.id):hidden('who',who)+hidden('service',service)+hidden('person',person)+field('customer','Nombre del cliente')+field('phone','Teléfono con código de país','tel'))+hidden('date',bookingDate)+select('hour','Horario disponible',[['','Elegí una hora'],...slots.map(x=>[x.when.slice(-5),x.when.slice(-5)])],'')+'<p>'+esc(catalog[service][0]+' · '+person+' · '+niceDate(bookingDate))+'</p><button name="op" value="'+(moving?'move':'new')+'">'+(moving?'Guardar nuevo horario':'Confirmar cita')+'</button>'):'';
+  const bookingForm=slots.length?post((moving?hidden('id',moving.id):hidden('who',who)+hidden('service',service)+hidden('person',person)+field('customer','Nombre del cliente')+field('phone','Teléfono con código de país','tel')+(c.clientWhatsApp&&!who.startsWith('whatsapp:')?'<label><input type="checkbox" name="waConsent"> El cliente autorizó recibir avisos de esta cita en su WhatsApp</label>':''))+hidden('date',bookingDate)+select('hour','Horario disponible',[['','Elegí una hora'],...slots.map(x=>[x.when.slice(-5),x.when.slice(-5)])],'')+'<p>'+esc(catalog[service][0]+' · '+person+' · '+niceDate(bookingDate))+'</p><button name="op" value="'+(moving?'move':'new')+'">'+(moving?'Guardar nuevo horario':'Confirmar cita')+'</button>'):'';
   editor='<section class="card agenda-editor"><div class="agenda-head"><h2>'+(moving?'Cambiar horario · '+esc(moving.customer):'Nueva cita desde la conversación')+'</h2>'+link('Cerrar',base+'&view='+view)+'</div>'+(moving?'<p>'+esc(moving.name)+' · '+esc(moving.person)+' · Horario actual: '+esc(local(c,moving.start))+'</p>':'')+'<h3>1. Elegí fecha'+(moving?'':' y profesional')+'</h3>'+getForm(controls)+(preview?'<h3>2. '+(slots.length?'Seleccioná un horario libre':'No hay horarios libres')+'</h3>'+(slots.length?bookingForm:'<p>Elegí otra fecha o profesional y buscá nuevamente.</p>'):(moving&&service<0?'<p class="error">El servicio original ya no está configurado. Revisá la configuración antes de cambiar esta cita.</p>':''))+'</section>';
  }
  const notices={'1':'Tarea guardada.',confirmada:'Cita confirmada. Aviso al cliente pendiente de envío.',cancelada:'Cita cancelada. Aviso al cliente pendiente de envío.',move:'Horario actualizado. Aviso al cliente pendiente de envío.',new:'Cita registrada. Aviso al cliente pendiente de envío.',settings:'Configuración guardada.'};
@@ -377,7 +399,7 @@ export function agendaView({config:c,rows},bot,csrf,owner,q,error,now=Date.now()
  const choose=c.enabled&&!editor?'<details class="card ag-add" '+(q.has('new')?'open':'')+'><summary>＋ Nueva cita</summary>'+(peers.length?getForm(hidden('date',date)+select('who','Conversación del cliente',[['','Elegí un cliente'],...peers],'')+'<button>Continuar</button>'):'<p>No hay conversaciones disponibles para vincular.</p>')+'</details>':'';
  const dayTasks=view==='day'?openTasks.filter(t=>due(t)===date):[];
  const taskList=dayTasks.length?'<div class="card ag-due"><h2>Tareas del día</h2>'+dayTasks.map(t=>'<p>'+esc(t.title)+'</p>').join('')+'</div>':'';
- const flash=error?'<p class="error" role="alert">No se guardó el cambio. Revisá los datos y la disponibilidad.</p>':Object.hasOwn(notices,q.get('saved'))?'<p class="agenda-notice" role="status">'+notices[q.get('saved')]+'</p>':'';
+ const flash=error?'<p class="error" role="alert">No se guardó el cambio. Revisá la disponibilidad, los números internacionales y los nombres de profesionales. Si activás recordatorios, elegí al menos un horario.</p>':Object.hasOwn(notices,q.get('saved'))?'<p class="agenda-notice" role="status">'+notices[q.get('saved')]+'</p>':'';
  return '<div class="agenda"><header class="agenda-head"><div><h1>Agenda y tareas</h1><p>'+esc(c.zone)+' · '+(!c.enabled?'Reservas desactivadas':c.approval?'Confirmación manual':'Confirmación automática')+'</p></div>'+link('Hoy',dayLink(today))+'</header>'+flash+
  '<div class="ag-layout"><div class="ag-sidebar">'+choose+picker+(owner&&!c.enabled?'<p>Activá las reservas en la configuración de esta agenda.</p>':'')+'</div><div class="ag-body">'+editor+
  '<nav class="agenda-tabs" aria-label="Filtrar citas">'+tab('pending','Por confirmar',pending.length)+tab('upcoming','Próximas',upcoming.length)+tab('history','Historial',history.length)+'</nav>'+windowFilter+taskList+
