@@ -3,7 +3,7 @@
   "info": {
     "title": "KNJ BOT CLOUD – API administrativa",
     "version": "1.0.0",
-    "description": "Administración central. Usar HTTPS y tokens con alcance mínimo. Los POST de creación no son idempotentes. El estado de WhatsApp es asíncrono."
+    "description": "Administración central. Usar HTTPS y tokens con alcance mínimo. Los POST de creación no son idempotentes. El estado de WhatsApp es asíncrono. Mensajería: scopes messages:read/messages:write y webhooks:read/webhooks:write (docs/messaging-api.md)."
   },
   "servers": [
     {
@@ -1191,6 +1191,456 @@
           }
         ]
       }
+    },
+    "/instances/{id}/messages": {
+      "post": {
+        "summary": "Enviar mensaje de WhatsApp",
+        "description": "Permiso: messages:write. 409 si la instancia no está conectada o no está permitida. No pone la conversación en modo manual. Ver docs/messaging-api.md.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageSend"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Enviado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/MessageSent"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/instances/{id}/messages/{message_id}": {
+      "get": {
+        "summary": "Consultar mensaje y estado",
+        "description": "Permiso: messages:read. status: error|pending|sent|delivered|read|played|received (best-effort).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Message"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/instances/{id}/conversations": {
+      "get": {
+        "summary": "Listar conversaciones (más reciente primero)",
+        "description": "Permiso: messages:read. after es el cursor opaco de pagination.next_after.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Cursor opaco devuelto en pagination.next_after (id interno del último mensaje).",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{1,18}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Conversation"
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "properties": {
+                        "next_after": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "next_after"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data",
+                    "pagination"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/instances/{id}/conversations/{phone}/messages": {
+      "get": {
+        "summary": "Mensajes de una conversación (más reciente primero)",
+        "description": "Permiso: messages:read. phone: dígitos con código de país.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          },
+          {
+            "name": "phone",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\+?[0-9]{8,15}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Cursor opaco devuelto en pagination.next_after (id interno del último mensaje).",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{1,18}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Message"
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "properties": {
+                        "next_after": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "next_after"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data",
+                    "pagination"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/instances/{id}/webhook": {
+      "get": {
+        "summary": "Consultar webhook de mensajería",
+        "description": "Permiso: webhooks:read. Nunca devuelve el secreto (solo secret_set).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Webhook"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Crear o reemplazar webhook de mensajería",
+        "description": "Permiso: webhooks:write. secret obligatorio la primera vez (16-200); si se omite se conserva el existente. URL HTTPS pública.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Webhook"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Borrar webhook de mensajería",
+        "description": "Permiso: webhooks:write.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Webhook"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1842,6 +2292,255 @@
           "error",
           "request_id"
         ]
+      },
+      "MessageSend": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "to",
+          "type"
+        ],
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "Teléfono con código de país, 8-15 dígitos; acepta +, espacios y guiones.",
+            "example": "59894920949"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "image",
+              "document",
+              "audio"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8000,
+            "description": "Solo type=text."
+          },
+          "media_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Solo media. HTTPS pública; Baileys la descarga al enviar."
+          },
+          "caption": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Solo image/document."
+          },
+          "filename": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Solo document."
+          },
+          "mimetype": {
+            "type": "string",
+            "maxLength": 100
+          }
+        }
+      },
+      "MessageSent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "instance_id",
+          "to",
+          "type",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "image",
+              "document",
+              "audio"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "sent"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "instance_id",
+          "contact",
+          "direction",
+          "body",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "contact": {
+            "type": "string",
+            "description": "Dígitos del contacto (sin @s.whatsapp.net)."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "in",
+              "out"
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "text|image|document|audio|video (best-effort en historial)."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "error",
+              "pending",
+              "sent",
+              "delivered",
+              "read",
+              "played",
+              "received"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Conversation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "contact",
+          "last_body",
+          "last_direction",
+          "last_at"
+        ],
+        "properties": {
+          "contact": {
+            "type": "string"
+          },
+          "last_body": {
+            "type": "string"
+          },
+          "last_direction": {
+            "type": "string",
+            "enum": [
+              "in",
+              "out"
+            ]
+          },
+          "last_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "WebhookPut": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "url",
+          "events"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "HTTPS pública; localhost/IP privadas se rechazan; no se siguen redirects."
+          },
+          "secret": {
+            "type": "string",
+            "minLength": 16,
+            "maxLength": 200,
+            "description": "Obligatorio la primera vez; omitir para conservar."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "message.received",
+                "message.status"
+              ]
+            },
+            "uniqueItems": true
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          }
+        }
+      },
+      "Webhook": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "instance_id",
+          "url",
+          "events",
+          "enabled",
+          "secret_set"
+        ],
+        "properties": {
+          "instance_id": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "message.received",
+                "message.status"
+              ]
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "secret_set": {
+            "type": "boolean"
+          }
+        }
       }
     }
   }

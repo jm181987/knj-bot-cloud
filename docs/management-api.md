@@ -41,7 +41,9 @@ Hay hasta 32 claves del panel activas más hasta 32 claves heredadas de Coolify.
          "bots:read", "bots:write",
          "settings:read", "settings:write",
          "instances:read", "instances:write", "instances:qr",
-         "accounts:read", "accounts:write"
+         "accounts:read", "accounts:write",
+         "messages:read", "messages:write",
+         "webhooks:read", "webhooks:write"
        ]
      }
    ]
@@ -79,6 +81,11 @@ Base: `https://TU-DOMINIO/api/v1/admin`. Cabecera: `Authorization: Bearer <TOKEN
 | GET /instances/{id} | instances:read | Estado observado y disponibilidad de QR |
 | POST /instances/{id}/actions | instances:write | Iniciar, detener, reiniciar, revincular |
 | GET /instances/{id}/qr | instances:qr | QR actual, JSON o PNG |
+| POST /instances/{id}/messages | messages:write | Enviar mensaje WhatsApp (ver messaging-api.md) |
+| GET /instances/{id}/messages/{message_id} | messages:read | Mensaje y estado |
+| GET /instances/{id}/conversations | messages:read | Conversaciones recientes |
+| GET /instances/{id}/conversations/{phone}/messages | messages:read | Historial de una conversación |
+| GET/PUT/DELETE /instances/{id}/webhook | webhooks:read / webhooks:write | Webhook de mensajería firmado |
 
 Los identificadores se devuelven como cadenas decimales para evitar pérdida de precisión. `PATCH` modifica únicamente los campos enviados; se rechazan campos desconocidos. Las listas usan `?limit=50&after=ID`, hasta 100 registros; cuentas usan correo como cursor. Responden con `pagination.next_after` (null al final). Los recursos borrados desde el panel se excluyen. No hay DELETE o borrado permanente mediante esta API. Para suspender, usa cambios de estado/habilitación y para finalizar una sesión usa stop. No se gestionan contenedores Docker por API: cada instancia es una sesión lógica de WhatsApp existente en la plataforma.
 

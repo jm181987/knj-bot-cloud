@@ -2,9 +2,10 @@ import {createHash,timingSafeEqual,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {hashPassword} from './access.js';
 import {ManagementError,invalid,missing,conflict,identifier,object,companyFields,botFields,settingsFields,accountFields,email} from './management-api-validation.js';
+import {messageFields,webhookFields,baileysPayload,normalizePhone,phoneToJid} from './messaging-webhook.js';
 
 const prefix='/api/v1/admin';
-export const managementScopes=Object.freeze(['companies:read','companies:write','bots:read','bots:write','settings:read','settings:write','instances:read','instances:write','instances:qr','accounts:read','accounts:write']);
+export const managementScopes=Object.freeze(['companies:read','companies:write','bots:read','bots:write','settings:read','settings:write','instances:read','instances:write','instances:qr','accounts:read','accounts:write','messages:read','messages:write','webhooks:read','webhooks:write']);
 const sha=value=>createHash('sha256').update(value).digest();
 const hex64=/^[a-f0-9]{64}$/;
 const limitBytes=32768;
@@ -58,6 +59,16 @@ function page(rows,limit,key='id'){
   const data=rows.slice(0,limit);
   return {data,pagination:{next_after:rows.length>limit?data.at(-1)[key]:null}};
 }
+function cursorPagination(params){
+  const raw=params.get('limit')??'50';
+  if(!/^\d{1,3}$/.test(raw)||Number(raw)<1||Number(raw)>100)throw invalid('limit debe estar entre 1 y 100.');
+  const cursor=params.get('after');
+  return {limit:Number(raw),after:cursor===null?null:identifier(cursor)};
+}
+function cursorPage(rows,limit){
+  const data=rows.slice(0,limit).map(({cursor,...rest})=>rest);
+  return {data,pagination:{next_after:rows.length>limit?rows[limit-1].cursor:null}};
+}
 function decodePart(value){try{return decodeURIComponent(value)}catch{throw invalid('Ruta inválida.')}}
 function readJson(req){
   if(!/^application\/json(?:\s*;[^\r\n]*)?$/i.test(req.headers['content-type']||'')||(req.headers['content-encoding']&&req.headers['content-encoding']!=='identity'))throw new ManagementError(415,'unsupported_media_type','Usa Content-Type: application/json sin compresión.');
@@ -93,7 +104,9 @@ export function managementRoute(path){
   if(/^\/(companies|bots|instances)\/\d{1,18}$/.test(tail))return '/'+tail.split('/')[1]+'/{id}';
   if(/^\/bots\/\d{1,18}\/(settings|accounts)$/.test(tail))return '/bots/{id}/'+tail.split('/')[3];
   if(/^\/bots\/\d{1,18}\/accounts\/[^/]+$/.test(tail))return '/bots/{id}/accounts/{email}';
-  if(/^\/instances\/\d{1,18}\/(actions|qr)$/.test(tail))return '/instances/{id}/'+tail.split('/')[3];
+  if(/^\/instances\/\d{1,18}\/(actions|qr|messages|conversations|webhook)$/.test(tail))return '/instances/{id}/'+tail.split('/')[3];
+  if(/^\/instances\/\d{1,18}\/messages\/[^/]+$/.test(tail))return '/instances/{id}/messages/{message_id}';
+  if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/messages$/.test(tail))return '/instances/{id}/conversations/{phone}/messages';
   return '/unknown';
 }
 export function createManagementApi({env=process.env,ready,getStore,getKeyStore,runtime,aiAvailable=()=>false,renderQr=defaultQr,now=Date.now}={}){
@@ -244,13 +257,54 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         // Request was accepted; the socket state is asynchronous, so do not claim a connection.
         return result(202,{id,action:raw.action,accepted:true,status_url:prefix+'/instances/'+id});
       }
+      if(resource==='instances'&&sub==='messages'&&parts.length===3){
+        method(req,res,['POST']);query(url);requireScope(key,'messages:write');
+        const fields=messageFields(await readJson(req));
+        const {b,v}=await getInstance(store,id,scope);
+        if(!b.allowed)throw conflict('El bot está suspendido, vencido o su empresa no está activa.');
+        if(v.status!=='connected')throw conflict('La instancia no está conectada a WhatsApp.');
+        if(typeof runtime.sendApi!=='function')throw unavailable();
+        await store.audit(actor,'message.send.requested','bot:'+id);
+        let sent;
+        try{sent=await runtime.sendApi(id,phoneToJid(fields.to),baileysPayload(fields))}catch(e){
+          if(['disconnected','inactive'].includes(e?.message))throw conflict('La instancia no está conectada o no está permitida.');
+          throw unavailable();
+        }
+        return result(201,{id:sent.id,instance_id:id,to:fields.to,type:fields.type,status:'sent',created_at:sent.created_at||new Date().toISOString()});
+      }
+      if(resource==='instances'&&sub==='messages'&&parts.length===4){
+        method(req,res,['GET']);query(url);requireScope(key,'messages:read');
+        const messageId=decodePart(extra);
+        if(!/^[A-Za-z0-9._-]{1,128}$/.test(messageId))throw invalid('Identificador de mensaje inválido.');
+        const data=await store.getMessage(id,scope,messageId);if(!data)throw missing();
+        return result(200,data);
+      }
+      if(resource==='instances'&&sub==='conversations'&&parts.length===3){
+        method(req,res,['GET']);requireScope(key,'messages:read');
+        const {after,limit}=cursorPagination(query(url,['after','limit']));
+        return json(200,cursorPage(await store.listConversations(id,scope,after,limit+1),limit));
+      }
+      if(resource==='instances'&&sub==='conversations'&&parts.length===5&&parts[4]==='messages'){
+        method(req,res,['GET']);requireScope(key,'messages:read');
+        const phone=normalizePhone(decodePart(extra));
+        const {after,limit}=cursorPagination(query(url,['after','limit']));
+        return json(200,cursorPage(await store.listConversationMessages(id,scope,phoneToJid(phone),after,limit+1),limit));
+      }
+      if(resource==='instances'&&sub==='webhook'&&parts.length===3){
+        method(req,res,['GET','PUT','DELETE']);
+        requireScope(key,'webhooks:'+(req.method==='GET'?'read':'write'));
+        if(req.method==='GET'){query(url);return result(200,await store.getWebhook(id,scope))}
+        if(req.method==='DELETE'){query(url);return result(200,await store.deleteWebhook(id,scope,actor))}
+        query(url);
+        return result(200,await store.putWebhook(id,scope,webhookFields(await readJson(req)),actor));
+      }
       throw missing();
     }catch(e){
       const err=safeError(e);if(err.status===401)res.setHeader('WWW-Authenticate','Bearer');if(err.status===429)res.setHeader('Retry-After','60');
       return json(err.status,{error:{code:err.code,message:err.message},request_id:requestId});
     }finally{
       try{
-        if(authenticated&&keyStore&&release)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,method:['GET','POST','PATCH'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
+        if(authenticated&&keyStore&&release)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,method:['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
       }catch{console.warn('Management API activity logging failed')}finally{release?.()}
     }
   }};
