@@ -168,20 +168,19 @@ test('after reactivation transfer to another active area names its agent; invent
  assert.deepEqual(tv.routing,{area:'Electrónicos',confidence:0.95,agent_name:'Luis',agent_id:'7'});
  assert.match(h.sent.at(-1).message.text,/Te derivo con Luis, de Electrónicos/);
 
- // Area never created for this company (Barão cosméticos case): the
- // routing hint travels for the CRM to reject (#48: a stale/empty synced
- // list must not kill assignment), the reply never names it, and the
- // generic team transfer is confirmed instead. (This expectation was
- // routing:null before #48 and already failed on main b550076.)
- h.setAnswer('Claro, eso corresponde al sector de cosméticos. Te derivo al sector de cosméticos.');
+ // Area never created for this company (Barão cosméticos case): no
+ // invalid routing hint is emitted, the reply never names it as a
+ // destination, and general help with no derivation replaces the claim.
+ h.setAnswer('Claro, eso corresponde al sector de cosméticos. Te paso a Cosméticos.');
  const third='59822222222@s.whatsapp.net';
  h.manual.add(third);
  h.seed(third,'in-cos','in','quiero un labial','manual');
  const cos=await h.bot.resumeConversation(1,third,{reason:'timeout_10min'});
  assert.equal(cos.status,'answered');
- assert.deepEqual(cos.routing,{area:'Cosméticos',confidence:0.88});
+ assert.equal(cos.routing,null);
  assert.doesNotMatch(h.sent.at(-1).message.text,/cosméticos/i);
- assert.match(h.sent.at(-1).message.text,/Te derivo con nuestro equipo/);
+ assert.doesNotMatch(h.sent.at(-1).message.text,/derivo|paso|transfiero/i);
+ assert.match(h.sent.at(-1).message.text,/Te ayudo con tu consulta/);
 });
 
 test('engine tick auto-reactivates >10min pending and clears pause both identities',async()=>{
