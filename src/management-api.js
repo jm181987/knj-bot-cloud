@@ -2,7 +2,7 @@ import {createHash,timingSafeEqual,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {hashPassword} from './access.js';
 import {ManagementError,invalid,missing,conflict,identifier,object,companyFields,botFields,settingsFields,accountFields,email} from './management-api-validation.js';
-import {messageFields,webhookFields,baileysPayload,normalizePhone,phoneToJid,conversationAiFields,senderIdentityFields} from './messaging-webhook.js';
+import {messageFields,webhookFields,baileysPayload,normalizePhone,phoneToJid,conversationAiFields,conversationAiResumeFields,senderIdentityFields} from './messaging-webhook.js';
 
 const prefix='/api/v1/admin';
 export const managementScopes=Object.freeze(['companies:read','companies:write','bots:read','bots:write','settings:read','settings:write','instances:read','instances:write','instances:qr','accounts:read','accounts:write','messages:read','messages:write','webhooks:read','webhooks:write']);
@@ -205,6 +205,7 @@ export function managementRoute(path){
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+$/.test(tail))return '/instances/{id}/messages/{message_id}';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/messages$/.test(tail))return '/instances/{id}/conversations/{phone}/messages';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/ai$/.test(tail))return '/instances/{id}/conversations/{phone}/ai';
+  if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/ai\/resume$/.test(tail))return '/instances/{id}/conversations/{phone}/ai/resume';
   return '/unknown';
 }
 export function createManagementApi({env=process.env,ready,getStore,getKeyStore,runtime,aiAvailable=()=>false,renderQr=defaultQr,now=Date.now,log=console.log,statsIntervalMs=60000}={}){
@@ -298,6 +299,20 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         }
         return destinationBot;
       };
+      // After a reactivation write, queue the pending-reply answer and
+      // report its claim outcome additively as pending_reply. The flag
+      // write already succeeded, so a disconnected/unavailable runtime is
+      // reported in-band (the engine tick answers it once reconnected /
+      // after the 10-minute rule), never as a failed reactivation.
+      const withPendingReply=async(id,phone,fields,data)=>{
+        if(!fields.ai_enabled||fields.answer_pending===false)return data;
+        if(typeof runtime?.resumeConversation!=='function')
+          return {...data,pending_reply:{status:'unavailable',answered:false,reason:fields.reason||'manual'}};
+        const pending=await runtime.resumeConversation(id,phoneToJid(phone),
+          {reason:fields.reason||'manual',wait:false})
+          .catch(()=>({status:'error',answered:false,reason:fields.reason||'manual'}));
+        return {...data,pending_reply:pending};
+      };
       const [resource,rawId,sub,extra]=parts;
       if(!['companies','bots','instances'].includes(resource))throw missing();
       if(parts.length===1){
@@ -342,8 +357,23 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         method(req,res,['GET','PATCH']);query(url);
         requireScope(key,'settings:'+(req.method==='GET'?'read':'write'));
         await limitBotDestination(id);
-        const data=req.method==='GET'?await store.settings(id,scope):await store.patchSettings(id,scope,settingsFields(await readJson(req)),actor,!!aiAvailable());
-        if(!data)throw missing();return result(200,data);
+        if(req.method==='GET'){
+          const data=await store.settings(id,scope);
+          if(!data)throw missing();return result(200,data);
+        }
+        const fields=settingsFields(await readJson(req));
+        const data=await store.patchSettings(id,scope,fields,actor,!!aiAvailable());
+        if(!data)throw missing();
+        // Settings reactivation: ai_enabled:true answers recent pending
+        // conversations (bounded, idempotent claim) instead of waiting for
+        // each customer to write again. Additive field; generation is
+        // queued, message.sent webhooks confirm each answer.
+        if(fields.ai_enabled===true&&typeof runtime?.resumePendingForBot==='function'){
+          const pending=await runtime.resumePendingForBot(id,{reason:'settings',limit:20,minAgeMs:0})
+            .catch(()=>({status:'unavailable',scanned:0,queued:0}));
+          return result(200,{...data,pending_replies:{status:pending.status,scanned:pending.scanned,queued:pending.queued}});
+        }
+        return result(200,data);
       }
       if(resource==='bots'&&sub==='accounts'&&parts.length===3){
         method(req,res,['GET','POST']);requireScope(key,'accounts:'+(req.method==='GET'?'read':'write'));
@@ -442,7 +472,23 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         const phone=normalizePhone(decodePart(extra));
         await limitBotDestination(id);
         if(req.method==='GET')return result(200,await store.getConversationAi(id,scope,phone));
-        return result(200,await store.setConversationAi(id,scope,phone,conversationAiFields(await readJson(req)),actor));
+        const fields=conversationAiFields(await readJson(req));
+        const data=await store.setConversationAi(id,scope,phone,fields,actor);
+        return result(200,await withPendingReply(id,phone,fields,data));
+      }
+      if(resource==='instances'&&sub==='conversations'&&parts.length===6&&parts[4]==='ai'&&parts[5]==='resume'){
+        // Idempotent reactivate+answer-pending action for the CRM 10-minute
+        // timer (and agents): same state write as PATCH ai_enabled:true,
+        // safe to retry — the pending batch is claimed atomically, so a
+        // retry (or racing the engine tick) never answers twice.
+        method(req,res,['POST']);query(url);
+        requireAnyScope(key,['settings:write','messages:write']);
+        const phone=normalizePhone(decodePart(extra));
+        await limitBotDestination(id);
+        const raw=Number(req.headers['content-length']||0)>0?await readJson(req):{};
+        const fields=conversationAiResumeFields(raw);
+        const data=await store.setConversationAi(id,scope,phone,fields,actor);
+        return result(200,await withPendingReply(id,phone,fields,data));
       }
       if(resource==='instances'&&sub==='webhook'&&parts.length===3){
         method(req,res,['GET','PUT','DELETE']);

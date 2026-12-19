@@ -1551,7 +1551,7 @@
       },
       "patch": {
         "summary": "Pausar/activar IA de una conversación (atención humana)",
-        "description": "Permiso: settings:write o messages:write. ai_enabled:false pausa la IA solo en esta conversación (entrantes se guardan y llegan por webhook, la IA y los followups no responden, el humano envía por POST messages); paused_until opcional (ISO futuro, máx. 30 días; null/ausente = indefinido). ai_enabled:true reactiva. Es el mismo estado manual del panel. Pausar antes de responder como humano evita doble respuesta.",
+        "description": "Permiso: settings:write o messages:write. ai_enabled:false pausa la IA solo en esta conversación (entrantes se guardan y llegan por webhook, la IA y los followups no responden, el humano envía por POST messages); paused_until opcional (ISO futuro, máx. 30 días; null/ausente = indefinido). ai_enabled:true reactiva y atiende el mensaje pendiente del cliente (pending_reply en la respuesta; answer_pending:false = solo flag; reason opcional manual|timeout_10min|pause_expired|settings), pudiendo transferir a la misma u otra área activa creada en la empresa (>=65%, nombrando agente+área informados). Es el mismo estado manual del panel. Pausar antes de responder como humano evita doble respuesta.",
         "parameters": [
           {
             "name": "id",
@@ -1579,6 +1579,74 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ConversationAiPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ConversationAi"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/instances/{id}/conversations/{phone}/ai/resume": {
+      "post": {
+        "summary": "Reactivar IA y atender el mensaje pendiente (idempotente)",
+        "description": "Permiso: settings:write o messages:write. Acción para el timer de 10 minutos del CRM y agentes: equivale a PATCH ai_enabled:true atendiendo el pendiente; segura de reintentar (reclamo atómico, nunca responde dos veces). Cuerpo opcional {reason,answer_pending}; vacío = reactivación manual. Si el cliente espera >10 minutos sin respuesta, el motor KNJ también reactiva solo; ambas vías atienden una sola vez.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          },
+          {
+            "name": "phone",
+            "in": "path",
+            "required": true,
+            "description": "Teléfono real con código de país (8-15 dígitos). No usar dígitos de un @lid.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\+?[0-9]{8,15}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConversationAiResume"
               }
             }
           }
@@ -2195,6 +2263,27 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "pending_replies": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Solo al reactivar ai_enabled:true: escaneo acotado de pendientes recientes atendidos.",
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "scanned": {
+                "type": "integer"
+              },
+              "queued": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "scanned",
+              "queued"
+            ]
           }
         }
       },
@@ -2861,6 +2950,20 @@
             ],
             "format": "date-time",
             "description": "Solo con ai_enabled:false; futuro, máx. 30 días; null/ausente=indefinido."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "timeout_10min",
+              "pause_expired",
+              "settings"
+            ],
+            "description": "Solo con ai_enabled:true; quién reactiva (agente, timer 10 min del CRM, pausa vencida, settings)."
+          },
+          "answer_pending": {
+            "type": "boolean",
+            "description": "Solo con ai_enabled:true; por defecto true atiende el mensaje pendiente, false solo cambia el flag."
           }
         }
       },
@@ -2931,6 +3034,60 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "pending_reply": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Resultado de atender el mensaje pendiente al reactivar (solo en reactivaciones).",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "no_pending",
+                  "disconnected",
+                  "bot_disabled",
+                  "inactive",
+                  "unavailable",
+                  "busy",
+                  "error",
+                  "answered",
+                  "still_paused",
+                  "opted_out",
+                  "invalid_contact",
+                  "changed",
+                  "quota",
+                  "gateway_disabled",
+                  "subscription",
+                  "skipped"
+                ]
+              },
+              "answered": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "timeout_10min",
+                  "pause_expired",
+                  "settings"
+                ]
+              },
+              "pending_message_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "duplicate": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "status",
+              "answered"
+            ]
           }
         }
       },
@@ -3132,6 +3289,26 @@
           },
           "secret_set": {
             "type": "boolean"
+          }
+        }
+      },
+      "ConversationAiResume": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "timeout_10min",
+              "pause_expired",
+              "settings"
+            ],
+            "description": "Solo con ai_enabled:true; quién reactiva (agente, timer 10 min del CRM, pausa vencida, settings)."
+          },
+          "answer_pending": {
+            "type": "boolean",
+            "description": "Solo con ai_enabled:true; por defecto true atiende el mensaje pendiente, false solo cambia el flag."
           }
         }
       }

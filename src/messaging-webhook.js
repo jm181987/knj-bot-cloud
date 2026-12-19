@@ -106,13 +106,38 @@ export function pausedUntil(value,now=Date.now()){
   return new Date(time).toISOString();
 }
 
-// PATCH .../conversations/{phone}/ai body: {ai_enabled:boolean,paused_until?}
+// PATCH .../conversations/{phone}/ai body: {ai_enabled:boolean,paused_until?,
+// reason?,answer_pending?}. Reactivating (ai_enabled:true) answers the
+// customer's pending message by default (global reactivation rule); reason
+// records who reactivated ('manual' agent, 'timeout_10min' CRM timer,
+// 'pause_expired', 'settings') and answer_pending:false opts out of the
+// immediate pending reply (flag only, next incoming still gets the AI).
+export const aiResumeReasons=Object.freeze(['manual','timeout_10min','pause_expired','settings']);
 export function conversationAiFields(v,now=Date.now()){
-  object(v,['ai_enabled','paused_until']);
+  object(v,['ai_enabled','paused_until','reason','answer_pending']);
   if(typeof v.ai_enabled!=='boolean')throw invalid('Campo inválido: ai_enabled.');
   if(v.ai_enabled&&Object.hasOwn(v,'paused_until')&&v.paused_until!==null)
     throw invalid('paused_until solo aplica con ai_enabled: false.');
-  return {ai_enabled:v.ai_enabled,paused_until:v.ai_enabled?null:pausedUntil(v.paused_until,now)};
+  if(Object.hasOwn(v,'reason')&&(!v.ai_enabled||!aiResumeReasons.includes(v.reason)))
+    throw invalid('Campo inválido: reason.');
+  if(Object.hasOwn(v,'answer_pending')&&(!v.ai_enabled||typeof v.answer_pending!=='boolean'))
+    throw invalid('Campo inválido: answer_pending.');
+  return {ai_enabled:v.ai_enabled,paused_until:v.ai_enabled?null:pausedUntil(v.paused_until,now),
+    ...(Object.hasOwn(v,'reason')?{reason:v.reason}:{}),
+    ...(Object.hasOwn(v,'answer_pending')?{answer_pending:v.answer_pending}:{})};
+}
+// POST .../conversations/{phone}/ai/resume body: {reason?,answer_pending?}
+// (both optional; empty body = manual reactivation answering the pending).
+export function conversationAiResumeFields(v){
+  if(v===undefined||v===null)v={};
+  object(v,['reason','answer_pending'],{empty:true});
+  if(Object.hasOwn(v,'reason')&&!aiResumeReasons.includes(v.reason))
+    throw invalid('Campo inválido: reason.');
+  if(Object.hasOwn(v,'answer_pending')&&typeof v.answer_pending!=='boolean')
+    throw invalid('Campo inválido: answer_pending.');
+  return {ai_enabled:true,paused_until:null,
+    ...(Object.hasOwn(v,'reason')?{reason:v.reason}:{}),
+    ...(Object.hasOwn(v,'answer_pending')?{answer_pending:v.answer_pending}:{})};
 }
 
 export function messageFields(v){

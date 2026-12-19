@@ -198,7 +198,7 @@ export function createManagementStore(pool){
       for(const contact of contacts)
         await q.query("INSERT INTO public.knj_runtime_chat_modes(bot_id,contact,manual,paused_until,updated_at,updated_by) VALUES($1,$2,$3,$4,now(),$5) ON CONFLICT(bot_id,contact) DO UPDATE SET manual=excluded.manual,paused_until=excluded.paused_until,updated_at=now(),updated_by=excluded.updated_by",
           [id,contact,!fields.ai_enabled,fields.ai_enabled?null:fields.paused_until,'api:'+actor]);
-      await audit(q,actor,fields.ai_enabled?'conversation.ai.resume':'conversation.ai.pause',auditTarget(b.company_id,id));
+      await audit(q,actor,fields.ai_enabled?'conversation.ai.resume':'conversation.ai.pause',auditTarget(b.company_id,id,fields.reason?'reason:'+fields.reason:undefined));
       return conversationAiResult(id,phone,await conversationAiRow(q,id,phone));
     });
   },

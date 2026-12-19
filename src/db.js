@@ -9,6 +9,7 @@ import {canonicalJid} from './identity.js';
 import {searchRuntimeMessages} from './chat-search.js';
 import {starredMessages,pinnedMessage,applyMessageMark} from './message-marks.js';
 import {databasePoolMax} from './pool-config.js';
+import {PENDING_REPLY_STATUSES,AI_REACTIVATION_TIMEOUT_MS,AI_REACTIVATION_AUTO_MAX_AGE_MS} from './ai-reactivation.js';
 import pg from 'pg';
 const {Pool}=pg;
 async function mergeProfiles(c,alias,pn){
@@ -358,6 +359,92 @@ export function createDatabase(url=process.env.DATABASE_URL){
       const contacts=[...new Set([contact,alias?.lid,alias?.pn].filter(Boolean))];
       for(const target of contacts)
         await pool.query("INSERT INTO public.knj_runtime_chat_modes(bot_id,contact,manual,paused_until,updated_at,updated_by) VALUES($1,$2,$3,$4,now(),$5) ON CONFLICT(bot_id,contact) DO UPDATE SET manual=excluded.manual,paused_until=excluded.paused_until,updated_at=now(),updated_by=excluded.updated_by",[id,target,manual,manual?pausedUntil:null,updatedBy]);
+    },
+    // AI reactivation: atomically claim the pending trailing incoming batch
+    // of one person (all their identities: phone JID + LID) so exactly one
+    // caller answers it, however many surfaces reactivate at once (agent in
+    // the CRM, the CRM 10-minute timer, the engine tick, another process).
+    // Pending = incoming after the last outgoing of any origin, suppressed
+    // by pause/disabled/busy (see ai-reactivation.js); the claim flips
+    // reply_status to 'queued' in the same statement that selects it, and a
+    // batch already queued/processing/sent is never claimed again. Bare
+    // media placeholders without caption/transcript are not claimable text.
+    // Returns claimed rows oldest-first (max 8), [] when nothing is pending.
+    async runtimeClaimPendingReply(id,contacts,{includeErrors=false}={}){
+      const list=[...new Set((Array.isArray(contacts)?contacts:[contacts]).filter(c=>typeof c==='string'&&c))];
+      if(!list.length)return [];
+      const {rows}=await pool.query(`
+        WITH thread AS (
+          SELECT * FROM public.knj_runtime_messages
+          WHERE bot_id=$1 AND contact=ANY($2::text[]) AND wa_revoked_at IS NULL
+        ), bounds AS (
+          SELECT coalesce(max(id) FILTER (WHERE direction='out'),0) AS last_out FROM thread
+        ), trailing AS (
+          SELECT t.* FROM thread t,bounds b WHERE t.direction='in' AND t.id>b.last_out
+        ), claimable AS (
+          SELECT * FROM trailing
+          WHERE (reply_status=ANY($3::text[]) OR ($4::boolean AND reply_status LIKE 'error%'))
+            AND (coalesce(nullif(btrim(body),''),'') NOT IN ('','[Imagen]','[Audio]','[Video]','[Documento]','[Sticker]','[image]','[audio]','[video]','[document]','[media]')
+             OR coalesce(nullif(btrim(interpretation),''),'')<>'')
+        )
+        UPDATE public.knj_runtime_messages m SET reply_status='queued'
+        WHERE m.bot_id=$1
+          -- Direct eligibility on the updated row: under READ COMMITTED a
+          -- concurrent claim blocks on the row lock and then re-checks this
+          -- predicate against the new 'queued' version, so it claims nothing.
+          AND (m.reply_status=ANY($3::text[]) OR ($4::boolean AND m.reply_status LIKE 'error%'))
+          AND m.id IN (
+          SELECT id FROM claimable
+          WHERE NOT EXISTS (SELECT 1 FROM trailing WHERE reply_status IN ('queued','processing','sent'))
+            AND (SELECT max(id) FROM claimable)=(SELECT max(id) FROM trailing)
+          ORDER BY id DESC LIMIT 8
+        )
+        RETURNING m.id,m.contact,m.external_id,m.body,m.interpretation,m.created_at,m.reply_status`,
+        [id,list,includeErrors?[...PENDING_REPLY_STATUSES,'quota']:PENDING_REPLY_STATUSES,includeErrors]);
+      return rows.sort((a,b)=>Number(a.id)-Number(b.id));
+    },
+    // Automatic reactivation scan for one bot (engine tick): conversations
+    // whose customer has waited >10 minutes with no outgoing reply (or whose
+    // timed pause already expired), capped by age so a deploy/outage never
+    // blasts stale chats. Returns one row per stored contact with the
+    // reason; the engine re-checks manual/allowed/connected and claims
+    // atomically before answering, so a CRM timer racing this scan still
+    // answers exactly once. Bounded LIMIT keeps the 10s tick cheap.
+    async runtimeResumeCandidates(id,{limit=5,minAgeMs=null}={}){
+      const cap=Math.min(20,Math.max(1,Number(limit)||5));
+      const {rows}=await pool.query(`
+        WITH latest AS (
+          SELECT DISTINCT ON (contact) contact,id,direction,created_at,reply_status
+          FROM public.knj_runtime_messages
+          WHERE bot_id=$1 AND wa_revoked_at IS NULL
+            AND (contact LIKE '%@s.whatsapp.net' OR contact LIKE '%@lid')
+          ORDER BY contact,id DESC
+        ), modes AS (
+          SELECT contact,manual,paused_until,updated_at,
+            row_number() OVER (PARTITION BY contact ORDER BY updated_at DESC,manual ASC) AS rn
+          FROM public.knj_runtime_chat_modes WHERE bot_id=$1
+        )
+        SELECT l.contact,l.id AS pending_id,l.created_at AS pending_since,
+          CASE WHEN coalesce(m.manual,false) AND m.paused_until IS NOT NULL AND m.paused_until<=now()
+               THEN 'pause_expired' ELSE 'timeout_10min' END AS reason
+        FROM latest l
+        LEFT JOIN modes m ON m.rn=1 AND (m.contact=l.contact
+          OR m.contact=(SELECT pn FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND lid=l.contact)
+          OR m.contact=(SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=l.contact))
+        WHERE l.direction='in' AND l.reply_status=ANY($2::text[])
+          AND l.created_at>now()-($3::bigint||' milliseconds')::interval
+          AND (
+            ($4::bigint IS NOT NULL AND l.created_at<=now()-($4::bigint||' milliseconds')::interval)
+            OR ($4::bigint IS NULL AND (
+              l.created_at<=now()-($5::bigint||' milliseconds')::interval
+              OR (coalesce(m.manual,false) AND m.paused_until IS NOT NULL AND m.paused_until<=now())
+            ))
+          )
+        ORDER BY l.created_at ASC LIMIT $6`,
+        [id,PENDING_REPLY_STATUSES,AI_REACTIVATION_AUTO_MAX_AGE_MS,
+         minAgeMs===null?null:Math.max(0,Number(minAgeMs)||0),
+         AI_REACTIVATION_TIMEOUT_MS,cap]);
+      return rows;
     },
     async runtimeContactAliasSave(id,lid,pn){if(!/^\d+@lid$/.test(lid||'')||!/^\d+@s\.whatsapp\.net$/.test(pn||''))return;await pool.query("INSERT INTO public.knj_runtime_contact_aliases(bot_id,lid,pn) VALUES($1,$2,$3) ON CONFLICT(bot_id,lid) DO UPDATE SET pn=excluded.pn,updated_at=now() WHERE knj_runtime_contact_aliases.pn=excluded.pn",[id,lid,pn])},
     async runtimeContactAlias(id,contact){const r=(await pool.query("SELECT lid,pn FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND (lid=$2 OR pn=$2) LIMIT 1",[id,contact])).rows[0];return r||null},
