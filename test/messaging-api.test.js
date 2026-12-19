@@ -82,7 +82,10 @@ function fixture(){
  const runtime={
   ready:()=>true,
   view:id=>({status:id==='30'?'pairing':'connected',qr:null,configured:true}),
-  sendApi:async(id,contactJid,payload)=>{sent.push([id,contactJid,payload]);return {id:'SENT1',created_at:'2026-12-18T10:04:00.000Z'}}
+  sendApi:async(id,contactJid,payload)=>{sent.push([id,contactJid,payload]);return {id:'SENT1',created_at:'2026-12-18T10:04:00.000Z'}},
+  profilePhoto:async(id,contactJid,size)=>{sent.push(['profile-photo',id,contactJid,size]);
+   return contactJid==='59894920949@s.whatsapp.net'||contactJid==='123456@lid'
+    ?{content:Buffer.from([0xff,0xd8,0xff,0xd9]),mime:'image/jpeg'}:null}
  };
  return {store,runtime,bots,webhooks,sent,audit,aiStates};
 }
@@ -97,7 +100,11 @@ async function system(t){
   const r=await fetch('http://127.0.0.1:'+server.address().port+path,{method,headers:{Authorization:'Bearer '+token,...(body!==undefined?{'Content-Type':'application/json'}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
   return {status:r.status,body:await r.json()};
  };
- return {...f,call};
+ const callRaw=async(path,{method='GET',token=globalToken}={})=>{
+  const r=await fetch('http://127.0.0.1:'+server.address().port+path,{method,headers:{Authorization:'Bearer '+token}});
+  return {status:r.status,headers:r.headers,body:Buffer.from(await r.arrayBuffer())};
+ };
+ return {...f,call,callRaw};
 }
 
 test('status mapping and phone/url validation units',()=>{
@@ -431,4 +438,25 @@ test('sender identity distinguishes customer, bot, human and unknown on every pa
  assert.equal(await dispatcher.dispatch('10','message.status',{id:'BOT1',contact:'59894920949',direction:'out',origin:'unknown',sender_type:'unknown',status:'read'}),true);
  assert.equal(seen[1].origin,'bot');assert.equal(seen[1].sender_type,'bot');assert.equal(seen[1].status,'read');
  assert.equal(seen[1].contact_name,'María');assert.equal(seen[1].sender_name,null);
+});
+
+test('profile photo: bytes, LID, scope, tenant isolation and 404 fallback',async t=>{
+ const f=await system(t);
+ const ok=await f.callRaw(base+'/instances/10/conversations/59894920949/profile-photo',{token:readToken});
+ assert.equal(ok.status,200);
+ assert.equal(ok.headers.get('content-type'),'image/jpeg');
+ assert.deepEqual([...ok.body],[0xff,0xd8,0xff,0xd9]);
+ const lid=await f.callRaw(base+'/instances/10/conversations/123456%40lid/profile-photo',{token:tenantToken});
+ assert.equal(lid.status,200);
+ assert.deepEqual(f.sent.filter(x=>x[0]==='profile-photo').map(x=>x[2]),
+  ['59894920949@s.whatsapp.net','123456@lid']);
+ // No photo / hidden by privacy: 404, CRM falls back to initials.
+ const none=await f.callRaw(base+'/instances/10/conversations/59811111111/profile-photo',{token:readToken});
+ assert.equal(none.status,404);
+ // Writer-only key has no messages:read.
+ const denied=await f.callRaw(base+'/instances/10/conversations/59894920949/profile-photo',{token:writerToken});
+ assert.equal(denied.status,403);
+ // Tenant key of company 2 cannot read company 1 instance photos.
+ const cross=await f.callRaw(base+'/instances/10/conversations/59894920949/profile-photo',{token:tenant2Token});
+ assert.equal(cross.status,404);
 });
