@@ -249,6 +249,37 @@ siempre `direction` (`in`/`out`), `from_me`, `origin`, `sender_type` y, cuando s
 `body`/`type`/`created_at`/`contact_name` pueden ser `null` y el origen
 `unknown`, nunca campos ausentes.
 
+
+### Agente responsable en la derivación (`routing.agent_name`/`agent_id`)
+
+Cuando la IA deriva/asigna a un sector, su respuesta al cliente nombra al
+agente responsable real y su área **solo si el CRM se lo informó antes al
+bot**; sin agente informado no inventa ningún nombre y confirma la
+derivación al sector/responsable asignado (nunca dice que no puede
+transferir). El CRM informa el responsable por área de cada instancia
+(multiempresa: el directorio es por bot/empresa, una clave de otra empresa
+no lo ve ni lo pisa) con el PATCH de ajustes existente (`settings:write`), y lo actualiza
+cuando cambia el responsable; `[]` lo limpia:
+
+```bash
+curl -sS -X PATCH "$BASE/bots/456/settings" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"conversation_settings":{"routing_agents":[{"area":"Bazar","agent_name":"Ana","agent_id":"42"}]}}'
+```
+
+- `routing_agents`: lista de `{area, agent_name, agent_id?}` (máx. 50,
+  un responsable por área; si se repite un área vale la primera). El
+  matching de área es insensible a mayúsculas y acentos
+  (`electronicos` = `Electrónicos`).
+- Con agente informado para el área derivada, la respuesta dice
+  exactamente, por ejemplo: «Te derivo con Ana, de Bazar, que continúa tu
+  atención.» y el webhook `message.sent` trae
+  `routing:{"area":"Bazar","confidence":0.95,"agent_name":"Ana","agent_id":"42"}`.
+- Sin agente informado para esa área, `routing` trae solo
+  `{area,confidence}` (sin `agent_name`/`agent_id`) y la respuesta
+  confirma el sector sin nombre. Un agente informado para otra área
+  nunca se usa para una derivación distinta.
+
 Cabeceras: `X-KNJ-Event: message.received` y
 `X-KNJ-Signature: sha256=<HMAC_SHA256(secret, cuerpo_crudo)>` en hex.
 Verifica la firma sobre el **cuerpo crudo exacto** recibido, antes de parsear

@@ -50,7 +50,7 @@ export function normalizeWebhookMessage(event,message={}){
   return {...m,
     contact:m.contact??m.phone??null,phone:m.phone??null,jid:m.jid??null,lid:m.lid??null,
     contact_name:m.contact_name??null,...identity,
-    body:m.body??null,type:m.type??null,media:m.media??null,...(m.routing&&typeof m.routing==='object'&&typeof m.routing.area==='string'?{routing:{area:m.routing.area.slice(0,60),confidence:m.routing.confidence===null||m.routing.confidence===undefined?null:Number.isFinite(Number(m.routing.confidence))?Number(m.routing.confidence):null}}:{}),
+    body:m.body??null,type:m.type??null,media:m.media??null,...(m.routing&&typeof m.routing==='object'&&typeof m.routing.area==='string'?{routing:{area:m.routing.area.slice(0,60),confidence:m.routing.confidence===null||m.routing.confidence===undefined?null:Number.isFinite(Number(m.routing.confidence))?Number(m.routing.confidence):null,...(typeof m.routing.agent_name==='string'&&m.routing.agent_name.trim()?{agent_name:m.routing.agent_name.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,80)}:{}),...((typeof m.routing.agent_id==='string'&&m.routing.agent_id.trim())||Number.isSafeInteger(m.routing.agent_id)?{agent_id:String(m.routing.agent_id).trim().slice(0,64)}:{})}}:{}),
     status:m.status??(direction==='in'?'received':'sent'),created_at:m.created_at??null};
 }
 

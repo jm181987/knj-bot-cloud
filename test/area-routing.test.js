@@ -57,3 +57,69 @@ test('sector named by the bot wins over generic incoming keyword area', async ()
   assert.deepEqual(normalizeWebhookMessage('message.sent',{body:'sector de Bazar',routing}).routing,
     {area:'Bazar',confidence:0.95});
 });
+
+test('CRM-informed agent is named with its area; without one no name is invented', async () => {
+  const {resolveReplyRouting,detectNamedAreaRouting,ensureAreaTransferReply,AREA_TRANSFER_INSTRUCTION} = await import('../src/area-routing.js');
+  const agents=[{area:'Bazar',agent_name:'Ana',agent_id:'42'},{area:'Electrónicos',agent_name:'Luis'}];
+  // Exact customer-facing form, agent + area, routing carries the contract.
+  const routing=resolveReplyRouting('Eso corresponde al sector de Bazar.','quiero el precio para comprar',agents);
+  assert.deepEqual(routing,{area:'Bazar',confidence:0.95,agent_name:'Ana',agent_id:'42'});
+  assert.equal(ensureAreaTransferReply('Eso corresponde al sector de Bazar.',routing),
+    'Eso corresponde al sector de Bazar. Te derivo con Ana, de Bazar, que continúa tu atención.');
+  assert.deepEqual(normalizeWebhookMessage('message.sent',{body:'x',routing}).routing,routing);
+  // The named-agent sentence itself still routes to Bazar, never to "Ana".
+  assert.deepEqual(detectNamedAreaRouting('Te derivo con Ana, de Bazar, que continúa tu atención.'),
+    {area:'Bazar',confidence:0.95});
+  // Already named: no duplicate confirmation.
+  const named='Te derivo con Ana, de Bazar, que continúa tu atención.';
+  assert.equal(ensureAreaTransferReply(named,routing),named);
+  // Generic confirmation already present is upgraded to the named one.
+  assert.equal(ensureAreaTransferReply('Te derivo al sector de Bazar para que continúe tu atención el responsable asignado.',routing),named);
+  // No agent informed for the area: sector confirmation, no invented name,
+  // and a transfer denial is still removed.
+  const noAgent=resolveReplyRouting('Eso corresponde al sector de Perfumería. No puedo transferir.','hola',agents);
+  assert.deepEqual(noAgent,{area:'Perfumería',confidence:0.95});
+  const generic=ensureAreaTransferReply('Eso corresponde al sector de Perfumería. No puedo transferir.',noAgent);
+  assert.match(generic,/Te derivo al sector de Perfumería para que continúe tu atención el responsable asignado\./);
+  assert.doesNotMatch(generic,/Ana|no puedo transferir/i);
+  assert.deepEqual(normalizeWebhookMessage('message.sent',{body:'x',routing:noAgent}).routing,noAgent);
+  // Agent informed for another area is never borrowed; matching is
+  // case/accent-insensitive for the informed area itself.
+  assert.deepEqual(resolveReplyRouting('Claro.','quiero una TV',[{area:'electronicos',agent_name:'Luis',agent_id:7}]),
+    {area:'Electrónicos',confidence:0.92,agent_name:'Luis',agent_id:'7'});
+  // Generic keyword area with an informed agent: assignment is known, so
+  // the reply names the agent; without one it stays silent as before.
+  const ventas=resolveReplyRouting('Claro, te ayudo.','quiero el precio',[{area:'Ventas',agent_name:'Marta'}]);
+  assert.deepEqual(ventas,{area:'Ventas',confidence:0.86,agent_name:'Marta'});
+  assert.match(ensureAreaTransferReply('Claro, te ayudo.',ventas),/Te derivo con Marta, de Ventas, que continúa tu atención\./);
+  assert.equal(ensureAreaTransferReply('Claro, te ayudo.',{area:'Ventas',confidence:0.86}),'Claro, te ayudo.');
+  // Prompt contract: name only if informed, never invent, never deny transfer.
+  assert.match(AREA_TRANSFER_INSTRUCTION,/Nunca inventes el nombre de un agente/);
+  assert.match(AREA_TRANSFER_INSTRUCTION,/Te derivo con \[nombre informado\], de \[área\]/);
+  assert.match(tenantPrompt({prompt:'x'}),/Nunca inventes el nombre de un agente/);
+});
+
+test('CRM informs routing_agents per bot via settings; malformed directory is rejected', async () => {
+  const {settingsFields} = await import('../src/management-api-validation.js');
+  const {enhancementSettings} = await import('../src/conversation-enhancements.js');
+  const {tenantTextReply} = await import('../src/tenant-reply.js');
+  const fields=settingsFields({conversation_settings:{routing_agents:[{area:' Bazar ',agent_name:' Ana ',agent_id:42}]}});
+  assert.deepEqual(fields.conversation_settings.routing_agents,[{area:'Bazar',agent_name:'Ana',agent_id:'42'}]);
+  assert.deepEqual(enhancementSettings({routing_agents:fields.conversation_settings.routing_agents}).routing_agents,
+    [{area:'Bazar',agent_name:'Ana',agent_id:'42'}]);
+  assert.deepEqual(enhancementSettings({routing_agents:[]}).routing_agents,[]);
+  assert.equal('routing_agents' in enhancementSettings(),false);
+  assert.throws(()=>settingsFields({conversation_settings:{routing_agents:[{area:'Bazar'}]}}));
+  assert.throws(()=>settingsFields({conversation_settings:{routing_agents:'Ana'}}));
+  assert.throws(()=>enhancementSettings({routing_agents:[{area:'Bazar',agent_name:'Ana',extra:1}]}));
+  // End to end in the shared reply path (multiempresa: directory comes
+  // from this bot's own config; another bot without it names nobody).
+  const db={tenantRules:async()=>[],runtimeReserve:async()=>true,tenantKnowledge:async()=>''};
+  const studio={view:()=>({enabled:true,hasKey:true}),replyFor:async()=>'Eso corresponde al sector de Bazar.'};
+  const withAgent=await tenantTextReply({db,id:'7',cfg:{prompt:'x',conversation_settings:{routing_agents:[{area:'Bazar',agent_name:'Ana',agent_id:'42'}]}},body:'precio?',studio});
+  assert.match(withAgent.answer,/Te derivo con Ana, de Bazar, que continúa tu atención\./);
+  assert.deepEqual(withAgent.routing,{area:'Bazar',confidence:0.95,agent_name:'Ana',agent_id:'42'});
+  const without=await tenantTextReply({db,id:'8',cfg:{prompt:'x',conversation_settings:{}},body:'precio?',studio});
+  assert.doesNotMatch(without.answer,/Ana/);
+  assert.deepEqual(without.routing,{area:'Bazar',confidence:0.95});
+});
