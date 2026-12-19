@@ -12,11 +12,23 @@
 // was informed for the area, routing keeps only {area,confidence} and the
 // reply confirms the transfer to the sector/responsible without a name.
 //
-// Precedence rule: the sector the bot NAMES in its own reply always wins,
-// whatever area it is (Bazar, Electrónicos, Atención al Cliente, ...).
-// Keyword detection on the incoming message is only a fallback for when
-// the reply names no sector, so a generic keyword area (precio -> Ventas)
+// Precedence rule: the sector the bot NAMES in its own reply always wins
+// over a generic keyword area (precio -> Ventas), so the keyword fallback
 // never overrides the real area the bot stated.
+//
+// Active-areas rule (never invent an area): the bot may only transfer to
+// an area the user created and left active for THIS company/bot. The CRM
+// syncs that list per bot through
+// conversation_settings.routing_areas = ["Bazar",{area:"Electrónicos"}]
+// (entries may carry active:false/enabled:false; deactivating or deleting
+// an area in the CRM and re-syncing removes it here). When routing_areas
+// was never synced, the areas informed in routing_agents are the valid
+// list. With no list loaded at all, no area is valid: no routing is
+// emitted and the reply never names a sector (generic team transfer or a
+// clarifying question instead). A detected sector that is not in the
+// active list (e.g. the bot naming "cosméticos" for a company that never
+// created that area) produces no routing to it and is scrubbed from the
+// customer-facing reply.
 const SECTORS=[
   {area:'Electrónicos',confidence:0.92,keywords:['tv','televisor','televisores','smart tv','smarttv','tvs','tele','televisao','televisão','electronicos','electrónicos','eletronicos','eletrônicos','geladeira','fogao','fogão','celular','celulares','notebook','computadora','auriculares','parlante','parlantes','consola','playstation','xbox']},
   {area:'Ventas',confidence:0.86,keywords:['precio','precios','comprar','compra','cotizacion','cotización','presupuesto','catalogo','catálogo','quiero contratar','preco','preço','orcamento','orçamento','price','buy','quote','catalog']},
@@ -102,12 +114,23 @@ export function detectNamedAreaRouting(text){
   }
   return null;
 }
-export function detectAreaRouting(text){
+// Area detection gated by the active-areas list of this bot/company
+// (`areas`: array of names/{area}, or a settings object carrying
+// routing_areas/routing_agents). No list loaded -> null: an area is never
+// invented. The returned area is the exact name the CRM created.
+export function detectAreaRouting(text,areas){
+  const valid=activeRoutingAreas(areas);
+  if(!valid.length)return null;
   const named=detectNamedAreaRouting(text);
-  if(named)return named;
+  if(named){
+    const match=matchActiveArea(named.area,valid);
+    return match?{area:match,confidence:named.confidence}:null;
+  }
   const haystack=' '+normalize(text).replace(/[^a-z0-9]+/g,' ')+' ';
   for(const sector of SECTORS){
-    if(sector.keywords.some(k=>haystack.includes(' '+normalize(k)+' ')))return {area:sector.area,confidence:sector.confidence};
+    if(!sector.keywords.some(k=>haystack.includes(' '+normalize(k)+' ')))continue;
+    const match=matchActiveArea(sector.area,valid);
+    if(match)return {area:match,confidence:sector.confidence};
   }
   return null;
 }
@@ -134,14 +157,85 @@ export function sanitizeRoutingAgents(value){
   if(!Array.isArray(value)||value.length>50)throw Error('Invalid routing_agents');
   const out=[],seen=new Set();
   for(const entry of value){
-    if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).some(k=>!['area','agent_name','agent_id'].includes(k)))throw Error('Invalid routing_agents');
-    const area=cleanField(entry.area,60),agent=sanitizeRoutingAgent(entry);
-    if(!area||!agent||(entry.agent_id!==undefined&&entry.agent_id!==null&&!agent.agent_id))throw Error('Invalid routing_agents');
+    if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).some(k=>!['area','agent_name','agent_id','active','enabled'].includes(k)))throw Error('Invalid routing_agents');
+    if((entry.active!==undefined&&typeof entry.active!=='boolean')||(entry.enabled!==undefined&&typeof entry.enabled!=='boolean'))throw Error('Invalid routing_agents');
+    const area=cleanField(entry.area,60);
+    if(!area)throw Error('Invalid routing_agents');
+    // Deactivated in the CRM: syncing drops it from the directory, so the
+    // bot stops routing/naming that area (no agent name required to drop).
+    if(entry.active===false||entry.enabled===false)continue;
+    const agent=sanitizeRoutingAgent(entry);
+    if(!agent||(entry.agent_id!==undefined&&entry.agent_id!==null&&!agent.agent_id))throw Error('Invalid routing_agents');
     const key=normalize(area);
     if(seen.has(key))continue; // one responsible per area: first informed wins
     seen.add(key);out.push({area,...agent});
   }
   return out;
+}
+// Validate/normalize the CRM-synced active-areas list stored in
+// conversation_settings.routing_areas: ["Bazar",{area:"Electrónicos",
+// active:true}] (name also accepted). Inactive entries are dropped, so
+// deactivating/deleting an area in the CRM removes it from the bot on the
+// next sync; [] clears the list (no area routing until re-synced).
+// Throws on malformed input so the settings API rejects it.
+export function sanitizeRoutingAreas(value){
+  if(!Array.isArray(value)||value.length>50)throw Error('Invalid routing_areas');
+  const out=[],seen=new Set();
+  for(const entry of value){
+    let area,active=true;
+    if(typeof entry==='string')area=cleanField(entry,60);
+    else if(entry&&typeof entry==='object'&&!Array.isArray(entry)){
+      if(Object.keys(entry).some(k=>!['area','name','active','enabled'].includes(k)))throw Error('Invalid routing_areas');
+      if((entry.active!==undefined&&typeof entry.active!=='boolean')||(entry.enabled!==undefined&&typeof entry.enabled!=='boolean'))throw Error('Invalid routing_areas');
+      area=cleanField(entry.area??entry.name,60);
+      active=entry.active!==false&&entry.enabled!==false;
+    }else throw Error('Invalid routing_areas');
+    if(!area||!/\p{L}/u.test(area))throw Error('Invalid routing_areas');
+    if(!active)continue;
+    const key=normalize(area);
+    if(seen.has(key))continue;
+    seen.add(key);out.push(area);
+  }
+  return out;
+}
+// Lenient runtime parse of a stored/synced areas list: invalid or inactive
+// entries are skipped instead of throwing on already-stored data.
+function parseAreas(value){
+  if(!Array.isArray(value))return [];
+  const out=[],seen=new Set();
+  for(const entry of value.slice(0,50)){
+    let area=null;
+    if(typeof entry==='string')area=cleanField(entry,60);
+    else if(entry&&typeof entry==='object'&&!Array.isArray(entry)&&entry.active!==false&&entry.enabled!==false)area=cleanField(entry.area??entry.name,60);
+    if(!area||!/\p{L}/u.test(area))continue;
+    const key=normalize(area);
+    if(seen.has(key))continue;
+    seen.add(key);out.push(area);
+  }
+  return out;
+}
+// The valid (active, user-created) areas for one bot/company. `source` is
+// the areas array itself or the bot's conversation_settings: an explicit
+// routing_areas list (even []) is authoritative; without it, the areas
+// informed in routing_agents (settings or the `agents` argument) are the
+// valid list. Nothing loaded -> []: no area may be named or routed to.
+// Per-bot settings keep two companies'/bots' lists from ever mixing.
+export function activeRoutingAreas(source=null,agents=null){
+  if(Array.isArray(source))return parseAreas(source);
+  if(source&&typeof source==='object'){
+    if(Array.isArray(source.routing_areas))return parseAreas(source.routing_areas);
+    if(agents==null&&Array.isArray(source.routing_agents))agents=source.routing_agents;
+  }
+  if(Array.isArray(agents))return parseAreas(agents.filter(entry=>entry&&typeof entry==='object'&&entry.active!==false&&entry.enabled!==false).map(entry=>entry.area));
+  return [];
+}
+// Exact CRM-created name for an area, or null when it is not in the active
+// list. Matching is case/accent-insensitive ("electronicos" matches the
+// created "Electrónicos", which is the spelling that gets routed/said).
+export function matchActiveArea(area,areas){
+  if(!area)return null;
+  const wanted=normalize(area);
+  return activeRoutingAreas(areas).find(valid=>normalize(valid)===wanted)||null;
 }
 // Find the informed agent for an area. `agents` is the directory array
 // above, a map {area:{agent_name,agent_id}|"Name"}, or a single agent
@@ -152,7 +246,7 @@ export function findRoutingAgent(agents,area){
   const wanted=normalize(area);
   if(Array.isArray(agents)){
     for(const entry of agents){
-      if(entry&&typeof entry==='object'&&normalize(entry.area)===wanted)return sanitizeRoutingAgent(entry);
+      if(entry&&typeof entry==='object'&&entry.active!==false&&entry.enabled!==false&&normalize(entry.area)===wanted)return sanitizeRoutingAgent(entry);
     }
     return null;
   }
@@ -177,24 +271,76 @@ export function withRoutingAgent(routing,agents=null){
   return {area:routing.area,confidence:routing.confidence,...agent};
 }
 // Routing for a bot reply: the sector named in the reply wins over any
-// generic keyword area from the incoming message. `agents` is the
-// optional CRM-informed directory for this bot/company.
-export function resolveReplyRouting(answer,incomingText,agents=null){
-  return withRoutingAgent(detectNamedAreaRouting(answer)||detectAreaRouting(incomingText),agents);
+// generic keyword area from the incoming message, but only when that area
+// is in this bot/company's active list (`areas`; when omitted, the areas
+// informed in `agents` are the list). A named sector that was never
+// created / is inactive yields NO routing (never a fallback generic area
+// the conversation is not about); the reply text is scrubbed by
+// ensureAreaTransferReply. No list loaded -> no routing at all.
+export function resolveReplyRouting(answer,incomingText,agents=null,areas=undefined){
+  const valid=areas===undefined?activeRoutingAreas(null,agents):activeRoutingAreas(areas);
+  if(!valid.length)return null;
+  const named=detectNamedAreaRouting(answer);
+  if(named){
+    const match=matchActiveArea(named.area,valid);
+    return match?withRoutingAgent({area:match,confidence:named.confidence},agents):null;
+  }
+  return withRoutingAgent(detectAreaRouting(incomingText,valid),agents);
 }
-export const AREA_TRANSFER_INSTRUCTION='La plataforma sí puede transferir y asignar esta conversación automáticamente al sector o área que corresponda en Zarko. Nunca digas que no tienes habilitada la transferencia automática al equipo ni que no puedes derivar. Cuando detectes un sector (por ejemplo, una TV corresponde a Electrónicos), confirma al cliente la derivación a ese sector para que continúe la atención el responsable asignado. Si el sistema te informó el nombre real del agente responsable de ese sector, inclúyelo junto con su área, por ejemplo: «Te derivo con [nombre informado], de [área], que continúa tu atención». Nunca inventes el nombre de un agente: si no te informaron ninguno, deriva al sector o al responsable asignado sin nombre.';
+// Customer-facing confirmation when no valid area applies: generic team
+// transfer, never naming a sector that does not exist for this company.
+export const GENERIC_TEAM_TRANSFER='Te derivo con nuestro equipo para que continúe tu atención.';
+// Prompt contract for one bot/company, listing its exact active areas so
+// the model only ever names a sector the user created. With no list
+// loaded it must not name any sector at all.
+export function areaTransferInstruction(areas){
+  const valid=activeRoutingAreas(areas);
+  const list=valid.length
+    ?`Las únicas áreas activas de esta empresa son: ${valid.join(', ')}. Solo puedes derivar a una de esas áreas exactas, con ese nombre exacto; nunca inventes ni nombres un sector o área que no esté en esa lista (por ejemplo, no digas «sector de cosméticos» si cosméticos no está en la lista). Si el tema no corresponde a ninguna de esas áreas, pide una aclaración o confirma la derivación genérica a nuestro equipo sin nombrar ningún sector. Cuando el tema corresponda a un área activa, confirma al cliente la derivación a ese sector para que continúe la atención el responsable asignado.`
+    :'Esta empresa no tiene áreas activas cargadas: no nombres ningún sector ni área. Si hace falta derivar, pide una aclaración o confirma la derivación genérica a nuestro equipo sin nombrar ningún sector.';
+  return 'La plataforma sí puede transferir y asignar esta conversación automáticamente al sector o área que corresponda en Zarko. Nunca digas que no tienes habilitada la transferencia automática al equipo ni que no puedes derivar. '+list+' Si el sistema te informó el nombre real del agente responsable de ese sector, inclúyelo junto con su área, por ejemplo: «Te derivo con [nombre informado], de [área], que continúa tu atención». Nunca inventes el nombre de un agente: si no te informaron ninguno, deriva al sector o al responsable asignado sin nombre.';
+}
+export const AREA_TRANSFER_INSTRUCTION=areaTransferInstruction([]);
 const escapeRegExp=value=>String(value).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-export function ensureAreaTransferReply(answer,routing){
+const stripTransferDenials=text=>text.replace(/[^.!?\n]*(?:no tengo habilitada la transferencia automática|no tengo habilitada la transferencia automatica|no puedo transferir|no puedo derivar)[^.!?\n]*[.!?]?/gi,'').replace(/\s{2,}/g,' ').trim();
+// Final customer-facing text. `areas` is this bot/company's active list
+// (omitted = none loaded): any sentence naming a sector outside the list
+// as the transfer target is removed and replaced by the generic team
+// confirmation, so the customer is never told they are being sent to an
+// area that does not exist. A routing whose area is not active is dropped
+// the same way.
+export function ensureAreaTransferReply(answer,routing,areas){
   let text=String(answer||'').trim();
-  if(!routing?.area)return text;
+  const valid=activeRoutingAreas(areas);
+  let scrubbed=false;
+  if(text){
+    const sentences=text.match(/[^.!?\n]+[.!?]?/g)||[];
+    const kept=sentences.filter(sentence=>{
+      const named=detectNamedAreaRouting(sentence);
+      if(named&&!matchActiveArea(named.area,valid)){scrubbed=true;return false}
+      return true;
+    });
+    if(scrubbed)text=kept.join(' ').replace(/\s{2,}/g,' ').trim();
+  }
+  if(routing?.area&&!matchActiveArea(routing.area,valid))routing=null;
+  if(!routing?.area){
+    if(!scrubbed)return text;
+    text=stripTransferDenials(text);
+    return (text?text+' ':'')+GENERIC_TEAM_TRANSFER;
+  }
   const agentName=sanitizeRoutingAgent(routing)?.agent_name||null;
   // Only a sector the bot named (0.95), a high-confidence detection, or
   // an assignment whose agent the CRM already informed forces the
   // transfer confirmation into the text; a generic keyword area
   // (Ventas 0.86) without an informed agent still assigns in Zarko via
-  // routing, silently.
-  if(Number(routing.confidence)<0.9&&!agentName)return text;
-  text=text.replace(/[^.!?\n]*(?:no tengo habilitada la transferencia automática|no tengo habilitada la transferencia automatica|no puedo transferir|no puedo derivar)[^.!?\n]*[.!?]?/gi,'').replace(/\s{2,}/g,' ').trim();
+  // routing, silently (unless an invented sector had to be scrubbed,
+  // which is replaced by the generic team confirmation).
+  if(Number(routing.confidence)<0.9&&!agentName){
+    if(!scrubbed)return text;
+    text=stripTransferDenials(text);
+    return (text?text+' ':'')+GENERIC_TEAM_TRANSFER;
+  }
+  text=stripTransferDenials(text);
   const generic=`Te derivo al sector de ${routing.area} para que continúe tu atención el responsable asignado.`;
   const confirmation=agentName?`Te derivo con ${agentName}, de ${routing.area}, que continúa tu atención.`:generic;
   if(agentName&&text.includes(generic))text=text.replace(generic,confirmation);

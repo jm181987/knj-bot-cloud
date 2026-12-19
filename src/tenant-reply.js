@@ -3,12 +3,17 @@ import {documentAnalysisAllowed,documentEvidence} from './document-analysis.js';
 import {memoryReference} from './conversation-enhancements.js';
 import {tenantPrompt} from './tenant-identity.js';
 import {aiInput,matchRule} from './tenant-workspace.js';
-import {ensureAreaTransferReply,resolveReplyRouting} from './area-routing.js';
-export async function tenantTextReply({db,id,cfg,body,history=[],studio,kind='text',contact=null,external=null,quotedExternal=null,routingAgents=null}){
+import {activeRoutingAreas,ensureAreaTransferReply,resolveReplyRouting} from './area-routing.js';
+export async function tenantTextReply({db,id,cfg,body,history=[],studio,kind='text',contact=null,external=null,quotedExternal=null,routingAgents=null,routingAreas=null}){
   // CRM-informed responsible agent per area for this bot/company
   // (conversation_settings.routing_agents); absent -> no name is invented.
+  // Valid transfer areas are only the ones the user created and left
+  // active for this bot/company (conversation_settings.routing_areas, or
+  // the routing_agents areas when no list was synced); with none loaded
+  // the bot routes nowhere and names no sector.
   const agents=routingAgents??cfg.conversation_settings?.routing_agents??cfg.routing_agents??null;
-  const routed=answer=>{const routing=resolveReplyRouting(answer,body,agents);return {routing,answer:ensureAreaTransferReply(answer,routing)}};
+  const areas=activeRoutingAreas(routingAreas??cfg.conversation_settings??cfg,agents);
+  const routed=answer=>{const routing=resolveReplyRouting(answer,body,agents,areas);return {routing,answer:ensureAreaTransferReply(answer,routing,areas)}};
   if(cfg.visual_flow){const stage=contact&&cfg.visual_flow.nodes.some(n=>n.type==='condition'&&n.mode==='stage')?await db.visualFlowContactStage(id,contact):'nuevo';const flow=evaluateFlow(cfg.visual_flow,{body,stage});if(flow.answer){if(!await db.runtimeReserve(id))return {status:'quota'};return {status:'generated',source:'flow',...routed(flow.answer)}}}
   const rule=matchRule(await db.tenantRules(id),body);
   if(!rule&&(!studio?.view().enabled||!studio.view().hasKey))return {status:'gateway_disabled'};
