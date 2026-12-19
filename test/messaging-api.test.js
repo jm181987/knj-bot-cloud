@@ -226,6 +226,57 @@ test('webhook delivery signs the raw body and never follows redirects',async()=>
  assert.equal(seen.message.body,'hola');assert.equal(seen.message.status,'read');assert.equal(seen.company_id,'1');
 });
 
+test('webhook dispatcher coalesces duplicate status, caches config and bounds its queue',async()=>{
+ const secret='s'.repeat(32);
+ let configCalls=0;const sent=[];
+ const dispatcher=createWebhookDispatcher({
+  getConfig:async()=>{configCalls++;return {url:'https://crm.example.com/hook',secret,events:['message.status'],enabled:true,company_id:'1'}},
+  getMessage:async()=>({id:'MSG2',direction:'out',body:'hola',status:'sent'}),
+  fetchImpl:async(url,options)=>{sent.push(JSON.parse(options.body).message.status);return {ok:true,status:204}},
+  log:()=>{},statsIntervalMs:0
+ });
+ const status=s=>dispatcher.dispatch('10','message.status',{id:'MSG2',direction:'out',status:s});
+ // Baileys double-reports acks (messages.update + message-receipt.update)
+ // and can regress: only strictly higher statuses are delivered, once.
+ assert.equal(await status('delivered'),true);
+ assert.equal(await status('delivered'),false);
+ assert.equal(await status('sent'),false);
+ assert.equal(await status('read'),true);
+ assert.deepEqual(sent,['delivered','read']);
+ assert.equal(configCalls,1);
+ assert.deepEqual(dispatcher.stats(),{'message.status:delivered':2,'message.status:coalesced':2});
+ // A failed delivery forgets its rank: the duplicate ack can still deliver.
+ let fail=true;
+ const flaky=createWebhookDispatcher({
+  getConfig:async()=>({url:'https://crm.example.com/hook',secret,events:['message.status'],enabled:true,company_id:'1'}),
+  getMessage:async()=>({id:'MSG9',direction:'out',body:'hola',status:'sent'}),
+  fetchImpl:async()=>fail?{ok:false,status:500}:{ok:true,status:204},
+  log:()=>{},statsIntervalMs:0
+ });
+ assert.equal(await flaky.dispatch('10','message.status',{id:'MSG9',direction:'out',status:'delivered'}),false);
+ fail=false;
+ assert.equal(await flaky.dispatch('10','message.status',{id:'MSG9',direction:'out',status:'delivered'}),true);
+ // Bounded queue: overflow drops message.status first, evicting a queued
+ // status to keep message.received/sent.
+ let release;const gate=new Promise(r=>release=r);const delivered=[];
+ const bounded=createWebhookDispatcher({
+  getConfig:async()=>({url:'https://crm.example.com/hook',secret,events:['message.received','message.status'],enabled:true,company_id:'1'}),
+  getMessage:async(id,messageId)=>({id:messageId,direction:'out',body:'hola',status:'sent'}),
+  fetchImpl:async(url,options)=>{await gate;delivered.push(JSON.parse(options.body).message.id);return {ok:true,status:204}},
+  log:()=>{},statsIntervalMs:0,maxConcurrent:1,maxQueue:1
+ });
+ const a=bounded.dispatch('10','message.received',{id:'A',direction:'in',body:'hola',status:'received'});
+ const b=bounded.dispatch('10','message.status',{id:'B',direction:'out',status:'delivered'});
+ const c=bounded.dispatch('10','message.status',{id:'C',direction:'out',status:'delivered'});
+ const d=bounded.dispatch('10','message.received',{id:'D',direction:'in',body:'hola',status:'received'});
+ assert.equal(await c,false);
+ assert.equal(await b,false);
+ release();
+ assert.equal(await a,true);assert.equal(await d,true);
+ assert.deepEqual(delivered,['A','D']);
+ assert.deepEqual(bounded.stats(),{'message.status:dropped':2,'message.received:delivered':2});
+});
+
 test('conversation AI pause/resume: scopes, isolation, validation, pause_ai send',async t=>{
  const f=await system(t);
  const url=base+'/instances/10/conversations/59894920949/ai';

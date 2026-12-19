@@ -51,7 +51,7 @@ async function system(t,options={}){
   const content=r.headers.get('content-type')||'';
   return {status:r.status,headers:r.headers,body:content.includes('json')?await r.json():Buffer.from(await r.arrayBuffer())};
  };
- return {...f,call};
+ return {...f,call,api};
 }
 test('API is opt-in, rejects malformed or duplicate keys, uses hashed secrets and requires Bearer',async t=>{
  assert.throws(()=>parseManagementKeys(JSON.stringify([config[0],config[0]])));
@@ -248,4 +248,34 @@ test('messaging key syncs past the old 120/min cap over HTTP with rate-limit hea
  assert.equal(last.headers.get('x-ratelimit-reset'),String((time+60000)/1000));
  // Throughput is not access: scope checks still apply to the same key.
  assert.equal((await f.call(base+'/bots/10/settings',{token:readToken})).status,403);
+});
+test('activity-log insert does not hold the rate-limit slot; counts include 429 and 401',async t=>{
+ // Slot release: reader is a standard key (2 concurrent). With the
+ // activity-log insert hanging, a third request must still be admitted;
+ // before, the slot was held during the insert and this returned 429.
+ let logCalls=0;
+ const hangingKeyStore={envRevoked:async()=>false,lookup:async()=>null,logRequest:()=>{logCalls++;return new Promise(()=>{})}};
+ const f=await system(t,{getKeyStore:()=>hangingKeyStore,statsIntervalMs:0});
+ assert.equal((await f.call(base+'/companies',{token:readToken})).status,200);
+ assert.equal((await f.call(base+'/companies',{token:readToken})).status,200);
+ for(let i=0;i<50&&logCalls<2;i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(logCalls,2);
+ assert.equal((await f.call(base+'/companies',{token:readToken})).status,200);
+ assert.equal(f.api.stats()['reader|GET|/companies|200'],3);
+ // Counts: concurrency 429s and unauthenticated 401s never reached the DB
+ // activity log; the per-key/route/status summary must still see them.
+ let releaseStore;const gate=new Promise(r=>releaseStore=r);
+ const g=await system(t,{statsIntervalMs:0,getStore:()=>({listCompanies:async()=>{await gate;return []}})});
+ const first=g.call(base+'/companies',{token:readToken});
+ const second=g.call(base+'/companies',{token:readToken});
+ await new Promise(r=>setTimeout(r,50));
+ assert.equal((await g.call(base+'/companies',{token:readToken})).status,429);
+ assert.equal((await g.call(base+'/companies',{token:null})).status,401);
+ releaseStore();
+ assert.equal((await first).status,200);assert.equal((await second).status,200);
+ assert.deepEqual(g.api.stats(),{
+  'reader|GET|/companies|429':1,
+  'unauthenticated|GET|/companies|401':1,
+  'reader|GET|/companies|200':2
+ });
 });

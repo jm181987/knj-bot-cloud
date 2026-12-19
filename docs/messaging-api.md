@@ -211,7 +211,14 @@ curl -sS -X PUT "$BASE/instances/456/webhook" \
 Entrega: `POST` JSON con timeout de 10 s, **sin seguir redirects** (un 3xx se
 considera fallo) y **sin reintentos en v1**: si tu endpoint está caído o
 responde error, el evento se pierde. Reconcilia con los GET de conversaciones
-/mensajes. La entrega es fire-and-forget: nunca bloquea al bot.
+/mensajes. La entrega es fire-and-forget: nunca bloquea al bot. Para que un
+endpoint lento no acumule trabajo en el proceso, las entregas corren con
+concurrencia y cola acotadas: ante una ráfaga que supere la cola se descartan
+primero los `message.status` (el estado vigente se reconcilia por GET), y los
+acuses repetidos o en retroceso de un mismo mensaje se coalescen (solo se
+envía cada estado una vez, en orden creciente). Un cambio de configuración
+del webhook (URL/secreto/`enabled`/`events`) aplica a los eventos dentro de
+los ~2 s siguientes.
 
 ```json
 {"event":"message.received","instance_id":"456","company_id":"123","message":{"id":"3EB0A1B2C3D4","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"in","body":"hola","type":"text","media":null,"origin":"contact","status":"received","created_at":"2026-12-18T13:02:00.000Z"}}

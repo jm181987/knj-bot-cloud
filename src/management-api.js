@@ -159,10 +159,22 @@ export function managementRoute(path){
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/ai$/.test(tail))return '/instances/{id}/conversations/{phone}/ai';
   return '/unknown';
 }
-export function createManagementApi({env=process.env,ready,getStore,getKeyStore,runtime,aiAvailable=()=>false,renderQr=defaultQr,now=Date.now}={}){
+export function createManagementApi({env=process.env,ready,getStore,getKeyStore,runtime,aiAvailable=()=>false,renderQr=defaultQr,now=Date.now,log=console.log,statsIntervalMs=60000}={}){
   let keys=[];
   try{keys=parseManagementKeys(env.SAAS_MANAGEMENT_API_KEYS)}catch{console.error('Management API environment keys invalid; environment keys disabled')}
   const limiter=createManagementRateLimiter(now);
+  // Per-key/route/status request counts, flushed to the log every minute.
+  // In-memory on purpose: the DB activity log only records requests that
+  // acquired a rate-limit slot, so quota/concurrency 429s and 401s were
+  // invisible there, and inserting a row per rejected request would add DB
+  // load exactly during a retry storm. Route is the normalized template
+  // (managementRoute), never the raw URL/query/token.
+  const counts=new Map();
+  const stats=()=>Object.fromEntries(counts);
+  if(statsIntervalMs>0){
+    const timer=setInterval(()=>{if(counts.size){log('Management API summary',JSON.stringify(stats()));counts.clear()}},statsIntervalMs);
+    timer.unref();
+  }
   const getInstance=async(store,id,scope)=>{
     const b=await store.bot(id,scope);
     if(!b?.local_runtime)throw missing();
@@ -171,7 +183,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
     if(!v)throw missing();
     return {b,v};
   };
-  return {async handle(req,res,path){
+  return {stats,async handle(req,res,path){
     if(path!==prefix&&!path.startsWith(prefix+'/'))return false;
     const requestId=randomUUID();
     for(const [k,v] of Object.entries(headers))res.setHeader(k,v);
@@ -358,9 +370,16 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       if(err.status===429){res.setHeader('Retry-After',String(err.retryAfter??60));if(err.rateLimit){res.setHeader('X-RateLimit-Limit',String(err.rateLimit.limit));res.setHeader('X-RateLimit-Remaining',String(err.rateLimit.remaining));res.setHeader('X-RateLimit-Reset',String(err.rateLimit.reset))}}
       return json(err.status,{error:{code:err.code,message:err.message},request_id:requestId});
     }finally{
+      // Release the rate-limit slot before the activity-log insert: the
+      // response is already sent, and holding one of the key's few
+      // concurrent slots during a DB round-trip manufactures concurrency
+      // 429s (Retry-After: 1), which a syncing CRM retries immediately.
+      const acquiredSlot=!!release;release?.();release=undefined;
+      const countKey=(authenticated?.id??'unauthenticated')+'|'+(['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER')+'|'+managementRoute(path)+'|'+res.statusCode;
+      if(counts.size<512||counts.has(countKey))counts.set(countKey,(counts.get(countKey)||0)+1);
       try{
-        if(authenticated&&keyStore&&release)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,method:['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
-      }catch{console.warn('Management API activity logging failed')}finally{release?.()}
+        if(authenticated&&keyStore&&acquiredSlot)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,method:['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
+      }catch{console.warn('Management API activity logging failed')}
     }
   }};
 }
