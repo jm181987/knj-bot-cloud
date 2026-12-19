@@ -12,7 +12,53 @@ const limitBytes=32768;
 const unauthorized=()=>new ManagementError(401,'unauthorized','Se requiere un token Bearer válido.');
 const forbidden=()=>new ManagementError(403,'forbidden','La clave no tiene permiso para esta operación.');
 const unavailable=()=>new ManagementError(503,'unavailable','Servicio temporalmente no disponible.');
-const limited=()=>new ManagementError(429,'rate_limited','Demasiadas solicitudes; vuelve a intentar.');
+// Rate limits per API key, by tier. A CRM syncing history (up to 50
+// conversations plus instance state/settings and sends) legitimately bursts
+// far past the admin limits, so keys holding a messages:* scope get a higher
+// but still bounded quota; keys without it (admin/auth only) stay strict.
+// Concurrency is capped per key and per process either way, and scopes and
+// authentication are unchanged: a messaging key gains throughput, not access.
+export const managementRateLimits=Object.freeze({
+  standard:Object.freeze({perMinute:120,concurrent:2}),
+  messaging:Object.freeze({perMinute:600,concurrent:8}),
+  globalConcurrent:16,
+  // Authentication runs before the key (and its tier) is known, so its gate
+  // must not pre-empt the per-key concurrency above; it stays bounded to
+  // limit unauthenticated lookup load.
+  authConcurrent:16
+});
+const limited=(retryAfter=60,rateLimit=null)=>{
+  const error=new ManagementError(429,'rate_limited','Demasiadas solicitudes; vuelve a intentar.');
+  error.retryAfter=Math.max(1,Math.ceil(retryAfter));
+  if(rateLimit)error.rateLimit=rateLimit;
+  return error;
+};
+export function createManagementRateLimiter(now=Date.now){
+  const usage=new Map();let active=0,authActive=0;
+  const tierFor=key=>key.scopes.has('messages:read')||key.scopes.has('messages:write')?managementRateLimits.messaging:managementRateLimits.standard;
+  return {
+    acquireAuth(){
+      if(authActive>=managementRateLimits.authConcurrent)throw limited(1);
+      authActive++;
+      return ()=>{authActive--};
+    },
+    acquire(key){
+      const time=now(),id=key.source+':'+key.id,tier=tierFor(key);
+      if(usage.size>128)for(const [k,v] of usage)if(v.active===0&&time-v.start>=60000)usage.delete(k);
+      const current=usage.get(id)||{start:time,count:0,active:0};
+      if(time-current.start>=60000){current.start=time;current.count=0}
+      const rateLimit={limit:tier.perMinute,remaining:Math.max(0,tier.perMinute-current.count),reset:Math.ceil((current.start+60000)/1000)};
+      // Minute quota exhausted: Retry-After is the real time left in the
+      // fixed window. Concurrency exhausted: a slot frees as soon as an
+      // in-flight request finishes, so ask for a short retry instead of 60s.
+      if(current.count>=tier.perMinute)throw limited((current.start+60000-time)/1000,rateLimit);
+      if(current.active>=tier.concurrent||active>=managementRateLimits.globalConcurrent)throw limited(1,rateLimit);
+      current.count++;current.active++;active++;usage.set(id,current);
+      rateLimit.remaining=tier.perMinute-current.count;
+      return {rateLimit,release:()=>{current.active--;active--}};
+    }
+  };
+}
 export function parseManagementKeys(raw){
   if(!raw)return [];
   const list=JSON.parse(raw);
@@ -116,16 +162,7 @@ export function managementRoute(path){
 export function createManagementApi({env=process.env,ready,getStore,getKeyStore,runtime,aiAvailable=()=>false,renderQr=defaultQr,now=Date.now}={}){
   let keys=[];
   try{keys=parseManagementKeys(env.SAAS_MANAGEMENT_API_KEYS)}catch{console.error('Management API environment keys invalid; environment keys disabled')}
-  const usage=new Map();let active=0,authActive=0;
-  const acquire=key=>{
-    const time=now(),id=key.source+':'+key.id;
-    if(usage.size>128)for(const [k,v] of usage)if(v.active===0&&time-v.start>=60000)usage.delete(k);
-    const current=usage.get(id)||{start:time,count:0,active:0};
-    if(time-current.start>=60000){current.start=time;current.count=0}
-    if(current.count>=120||current.active>=2||active>=4)throw limited();
-    current.count++;current.active++;active++;usage.set(id,current);
-    return ()=>{current.active--;active--};
-  };
+  const limiter=createManagementRateLimiter(now);
   const getInstance=async(store,id,scope)=>{
     const b=await store.bot(id,scope);
     if(!b?.local_runtime)throw missing();
@@ -152,10 +189,13 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       if(forwarded!==undefined?forwarded!=='https':!req.socket.encrypted&&!loopback)throw new ManagementError(403,'https_required','Usa HTTPS para la API administrativa.');
       keyStore=getKeyStore?.();
       if(getKeyStore&&!keyStore)throw unavailable();
-      if(authActive>=4)throw limited();
-      authActive++;
-      let key;try{key=await authenticate(req.headers.authorization,keys,keyStore)}finally{authActive--}
-      authenticated=key;release=acquire(key);
+      const releaseAuth=limiter.acquireAuth();
+      let key;try{key=await authenticate(req.headers.authorization,keys,keyStore)}finally{releaseAuth()}
+      authenticated=key;
+      const acquired=limiter.acquire(key);release=acquired.release;
+      res.setHeader('X-RateLimit-Limit',String(acquired.rateLimit.limit));
+      res.setHeader('X-RateLimit-Remaining',String(acquired.rateLimit.remaining));
+      res.setHeader('X-RateLimit-Reset',String(acquired.rateLimit.reset));
       const scope=key.company_id,actor=key.id,url=new URL(req.url,'http://localhost');
       const parts=path===prefix||path===prefix+'/'?[]:path.slice(prefix.length+1).split('/');
       if(!parts.length){
@@ -314,7 +354,8 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       }
       throw missing();
     }catch(e){
-      const err=safeError(e);if(err.status===401)res.setHeader('WWW-Authenticate','Bearer');if(err.status===429)res.setHeader('Retry-After','60');
+      const err=safeError(e);if(err.status===401)res.setHeader('WWW-Authenticate','Bearer');
+      if(err.status===429){res.setHeader('Retry-After',String(err.retryAfter??60));if(err.rateLimit){res.setHeader('X-RateLimit-Limit',String(err.rateLimit.limit));res.setHeader('X-RateLimit-Remaining',String(err.rateLimit.remaining));res.setHeader('X-RateLimit-Reset',String(err.rateLimit.reset))}}
       return json(err.status,{error:{code:err.code,message:err.message},request_id:requestId});
     }finally{
       try{

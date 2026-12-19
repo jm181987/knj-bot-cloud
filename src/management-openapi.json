@@ -3,7 +3,7 @@
   "info": {
     "title": "KNJ BOT CLOUD – API administrativa",
     "version": "1.0.0",
-    "description": "Administración central. Usar HTTPS y tokens con alcance mínimo. Los POST de creación no son idempotentes. El estado de WhatsApp es asíncrono. Mensajería: scopes messages:read/messages:write y webhooks:read/webhooks:write (docs/messaging-api.md)."
+    "description": "Administración central. Usar HTTPS y tokens con alcance mínimo. Los POST de creación no son idempotentes. El estado de WhatsApp es asíncrono. Mensajería: scopes messages:read/messages:write y webhooks:read/webhooks:write (docs/messaging-api.md). Límites por clave: con messages:read o messages:write, 600 solicitudes/minuto y 8 simultáneas; sin esos scopes, 120/minuto y 2 simultáneas; máximo 16 simultáneas por proceso. Las respuestas autenticadas incluyen X-RateLimit-Limit, X-RateLimit-Remaining y X-RateLimit-Reset (epoch en segundos); un 429 incluye Retry-After con los segundos reales hasta renovar la ventana del minuto, o 1 si fue por simultaneidad."
   },
   "servers": [
     {
