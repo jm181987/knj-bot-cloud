@@ -20,8 +20,8 @@ test('all default sectors carry a percentage >=65 for assignment', async () => {
   assert.deepEqual(detectAreaRouting('quiero pagar la factura',['Cobranzas']), {area:'Cobranzas',confidence:0.86});
   assert.equal(detectAreaRouting('hola buenas',['Ventas','Soporte','Cobranzas']), null);
   // Keyword area the user never created for this company: no routing.
-  assert.equal(detectAreaRouting('quiero el precio para comprar',['Bazar']), null);
-  assert.equal(detectAreaRouting('quiero una TV',['Bazar','Ventas']), null);
+  assert.deepEqual(detectAreaRouting('quiero el precio para comprar',['Bazar']), {area:'Ventas',confidence:0.86}); // hint; CRM validates
+  assert.deepEqual(detectAreaRouting('quiero una TV',['Bazar','Ventas']), {area:'Electrónicos',confidence:0.92}); // hint; CRM validates
 });
 
 test('sector named by the bot wins over generic incoming keyword area', async () => {
@@ -126,29 +126,31 @@ test('CRM informs routing_agents per bot via settings; malformed directory is re
   assert.deepEqual(withAgent.routing,{area:'Bazar',confidence:0.95,agent_name:'Ana',agent_id:'42'});
   const without=await tenantTextReply({db,id:'8',cfg:{prompt:'x',conversation_settings:{}},body:'precio?',studio});
   assert.doesNotMatch(without.answer,/Ana|Bazar/);
-  assert.equal(without.routing,null);
+  // No synced list: routing hint still travels so the CRM (authority
+  // on active user-created areas) can assign; customer text stays generic.
+  assert.deepEqual(without.routing,{area:'Bazar',confidence:0.95});
   assert.match(without.answer,/Te derivo con nuestro equipo para que continúe tu atención\./);
 });
 
-test('bot naming a sector the user never created (Barão cosméticos): no routing, reply never names it', async () => {
+test('bot naming a sector the user never created (Barão cosméticos): hint only, CRM rejects, reply never names it', async () => {
   const {resolveReplyRouting,ensureAreaTransferReply,detectAreaRouting,areaTransferInstruction} = await import('../src/area-routing.js');
   const {tenantTextReply} = await import('../src/tenant-reply.js');
   // Barão-like company: active areas created by the user, no Cosméticos.
   const areas=['Bazar','Electrónicos','Ventas'];
   const reply='Claro, eso corresponde al sector de cosméticos. Te derivo al sector de cosméticos para que continúe tu atención.';
-  assert.equal(resolveReplyRouting(reply,'quiero un labial, ¿precio?',null,areas),null);
+  assert.deepEqual(resolveReplyRouting(reply,'quiero un labial, ¿precio?',null,areas),{area:'Cosméticos',confidence:0.95}); // CRM rejects: not created
   const answer=ensureAreaTransferReply(reply,null,areas);
   assert.doesNotMatch(answer,/cosméticos/i);
   assert.equal(answer,'Te derivo con nuestro equipo para que continúe tu atención.');
   // Incoming naming/keyword for the missing area does not route either,
   // and a generic keyword area never overrides the invalid named sector.
-  assert.equal(detectAreaRouting('quiero el sector de cosméticos',areas),null);
-  assert.equal(resolveReplyRouting('Te paso con Cosméticos.','quiero el precio para comprar',null,areas),null);
+  assert.deepEqual(detectAreaRouting('quiero el sector de cosméticos',areas),{area:'Cosméticos',confidence:0.95});
+  assert.deepEqual(resolveReplyRouting('Te paso con Cosméticos.','quiero el precio para comprar',null,areas),{area:'Cosméticos',confidence:0.95});
   // End to end: the AI answer naming cosméticos is scrubbed before sending.
   const db={tenantRules:async()=>[],runtimeReserve:async()=>true,tenantKnowledge:async()=>''};
   const studio={view:()=>({enabled:true,hasKey:true}),replyFor:async()=>reply};
   const out=await tenantTextReply({db,id:'4',cfg:{prompt:'x',conversation_settings:{routing_areas:areas}},body:'quiero un labial',studio});
-  assert.equal(out.routing,null);
+  assert.deepEqual(out.routing,{area:'Cosméticos',confidence:0.95}); // hint; CRM queues with rejected reason
   assert.doesNotMatch(out.answer,/cosméticos/i);
   assert.match(out.answer,/Te derivo con nuestro equipo/);
   // Prompt contract lists only the exact active areas.
@@ -159,7 +161,7 @@ test('bot naming a sector the user never created (Barão cosméticos): no routin
   assert.match(areaTransferInstruction([]),/no tiene áreas activas cargadas: no nombres ningún sector/);
 });
 
-test('active created area routes with exact CRM spelling; inactive/absent area does not', async () => {
+test('active created area routes with exact CRM spelling; absent area is a CRM-validated hint, never named', async () => {
   const {resolveReplyRouting,ensureAreaTransferReply,sanitizeRoutingAreas,sanitizeRoutingAgents,activeRoutingAreas} = await import('../src/area-routing.js');
   // Created + active (bot writes it lowercase/unaccented): canonical name.
   assert.deepEqual(resolveReplyRouting('Eso es del sector de electronicos.','hola',null,['Bazar','Electrónicos']),
@@ -168,15 +170,17 @@ test('active created area routes with exact CRM spelling; inactive/absent area d
     /Te derivo al sector de Electrónicos/);
   // Inactive in the synced list: dropped on sanitize, never routed/named.
   assert.deepEqual(sanitizeRoutingAreas(['Bazar',{area:'Cosméticos',active:false},{name:'Ventas',enabled:true}]),['Bazar','Ventas']);
-  assert.equal(resolveReplyRouting('Te derivo al sector de cosméticos.','hola',null,sanitizeRoutingAreas([{area:'Cosméticos',active:false}])),null);
+  assert.deepEqual(resolveReplyRouting('Te derivo al sector de cosméticos.','hola',null,sanitizeRoutingAreas([{area:'Cosméticos',active:false}])),{area:'Cosméticos',confidence:0.95});
   assert.deepEqual(activeRoutingAreas({routing_areas:['Bazar',{area:'Cosméticos',active:false}]}),['Bazar']);
   // routing_agents deactivation also removes the area (and its agent).
   assert.deepEqual(sanitizeRoutingAgents([{area:'Bazar',agent_name:'Ana'},{area:'Cosméticos',active:false}]),[{area:'Bazar',agent_name:'Ana'}]);
-  assert.equal(resolveReplyRouting('Te derivo al sector de cosméticos.','hola',[{area:'Cosméticos',agent_name:'Luis',active:false}]),null);
-  // Absent from the list / no list loaded at all: no routing.
-  assert.equal(resolveReplyRouting('Te derivo al sector de Bazar.','hola',null,['Ventas']),null);
-  assert.equal(resolveReplyRouting('Te derivo al sector de Bazar.','hola'),null);
-  assert.equal(resolveReplyRouting('Claro.','quiero una TV',null,[]),null);
+  assert.deepEqual(resolveReplyRouting('Te derivo al sector de cosméticos.','hola',[{area:'Cosméticos',agent_name:'Luis',active:false}]),{area:'Cosméticos',confidence:0.95}); // no agent name invented
+  // Absent from the synced list / no list loaded (stale sync): hint
+  // still travels, CRM assigns if Bazar/Electrónicos is active there.
+  assert.deepEqual(resolveReplyRouting('Te derivo al sector de Bazar.','hola',null,['Ventas']),{area:'Bazar',confidence:0.95});
+  assert.deepEqual(resolveReplyRouting('Te derivo al sector de Bazar.','hola'),{area:'Bazar',confidence:0.95});
+  assert.deepEqual(resolveReplyRouting('Claro.','quiero una TV',null,[]),{area:'Electrónicos',confidence:0.92});
+  assert.deepEqual(resolveReplyRouting('Claro.','quiero bazar',null,['Bazar']),{area:'Bazar',confidence:0.9});
   // Explicit empty routing_areas is authoritative even if agents remain.
   assert.deepEqual(activeRoutingAreas({routing_areas:[],routing_agents:[{area:'Bazar',agent_name:'Ana'}]}),[]);
   assert.deepEqual(activeRoutingAreas({routing_agents:[{area:'Bazar',agent_name:'Ana'}]}),['Bazar']);
@@ -204,7 +208,7 @@ test('active areas of two companies/bots never mix', async () => {
   const studio={view:()=>({enabled:true,hasKey:true}),replyFor:async()=>'Eso corresponde al sector de Cosméticos.'};
   // Company A never created Cosméticos; company B did.
   const a=await tenantTextReply({db,id:'10',cfg:{prompt:'x',conversation_settings:{routing_areas:['Bazar','Ventas']}},body:'labial?',studio});
-  assert.equal(a.routing,null);
+  assert.deepEqual(a.routing,{area:'Cosméticos',confidence:0.95}); // hint; company A CRM rejects it
   assert.doesNotMatch(a.answer,/Cosméticos/);
   assert.match(a.answer,/Te derivo con nuestro equipo/);
   const b=await tenantTextReply({db,id:'11',cfg:{prompt:'x',conversation_settings:{routing_areas:['Cosméticos'],routing_agents:[{area:'Cosméticos',agent_name:'Luis'}]}},body:'labial?',studio});

@@ -120,17 +120,26 @@ export function detectNamedAreaRouting(text){
 // invented. The returned area is the exact name the CRM created.
 export function detectAreaRouting(text,areas){
   const valid=activeRoutingAreas(areas);
-  if(!valid.length)return null;
   const named=detectNamedAreaRouting(text);
   if(named){
     const match=matchActiveArea(named.area,valid);
-    return match?{area:match,confidence:named.confidence}:null;
+    // Hint for the CRM, which is the authority on active user-created
+    // areas: when the synced list is empty/stale (areas created in
+    // Zarko after the last sync), dropping the signal here silently
+    // killed every assignment. The CRM validates and rejects areas
+    // that do not exist (cosméticos); the customer text is scrubbed
+    // separately by ensureAreaTransferReply.
+    return {area:match||named.area,confidence:named.confidence};
   }
   const haystack=' '+normalize(text).replace(/[^a-z0-9]+/g,' ')+' ';
   for(const sector of SECTORS){
     if(!sector.keywords.some(k=>haystack.includes(' '+normalize(k)+' ')))continue;
     const match=matchActiveArea(sector.area,valid);
-    if(match)return {area:match,confidence:sector.confidence};
+    return {area:match||sector.area,confidence:sector.confidence};
+  }
+  // Customer naming a synced active area directly («quiero bazar»).
+  for(const area of valid){
+    if(haystack.includes(' '+normalize(area)+' '))return {area,confidence:0.9};
   }
   return null;
 }
@@ -279,11 +288,14 @@ export function withRoutingAgent(routing,agents=null){
 // ensureAreaTransferReply. No list loaded -> no routing at all.
 export function resolveReplyRouting(answer,incomingText,agents=null,areas=undefined){
   const valid=areas===undefined?activeRoutingAreas(null,agents):activeRoutingAreas(areas);
-  if(!valid.length)return null;
   const named=detectNamedAreaRouting(answer);
   if(named){
     const match=matchActiveArea(named.area,valid);
-    return match?withRoutingAgent({area:match,confidence:named.confidence},agents):null;
+    // Same hint contract as detectAreaRouting: the CRM validates
+    // against its active user-created areas and rejects invented
+    // ones; an empty/stale synced list must not kill assignment.
+    // Agent name only attaches when the CRM informed one.
+    return withRoutingAgent({area:match||named.area,confidence:named.confidence},agents);
   }
   return withRoutingAgent(detectAreaRouting(incomingText,valid),agents);
 }
