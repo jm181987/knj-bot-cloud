@@ -1,7 +1,7 @@
 import {newBotToken,tokenHash} from './entitlements.js';
 import {enhancementSettings} from './conversation-enhancements.js';
 import {conflict,missing,invalid} from './management-api-validation.js';
-import {messageStatus,phoneToJid} from './messaging-webhook.js';
+import {messageStatus,phoneToJid,senderIdentityFields} from './messaging-webhook.js';
 import {contactIdentityFields} from './identity.js';
 
 // Projections intentionally exclude token_hash, ai_secret, runtime_qr and credential tables.
@@ -43,9 +43,9 @@ const messageResult=(instanceId,r)=>{
  if(!r)return null;
  const type=messageType(r);
  return {id:r.id,instance_id:String(instanceId),...contactIdentityFields(r.contact,r.alias_pn,r.alias_lid),
-  contact_name:r.contact_name||null,direction:r.direction,body:r.body,type,
+  contact_name:r.contact_name||null,body:r.body,type,
   media:type==='text'?null:{kind:type,mimetype:r.media_mime||null,filename:r.media_filename||null},
-  origin:r.origin||(r.direction==='in'?'contact':'unknown'),
+  ...senderIdentityFields({direction:r.direction,origin:r.origin,contact_name:r.contact_name||null}),
   status:messageStatus(r.wa_status,r.direction),created_at:r.created_at};
 };
 const webhookResult=(instanceId,r)=>({instance_id:String(instanceId),url:r?.url??null,events:r?.events??[],enabled:!!r?.enabled,secret_set:!!r?.secret_set});
@@ -162,12 +162,13 @@ export function createManagementStore(pool){
      ) merged ORDER BY canonical,id DESC) latest
      JOIN public.knj_managed_bots b ON b.id=$1 JOIN public.knj_companies c ON c.id=b.company_id
      WHERE ${botWhere} AND ($3::bigint IS NULL OR latest.id<$3) ORDER BY latest.id DESC LIMIT $4`,[id,scope,after,limit])).rows;
-    return rows.map(r=>({...contactIdentityFields(r.contact,r.alias_pn,r.alias_lid),contact_name:r.contact_name||null,
-      last_body:r.last_body,last_direction:r.last_direction,
-      last_origin:r.last_origin||(r.last_direction==='in'?'contact':'unknown'),last_at:r.last_at,
+    return rows.map(r=>{const last=senderIdentityFields({direction:r.last_direction,origin:r.last_origin,contact_name:r.contact_name||null});
+      return {...contactIdentityFields(r.contact,r.alias_pn,r.alias_lid),contact_name:r.contact_name||null,
+      last_body:r.last_body,last_direction:last.direction,last_origin:last.origin,
+      last_from_me:last.from_me,last_sender_type:last.sender_type,last_sender_name:last.sender_name,last_at:r.last_at,
       ai_enabled:!r.manual,manual:!!r.manual,paused_until:r.manual?(r.paused_until||null):null,
       global_ai_enabled:!!r.global_ai_enabled,effective_ai_enabled:!!r.global_ai_enabled&&!r.manual,
-      cursor:r.cursor}));
+      cursor:r.cursor}});
   },
   async listConversationMessages(id,scope,contact,after,limit){
     if(!await bot(pool,id,scope))throw missing();

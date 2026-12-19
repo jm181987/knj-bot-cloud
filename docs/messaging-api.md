@@ -48,7 +48,7 @@ curl -sS -X POST "$BASE/instances/456/messages" \
 ```
 
 ```json
-{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","to":"59894920949","phone":"59894920949","type":"text","origin":"human","status":"sent","created_at":"2026-12-18T13:04:00.000Z"}}
+{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","to":"59894920949","phone":"59894920949","type":"text","direction":"out","origin":"human","from_me":true,"sender_type":"human","sender_name":null,"status":"sent","created_at":"2026-12-18T13:04:00.000Z"}}
 ```
 
 - `to`: teléfono con código de país, 8 a 15 dígitos; acepta `+`, espacios y
@@ -100,8 +100,12 @@ conversaciones y webhooks traen siempre:
 | `jid` | `<phone>@s.whatsapp.net` o `null` |
 | `lid` | `<id>@lid` si se conoce, o `null` |
 | `contact` | Teléfono si está resuelto; si no, dígitos internos del LID (**no marcables**, no usar como teléfono) |
-| `contact_name` | Nombre guardado/verificado/`pushName` de WhatsApp, o `null` |
-| `origin` | `bot` (IA/regla/flow/followup), `human` (API o panel), `contact` (entrante), `unknown` (saliente histórico o enviado desde el teléfono) |
+| `contact_name` | Nombre del **cliente** (guardado/verificado/`pushName`), o `null`. Es siempre el cliente, también en mensajes salientes del bot/humano: **no** es el remitente |
+| `direction` | `in` (entrante, lo escribió el cliente) u `out` (saliente). Valores canónicos: nunca `inbound`/`outbound` |
+| `from_me` | `true` si es saliente (`direction:"out"`), `false` si lo escribió el cliente |
+| `origin` | `bot` (IA/regla/flow/followup), `human` (API o panel), `contact` (entrante), `unknown` (saliente histórico o enviado desde el teléfono/otro dispositivo) |
+| `sender_type` | Quién escribió: `customer` (= `origin:"contact"`), `bot`, `human` o `unknown` |
+| `sender_name` | Nombre de quien escribió: el del cliente en entrantes; `null` en `bot`/`human`/`unknown` (no se conoce un operador individual) |
 | `media` | `{kind,mimetype,filename}` o `null` en texto; sin URL descargable en v1 |
 
 El historial por teléfono incluye también los mensajes guardados bajo el LID
@@ -151,7 +155,7 @@ curl -sS -X PATCH "$BASE/instances/456/conversations/59894920949/ai" \
 su `id` externo (el devuelto al enviar o recibido por webhook).
 
 ```json
-{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"out","body":"Hola","type":"text","media":null,"origin":"bot","status":"delivered","created_at":"2026-12-18T13:04:00.000Z"}}
+{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"out","from_me":true,"origin":"bot","sender_type":"bot","sender_name":null,"body":"Hola","type":"text","media":null,"status":"delivered","created_at":"2026-12-18T13:04:00.000Z"}}
 ```
 
 `status` se mapea del acuse de WhatsApp (`wa_status`), best-effort:
@@ -163,7 +167,7 @@ siempre emite todos los acuses: no asumas que `read` llegará.
 conversaciones 1:1 ordenadas por actividad más reciente primero.
 
 ```json
-{"data":[{"contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","last_body":"gracias","last_direction":"out","last_origin":"bot","last_at":"2026-12-18T13:03:00.000Z","ai_enabled":true,"manual":false,"paused_until":null,"global_ai_enabled":true,"effective_ai_enabled":true}],"pagination":{"next_after":"12345"}}
+{"data":[{"contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","last_body":"gracias","last_direction":"out","last_origin":"bot","last_from_me":true,"last_sender_type":"bot","last_sender_name":null,"last_at":"2026-12-18T13:03:00.000Z","ai_enabled":true,"manual":false,"paused_until":null,"global_ai_enabled":true,"effective_ai_enabled":true}],"pagination":{"next_after":"12345"}}
 ```
 
 `GET /instances/{id}/conversations/{phone}/messages?limit=50&after=CURSOR`:
@@ -203,7 +207,8 @@ curl -sS -X PUT "$BASE/instances/456/webhook" \
   tenga acceso a la BD puede leerlo, trátalo como credencial.
 - `events`: subconjunto de `message.received` (entrante en vivo, no historial
   sincronizado), `message.sent` (saliente generado por el bot/IA, followup,
-  panel o API: así el CRM ve en vivo lo que el bot está respondiendo) y
+  panel, API o enviado desde el teléfono/otro dispositivo con
+  `origin:"unknown"`: así el CRM ve en vivo todo lo saliente) y
   `message.status` (cambio de acuse de un saliente). Es opt-in: un webhook
   existente sin `message.sent` no lo recibe hasta agregarlo con PUT.
 - `enabled`: `false` pausa la entrega sin borrar la configuración.
@@ -221,17 +226,25 @@ del webhook (URL/secreto/`enabled`/`events`) aplica a los eventos dentro de
 los ~2 s siguientes. La entrega es equitativa por instancia: cada una usa solo parte de los slots/cola globales, así el webhook lento o ruidoso de una empresa no demora ni descarta los eventos de otra.
 
 ```json
-{"event":"message.received","instance_id":"456","company_id":"123","message":{"id":"3EB0A1B2C3D4","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"in","body":"hola","type":"text","media":null,"origin":"contact","status":"received","created_at":"2026-12-18T13:02:00.000Z"}}
-{"event":"message.sent","instance_id":"456","company_id":"123","message":{"id":"3EB0F00D1234","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"out","body":"Hola María, ¿en qué te ayudo?","type":"text","media":null,"origin":"bot","status":"sent","created_at":"2026-12-18T13:02:05.000Z"}}
+{"event":"message.received","instance_id":"456","company_id":"123","message":{"id":"3EB0A1B2C3D4","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"in","from_me":false,"origin":"contact","sender_type":"customer","sender_name":"María","body":"hola","type":"text","media":null,"status":"received","created_at":"2026-12-18T13:02:00.000Z"}}
+{"event":"message.sent","instance_id":"456","company_id":"123","message":{"id":"3EB0F00D1234","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"out","from_me":true,"origin":"bot","sender_type":"bot","sender_name":null,"body":"Hola María, ¿en qué te ayudo?","type":"text","media":null,"status":"sent","created_at":"2026-12-18T13:02:05.000Z"}}
 ```
 
 Guarda cada mensaje de forma **idempotente por `message.id`** (único por
-instancia): `message.sent` con `origin:"bot"` es la respuesta de la IA,
-`origin:"human"` lo enviado por API/panel; el mismo `id` puede reaparecer en
-`message.status` y en el historial GET sin duplicar. Una respuesta de voz de
-la IA llega como `type:"audio"` con el texto en `body`. Un saliente enviado
-desde la app de WhatsApp del teléfono no emite `message.sent` en v1: aparece
-en el historial con `origin:"unknown"` al sincronizar.
+instancia): `message.sent` con `origin:"bot"`/`sender_type:"bot"` es la
+respuesta de la IA, `origin:"human"` lo enviado por API/panel y
+`origin:"unknown"` lo enviado desde la app de WhatsApp del teléfono u otro
+dispositivo vinculado (se emite en vivo; en el historial también es
+`unknown`). El mismo `id` puede reaparecer en `message.status` y en el
+historial GET sin duplicar: al actualizar por `id`, un `origin` conocido
+(`bot`/`human`/`contact`) nunca debe degradarse a `unknown` (el eco de un
+envío del bot puede llegar como `unknown` justo antes que su
+`message.sent` definitivo con el mismo `id`). Una respuesta de voz de la IA
+llega como `type:"audio"` con el texto en `body`. Todo payload webhook trae
+siempre `direction` (`in`/`out`), `from_me`, `origin`, `sender_type` y
+`sender_name`; en un `message.status` cuya fila aún no está guardada,
+`body`/`type`/`created_at`/`contact_name` pueden ser `null` y el origen
+`unknown`, nunca campos ausentes.
 
 Cabeceras: `X-KNJ-Event: message.received` y
 `X-KNJ-Signature: sha256=<HMAC_SHA256(secret, cuerpo_crudo)>` en hex.

@@ -56,6 +56,8 @@ test('paused conversation: incoming saved+webhooked, AI silent, human sends, res
  assert.equal(received.phone,'59894920949');
  assert.equal(received.jid,pn);assert.equal(received.lid,lid);
  assert.equal(received.contact_name,'María');assert.equal(received.origin,'contact');
+ assert.equal(received.direction,'in');assert.equal(received.from_me,false);
+ assert.equal(received.sender_type,'customer');assert.equal(received.sender_name,'María');
 
  // Human replies through the API path: visible as message.sent/human.
  const human=await bot.sendApi(1,pn,{text:'Te atiendo yo'});
@@ -65,6 +67,8 @@ test('paused conversation: incoming saved+webhooked, AI silent, human sends, res
  assert.equal(humanEvent.id,human.id);
  assert.equal(humanEvent.phone,'59894920949');assert.equal(humanEvent.lid,lid);
  assert.equal(humanEvent.contact_name,'María');assert.equal(humanEvent.body,'Te atiendo yo');
+ assert.equal(humanEvent.direction,'out');assert.equal(humanEvent.from_me,true);
+ assert.equal(humanEvent.sender_type,'human');assert.equal(humanEvent.sender_name,null);
  assert.equal(rows.get(human.id).origin,'human');
 
  // Followup must not fire (nor consume its claim) while paused.
@@ -82,6 +86,7 @@ test('paused conversation: incoming saved+webhooked, AI silent, human sends, res
  const botEvent=events.find(([e,m])=>e==='message.sent'&&m.origin==='bot')[1];
  assert.equal(botEvent.body,'respuesta IA');
  assert.equal(botEvent.phone,'59894920949');assert.equal(botEvent.contact_name,'María');
+ assert.equal(botEvent.from_me,true);assert.equal(botEvent.sender_type,'bot');assert.equal(botEvent.sender_name,null);
  assert.equal(rows.get(botEvent.id).origin,'bot');
 
  // Global ai_enabled=false (settings) also silences the engine.
@@ -95,4 +100,21 @@ test('paused conversation: incoming saved+webhooked, AI silent, human sends, res
  await bot.tick();
  assert.equal(followupClaims,1);
  await waitFor(()=>events.filter(([e,m])=>e==='message.sent'&&m.origin==='bot').length>=2);
+
+ // Sent from the phone/other device (fromMe, not through KNJ): emitted live
+ // as origin unknown, never attributed to the customer or the bot.
+ ev.emit('messages.upsert',{type:'notify',messages:[
+  {key:{remoteJid:lid,remoteJidAlt:pn,id:'phone1',fromMe:true},message:{conversation:'desde el teléfono'}}]});
+ await waitFor(()=>events.some(([e,m])=>e==='message.sent'&&m.id==='phone1'));
+ const phoneEvent=events.find(([e,m])=>e==='message.sent'&&m.id==='phone1')[1];
+ assert.equal(phoneEvent.origin,'unknown');assert.equal(phoneEvent.sender_type,'unknown');
+ assert.equal(phoneEvent.from_me,true);assert.equal(phoneEvent.direction,'out');
+ assert.equal(phoneEvent.phone,'59894920949');assert.equal(phoneEvent.contact_name,'María');
+ assert.equal(phoneEvent.sender_name,null);
+ // Echo of an already-stored human send is not re-emitted as unknown.
+ const before=events.filter(([e,m])=>e==='message.sent'&&m.id===human.id).length;
+ ev.emit('messages.upsert',{type:'notify',messages:[
+  {key:{remoteJid:pn,id:human.id,fromMe:true},message:{conversation:'Te atiendo yo'}}]});
+ await new Promise(r=>setTimeout(r,50));
+ assert.equal(events.filter(([e,m])=>e==='message.sent'&&m.id===human.id).length,before);
 });

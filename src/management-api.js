@@ -2,7 +2,7 @@ import {createHash,timingSafeEqual,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {hashPassword} from './access.js';
 import {ManagementError,invalid,missing,conflict,identifier,object,companyFields,botFields,settingsFields,accountFields,email} from './management-api-validation.js';
-import {messageFields,webhookFields,baileysPayload,normalizePhone,phoneToJid,conversationAiFields} from './messaging-webhook.js';
+import {messageFields,webhookFields,baileysPayload,normalizePhone,phoneToJid,conversationAiFields,senderIdentityFields} from './messaging-webhook.js';
 
 const prefix='/api/v1/admin';
 export const managementScopes=Object.freeze(['companies:read','companies:write','bots:read','bots:write','settings:read','settings:write','instances:read','instances:write','instances:qr','accounts:read','accounts:write','messages:read','messages:write','webhooks:read','webhooks:write']);
@@ -350,7 +350,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
           if(['disconnected','inactive'].includes(e?.message))throw conflict('La instancia no está conectada o no está permitida.');
           throw unavailable();
         }
-        return result(201,{id:sent.id,instance_id:id,to:fields.to,phone:fields.to,type:fields.type,origin:'human',status:'sent',created_at:sent.created_at||new Date().toISOString(),...(fields.pause_ai?{ai_enabled:false,paused_until:fields.paused_until??null}:{})});
+        return result(201,{id:sent.id,instance_id:id,to:fields.to,phone:fields.to,type:fields.type,...senderIdentityFields({direction:'out',origin:'human'}),status:'sent',created_at:sent.created_at||new Date().toISOString(),...(fields.pause_ai?{ai_enabled:false,paused_until:fields.paused_until??null}:{})});
       }
       if(resource==='instances'&&sub==='messages'&&parts.length===4){
         method(req,res,['GET']);query(url);requireScope(key,'messages:read');
