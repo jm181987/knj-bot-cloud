@@ -2488,7 +2488,12 @@
           "to",
           "type",
           "status",
-          "created_at"
+          "created_at",
+          "direction",
+          "origin",
+          "from_me",
+          "sender_type",
+          "sender_name"
         ],
         "properties": {
           "id": {
@@ -2540,6 +2545,30 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "out"
+            ]
+          },
+          "from_me": {
+            "type": "boolean",
+            "description": "true si el mensaje es saliente (bot/humano/desconocido), false si lo escribió el cliente."
+          },
+          "sender_type": {
+            "type": "string",
+            "enum": [
+              "human"
+            ],
+            "description": "Envíos por API son siempre humanos."
+          },
+          "sender_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nombre de quien escribió: el del cliente en entrantes; null en bot/human/unknown. contact_name es SIEMPRE el cliente, también en salientes: no usarlo como remitente."
           }
         }
       },
@@ -2560,7 +2589,10 @@
           "media",
           "origin",
           "status",
-          "created_at"
+          "created_at",
+          "from_me",
+          "sender_type",
+          "sender_name"
         ],
         "properties": {
           "id": {
@@ -2599,7 +2631,7 @@
               "string",
               "null"
             ],
-            "description": "Nombre del contacto (guardado/verificado/pushName) o null."
+            "description": "Nombre del cliente (guardado/verificado/pushName) o null. Siempre el cliente, también en mensajes salientes del bot/humano."
           },
           "direction": {
             "type": "string",
@@ -2670,6 +2702,27 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "from_me": {
+            "type": "boolean",
+            "description": "true si el mensaje es saliente (bot/humano/desconocido), false si lo escribió el cliente."
+          },
+          "sender_type": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "bot",
+              "human",
+              "unknown"
+            ],
+            "description": "Quién escribió el mensaje: customer=cliente, bot=IA/regla/flow/followup, human=API/panel, unknown=saliente sin origen conocido (teléfono/otro dispositivo o histórico)."
+          },
+          "sender_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nombre de quien escribió: el del cliente en entrantes; null en bot/human/unknown. contact_name es SIEMPRE el cliente, también en salientes: no usarlo como remitente."
           }
         }
       },
@@ -2690,7 +2743,10 @@
           "manual",
           "paused_until",
           "global_ai_enabled",
-          "effective_ai_enabled"
+          "effective_ai_enabled",
+          "last_from_me",
+          "last_sender_type",
+          "last_sender_name"
         ],
         "properties": {
           "contact": {
@@ -2763,6 +2819,27 @@
           "effective_ai_enabled": {
             "type": "boolean",
             "description": "global_ai_enabled && ai_enabled."
+          },
+          "last_from_me": {
+            "type": "boolean",
+            "description": "true si el mensaje es saliente (bot/humano/desconocido), false si lo escribió el cliente."
+          },
+          "last_sender_type": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "bot",
+              "human",
+              "unknown"
+            ],
+            "description": "Quién escribió el mensaje: customer=cliente, bot=IA/regla/flow/followup, human=API/panel, unknown=saliente sin origen conocido (teléfono/otro dispositivo o histórico)."
+          },
+          "last_sender_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nombre de quien escribió: el del cliente en entrantes; null en bot/human/unknown. contact_name es SIEMPRE el cliente, también en salientes: no usarlo como remitente."
           }
         }
       },
@@ -2859,7 +2936,7 @@
       },
       "WebhookMessage": {
         "type": "object",
-        "description": "message dentro del payload webhook (message.received/message.sent/message.status). Guardar idempotente por id; origin distingue bot/humano/contacto.",
+        "description": "message dentro del payload webhook (message.received/message.sent/message.status). Guardar idempotente por id. direction/from_me/origin/sender_type/sender_name siempre presentes: distinguen cliente (customer) vs bot vs humano vs unknown. En un message.status sin fila guardada aún, body/type/created_at/contact_name pueden ser null y origin unknown.",
         "additionalProperties": true,
         "required": [
           "id",
@@ -2874,14 +2951,20 @@
           "media",
           "origin",
           "status",
-          "created_at"
+          "created_at",
+          "from_me",
+          "sender_type",
+          "sender_name"
         ],
         "properties": {
           "id": {
             "type": "string"
           },
           "contact": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "phone": {
             "type": [
@@ -2905,7 +2988,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Nombre del cliente (guardado/verificado/pushName) o null. Siempre el cliente, también en mensajes salientes del bot/humano."
           },
           "direction": {
             "type": "string",
@@ -2915,10 +2999,16 @@
             ]
           },
           "body": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "type": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "media": {
             "type": [
@@ -2939,8 +3029,32 @@
             "type": "string"
           },
           "created_at": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time"
+          },
+          "from_me": {
+            "type": "boolean",
+            "description": "true si el mensaje es saliente (bot/humano/desconocido), false si lo escribió el cliente."
+          },
+          "sender_type": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "bot",
+              "human",
+              "unknown"
+            ],
+            "description": "Quién escribió el mensaje: customer=cliente, bot=IA/regla/flow/followup, human=API/panel, unknown=saliente sin origen conocido (teléfono/otro dispositivo o histórico)."
+          },
+          "sender_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nombre de quien escribió: el del cliente en entrantes; null en bot/human/unknown. contact_name es SIEMPRE el cliente, también en salientes: no usarlo como remitente."
           }
         }
       },

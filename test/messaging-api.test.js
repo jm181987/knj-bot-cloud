@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {createHash,createHmac} from 'node:crypto';
 import {createManagementApi,managementScopes} from '../src/management-api.js';
 import {missing,invalid} from '../src/management-api-validation.js';
-import {messageStatus,normalizePhone,validateHttpsUrl,signWebhook,deliverWebhook,createWebhookDispatcher,baileysPayload,messageFields,conversationAiFields,webhookEvents} from '../src/messaging-webhook.js';
+import {messageStatus,normalizePhone,validateHttpsUrl,signWebhook,deliverWebhook,createWebhookDispatcher,baileysPayload,messageFields,conversationAiFields,webhookEvents,senderIdentityFields,normalizeWebhookMessage} from '../src/messaging-webhook.js';
 import {messageIdentity,contactIdentityFields} from '../src/identity.js';
 import {incomingNames,incomingContactName} from '../src/tenant-names.js';
 
@@ -120,7 +120,7 @@ test('send text and media, validation, scope and tenant isolation',async t=>{
  const f=await system(t);
  const ok=await f.call(base+'/instances/10/messages',{method:'POST',body:{to:'+598 94 920 949',type:'text',text:'Hola'}});
  assert.equal(ok.status,201);
- assert.deepEqual(ok.body.data,{id:'SENT1',instance_id:'10',to:'59894920949',phone:'59894920949',type:'text',origin:'human',status:'sent',created_at:'2026-12-18T10:04:00.000Z'});
+ assert.deepEqual(ok.body.data,{id:'SENT1',instance_id:'10',to:'59894920949',phone:'59894920949',type:'text',direction:'out',origin:'human',from_me:true,sender_type:'human',sender_name:null,status:'sent',created_at:'2026-12-18T10:04:00.000Z'});
  assert.deepEqual(f.sent[0],['10','59894920949@s.whatsapp.net',{text:'Hola'}]);
  const media=await f.call(base+'/instances/10/messages',{method:'POST',body:{to:'59894920949',type:'audio',media_url:'https://cdn.example.com/a.ogg',mimetype:'audio/ogg'}});
  assert.equal(media.status,201);
@@ -204,7 +204,7 @@ test('webhook delivery signs the raw body and never follows redirects',async()=>
  const expected='sha256='+createHmac('sha256',secret).update(options.body).digest('hex');
  assert.equal(options.headers['X-KNJ-Signature'],expected);
  assert.equal(signWebhook(secret,options.body),expected);
- assert.deepEqual(JSON.parse(options.body),{event:'message.received',instance_id:'10',company_id:'1',message});
+ assert.deepEqual(JSON.parse(options.body),{event:'message.received',instance_id:'10',company_id:'1',message:{...message,phone:null,jid:null,lid:null,contact_name:null,origin:'contact',from_me:false,sender_type:'customer',sender_name:null,media:null}});
  // disabled / unsubscribed: no call
  assert.equal(await deliverWebhook({config:{url:'https://crm.example.com/hook',secret,events:[],enabled:true},event:'message.received',instance_id:'10',company_id:'1',message,fetchImpl}),false);
  assert.equal(calls.length,1);
@@ -399,4 +399,36 @@ test('webhook dispatcher isolates instances and one slow company cannot starve a
  release();
  assert.equal(await a1,true);assert.equal(await a2,true);
  assert.deepEqual(delivered,['20:B1','10:A1','10:A2']);
+});
+
+test('sender identity distinguishes customer, bot, human and unknown on every payload',async()=>{
+ // contact_name is always the customer; sender_* says who wrote it.
+ assert.deepEqual(senderIdentityFields({direction:'in',origin:'contact',contact_name:'María'}),
+  {direction:'in',origin:'contact',from_me:false,sender_type:'customer',sender_name:'María'});
+ assert.deepEqual(senderIdentityFields({direction:'out',origin:'bot',contact_name:'María'}),
+  {direction:'out',origin:'bot',from_me:true,sender_type:'bot',sender_name:null});
+ assert.deepEqual(senderIdentityFields({direction:'out',origin:'human',contact_name:'María'}),
+  {direction:'out',origin:'human',from_me:true,sender_type:'human',sender_name:null});
+ assert.deepEqual(senderIdentityFields({direction:'out',contact_name:'María'}),
+  {direction:'out',origin:'unknown',from_me:true,sender_type:'unknown',sender_name:null});
+ assert.deepEqual(senderIdentityFields({direction:'in'}),
+  {direction:'in',origin:'contact',from_me:false,sender_type:'customer',sender_name:null});
+ // A partial message.status (stored row not found yet) still carries the
+ // full documented shape with explicit nulls, never absent identity fields.
+ const partial=normalizeWebhookMessage('message.status',{id:'X1',contact:'59894920949',phone:'59894920949',jid:'59894920949@s.whatsapp.net',lid:'123456@lid',direction:'out',from_me:true,status:'delivered'});
+ assert.deepEqual(partial,{id:'X1',contact:'59894920949',phone:'59894920949',jid:'59894920949@s.whatsapp.net',lid:'123456@lid',direction:'out',from_me:true,status:'delivered',contact_name:null,origin:'unknown',sender_type:'unknown',sender_name:null,body:null,type:null,media:null,created_at:null});
+ // Dispatcher: unenriched status is delivered normalized; an unknown-origin
+ // event never downgrades a stored bot origin.
+ const secret='s'.repeat(32);const seen=[];
+ const dispatcher=createWebhookDispatcher({
+  getConfig:async()=>({url:'https://crm.example.com/hook',secret,events:['message.status'],enabled:true,company_id:'1'}),
+  getMessage:async(id,mid)=>mid==='BOT1'?{id:mid,contact:'59894920949',phone:'59894920949',jid:null,lid:null,contact_name:'María',direction:'out',body:'hola',type:'text',media:null,origin:'bot',from_me:true,sender_type:'bot',sender_name:null,status:'sent',created_at:'2026-12-18T10:02:00.000Z'}:null,
+  fetchImpl:async(url,options)=>{seen.push(JSON.parse(options.body).message);return {ok:true,status:204}},
+  log:()=>{},statsIntervalMs:0});
+ assert.equal(await dispatcher.dispatch('10','message.status',{id:'GHOST1',contact:'59894920949',direction:'out',status:'delivered'}),true);
+ assert.equal(seen[0].origin,'unknown');assert.equal(seen[0].sender_type,'unknown');assert.equal(seen[0].from_me,true);
+ assert.equal(seen[0].body,null);assert.equal(seen[0].contact_name,null);
+ assert.equal(await dispatcher.dispatch('10','message.status',{id:'BOT1',contact:'59894920949',direction:'out',origin:'unknown',sender_type:'unknown',status:'read'}),true);
+ assert.equal(seen[1].origin,'bot');assert.equal(seen[1].sender_type,'bot');assert.equal(seen[1].status,'read');
+ assert.equal(seen[1].contact_name,'María');assert.equal(seen[1].sender_name,null);
 });

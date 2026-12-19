@@ -39,6 +39,8 @@ test('message projection resolves phone, name and origin from a LID chat',async(
  assert.equal(message.contact,'59894920949');
  assert.equal(message.contact_name,'María');
  assert.equal(message.origin,'bot');
+ assert.equal(message.direction,'out');assert.equal(message.from_me,true);
+ assert.equal(message.sender_type,'bot');assert.equal(message.sender_name,null,'contact_name is the customer, never the bot sender');
  assert.equal(message.status,'read');
  const select=calls.find(([sql])=>sql.includes('m.external_id AS id'))[0];
  assert.match(select,/knj_runtime_contact_aliases/);
@@ -51,7 +53,8 @@ test('conversation list merges alias threads and exposes AI pause state',async()
  assert.equal(rows.length,1);
  assert.equal(rows[0].phone,'59894920949');
  assert.equal(rows[0].contact_name,'María');
- assert.equal(rows[0].last_origin,'bot');
+ assert.equal(rows[0].last_origin,'bot');assert.equal(rows[0].last_from_me,true);
+ assert.equal(rows[0].last_sender_type,'bot');assert.equal(rows[0].last_sender_name,null);
  assert.equal(rows[0].ai_enabled,false);
  assert.equal(rows[0].manual,true);
  assert.equal(rows[0].effective_ai_enabled,false);

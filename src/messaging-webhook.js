@@ -23,6 +23,37 @@ export function normalizePhone(value){
   return digits;
 }
 export const phoneToJid=phone=>phone+'@s.whatsapp.net';
+// Sender identity, explicit on every message projection (webhook, history,
+// conversations, send response). contact_name is ALWAYS the customer, even
+// on outgoing bot/human messages, so a CRM must never use it as the sender
+// name: sender_type/sender_name say who actually wrote the message.
+// origin keeps its historical values (bot|human|contact|unknown);
+// sender_type is the same fact with contact spelled customer.
+// sender_name is the customer's name for incoming messages and null for
+// bot/human/unknown (no individual operator identity is known), unless an
+// emitter explicitly provides one.
+export function senderIdentityFields({direction,origin,contact_name,sender_name}={}){
+  const dir=direction==='in'||direction==='out'?direction:(origin==='contact'||origin==='customer'?'in':'out');
+  const org=['bot','human','contact','unknown'].includes(origin)?origin:(origin==='customer'?'contact':dir==='in'?'contact':'unknown');
+  const sender_type=org==='contact'?'customer':org;
+  return {direction:dir,origin:org,from_me:dir==='out',sender_type,
+    sender_name:sender_type==='customer'?(contact_name||null):(typeof sender_name==='string'&&sender_name?sender_name:null)};
+}
+// Guarantee the full documented webhook shape at the delivery boundary, so
+// no emitter (or a message.status whose stored row is not found yet) can
+// send a payload without direction/origin/sender identity. Unknown values
+// are explicit nulls / origin:"unknown", never absent fields.
+export function normalizeWebhookMessage(event,message={}){
+  const m=message&&typeof message==='object'?message:{};
+  const direction=m.direction==='in'||m.direction==='out'?m.direction:(event==='message.received'?'in':'out');
+  const identity=senderIdentityFields({...m,direction});
+  return {...m,
+    contact:m.contact??m.phone??null,phone:m.phone??null,jid:m.jid??null,lid:m.lid??null,
+    contact_name:m.contact_name??null,...identity,
+    body:m.body??null,type:m.type??null,media:m.media??null,
+    status:m.status??(direction==='in'?'received':'sent'),created_at:m.created_at??null};
+}
+
 // "59894920949@s.whatsapp.net" / "59894920949:3@s.whatsapp.net" / lid -> digits part.
 export const jidToPhone=contact=>String(contact??'').split('@')[0].split(':')[0];
 
@@ -161,7 +192,7 @@ export const signWebhook=(secret,rawBody)=>'sha256='+createHmac('sha256',secret)
 // public URL cannot bounce the payload to a private host.
 export async function deliverWebhook({config,event,instance_id,company_id,message,fetchImpl=globalThis.fetch,timeoutMs=10000}){
   if(!config?.enabled||!config.url||!config.secret||!config.events?.includes(event))return false;
-  const rawBody=JSON.stringify({event,instance_id:String(instance_id),company_id:company_id==null?null:String(company_id),message});
+  const rawBody=JSON.stringify({event,instance_id:String(instance_id),company_id:company_id==null?null:String(company_id),message:normalizeWebhookMessage(event,message)});
   const response=await fetchImpl(config.url,{
     method:'POST',
     redirect:'manual',
@@ -228,8 +259,12 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
       if(getMessage&&message?.body===undefined){
         const stored=await getMessage(instanceId,message.id).catch(()=>null);
         // Stored row enriches body/name/phone/origin; the event wins,
-        // except nulls (e.g. unresolved LID) never erase known values.
-        if(stored)full={...stored,...Object.fromEntries(Object.entries(message).filter(([,v])=>v!==null&&v!==undefined))};
+        // except nulls (e.g. unresolved LID) never erase known values, and
+        // an origin:"unknown" event never downgrades a known bot/human/
+        // contact origin (same for its derived sender_type/sender_name).
+        if(stored){const eventFields=Object.fromEntries(Object.entries(message).filter(([,v])=>v!==null&&v!==undefined));
+          if(eventFields.origin==='unknown'&&stored.origin&&stored.origin!=='unknown'){delete eventFields.origin;delete eventFields.sender_type;delete eventFields.sender_name}
+          full={...stored,...eventFields}}
       }
       const delivered=await deliverWebhook({config,event,instance_id:instanceId,company_id:config.company_id,message:full,fetchImpl,timeoutMs});
       count(event,delivered?'delivered':'skipped');
