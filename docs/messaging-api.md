@@ -26,7 +26,14 @@ Una clave limitada a una empresa solo accede a instancias de esa empresa;
 fuera de ámbito la respuesta es `404`, igual que si no existiera. Errores:
 `{"error":{"code":"...","message":"..."},"request_id":"..."}` con 400
 validación, 401 autenticación, 403 permiso, 404 no existe/fuera de ámbito,
-409 instancia no conectada o no permitida, 429 límite (120/min por clave).
+409 instancia no conectada o no permitida, 429 límite. Una clave con
+`messages:read` o `messages:write` admite 600 solicitudes/minuto y 8
+simultáneas (pensado para sincronizar historial, estado/ajustes y envíos de
+un CRM); las claves sin scopes de mensajería quedan en 120/minuto y 2
+simultáneas, con un máximo de 16 simultáneas por proceso. Las respuestas
+autenticadas incluyen `X-RateLimit-Limit`, `X-RateLimit-Remaining` y
+`X-RateLimit-Reset`; ante un 429 respeta `Retry-After` (segundos reales hasta
+renovar la ventana del minuto, o 1 si fue por simultaneidad).
 
 ## Enviar un mensaje
 

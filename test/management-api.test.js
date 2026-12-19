@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
-import {createManagementApi,managementScopes,parseManagementKeys} from '../src/management-api.js';
+import {createManagementApi,createManagementRateLimiter,managementRateLimits,managementScopes,parseManagementKeys} from '../src/management-api.js';
 import {companyFields,botFields,settingsFields,accountFields,missing,conflict} from '../src/management-api-validation.js';
 import {verifyPassword} from '../src/access.js';
 
@@ -128,13 +128,27 @@ test('validation, payload limits, rate limit and readiness return safe errors',a
  assert.throws(()=>botFields({company_id:'1',name:'x',expires:'2026-02-30'},{create:true}));
  assert.throws(()=>settingsFields({conversation_settings:{voiceSpeed:'1'}}));
  assert.throws(()=>accountFields({password:'short'}));
- const f=await system(t);
+ let time=1700000000000;
+ const f=await system(t,{now:()=>time});
  assert.equal((await f.call(base+'/companies?limit=999')).status,400);
  assert.equal((await f.call(base+'/companies?after=1&after=2')).status,400);
  assert.equal((await f.call(base+'/companies',{method:'POST',body:{name:'x'.repeat(35000)}})).status,413);
  assert.equal((await f.call(base+'/companies',{method:'POST',body:{name:'x'},headers:{'Content-Type':'text/plain'}})).status,415);
- for(let i=0;i<116;i++)assert.equal((await f.call(base)).status,200);
- assert.equal((await f.call(base)).status,429);
+ // A key without messages:* keeps the strict admin quota: 120/min.
+ let last;
+ for(let i=0;i<120;i++){last=await f.call(base,{token:readToken});assert.equal(last.status,200)}
+ assert.equal(last.headers.get('x-ratelimit-limit'),'120');
+ assert.equal(last.headers.get('x-ratelimit-remaining'),'0');
+ assert.equal(last.headers.get('x-ratelimit-reset'),String((time+60000)/1000));
+ const limitedResponse=await f.call(base,{token:readToken});
+ assert.equal(limitedResponse.status,429);assert.equal(limitedResponse.body.error.code,'rate_limited');
+ assert.equal(limitedResponse.headers.get('retry-after'),'60');
+ assert.equal(limitedResponse.headers.get('x-ratelimit-remaining'),'0');
+ // Retry-After tracks the real time left in the window, then it resets.
+ time+=45000;
+ assert.equal((await f.call(base,{token:readToken})).headers.get('retry-after'),'15');
+ time+=15000;
+ assert.equal((await f.call(base,{token:readToken})).status,200);
  const down=await system(t,{ready:()=>false});assert.equal((await down.call(base+'/bots')).status,503);
 });
 
@@ -170,4 +184,68 @@ test('revoking an environment key persists in the authentication gate and reject
  assert.doesNotMatch(JSON.stringify(logs),/secret|example\.com/);
  const unavailable=await system(t,{getKeyStore:()=>null});
  assert.equal((await unavailable.call(base)).status,503);
+});
+
+test('messaging keys get a higher bounded quota and concurrency, admin-only keys stay strict',()=>{
+ assert.deepEqual(managementRateLimits.standard,{perMinute:120,concurrent:2});
+ assert.deepEqual(managementRateLimits.messaging,{perMinute:600,concurrent:8});
+ let time=1700000000000;
+ const limiter=createManagementRateLimiter(()=>time);
+ const crm={id:'crm',source:'panel',scopes:new Set(['messages:read','messages:write','instances:read','settings:read'])};
+ const admin={id:'admin',source:'environment',scopes:new Set(['companies:read','companies:write'])};
+ const webhooksOnly={id:'hooks',source:'panel',scopes:new Set(['webhooks:read','webhooks:write'])};
+ const throws429=fn=>{try{fn()}catch(e){assert.equal(e.status,429);assert.equal(e.code,'rate_limited');return e}assert.fail('expected 429')};
+ // Concurrency: 8 simultaneous for the CRM key, the 9th is limited with a
+ // short Retry-After (a slot frees when a request finishes, not in 60s).
+ const held=Array.from({length:8},()=>limiter.acquire(crm));
+ assert.equal(held[0].rateLimit.limit,600);
+ assert.equal(throws429(()=>limiter.acquire(crm)).retryAfter,1);
+ held.pop().release();
+ limiter.acquire(crm).release();
+ for(const slot of held)slot.release();
+ // Minute quota: a history sync well past the old 120 cap fits, 600 is the cap.
+ for(let i=9;i<600;i++)limiter.acquire(crm).release();
+ time+=45000;
+ const quota=throws429(()=>limiter.acquire(crm));
+ assert.equal(quota.retryAfter,15);assert.equal(quota.rateLimit.remaining,0);
+ assert.equal(quota.rateLimit.reset,(1700000000000+60000)/1000);
+ time+=15000;
+ assert.equal(limiter.acquire(crm).rateLimit.remaining,599);
+ // Admin-only and webhooks-only keys keep 120/min and 2 concurrent.
+ for(const key of [admin,webhooksOnly]){
+  const slots=[limiter.acquire(key),limiter.acquire(key)];
+  assert.equal(slots[0].rateLimit.limit,120);
+  assert.equal(throws429(()=>limiter.acquire(key)).retryAfter,1);
+  for(const slot of slots)slot.release();
+  for(let i=2;i<120;i++)limiter.acquire(key).release();
+  assert.equal(throws429(()=>limiter.acquire(key)).rateLimit.remaining,0);
+ }
+});
+test('global and authentication concurrency stay bounded above the per-key messaging limit',()=>{
+ const limiter=createManagementRateLimiter(()=>1700000000000);
+ const key=id=>({id,source:'panel',scopes:new Set(['messages:read'])});
+ const held=[...Array.from({length:8},()=>limiter.acquire(key('crm-a'))),...Array.from({length:8},()=>limiter.acquire(key('crm-b')))];
+ assert.equal(held.length,managementRateLimits.globalConcurrent);
+ assert.throws(()=>limiter.acquire(key('crm-c')),e=>e.status===429&&e.retryAfter===1);
+ held.pop().release();
+ limiter.acquire(key('crm-c')).release();
+ for(const slot of held)slot.release();
+ const auth=Array.from({length:managementRateLimits.authConcurrent},()=>limiter.acquireAuth());
+ assert.throws(()=>limiter.acquireAuth(),e=>e.status===429&&e.retryAfter===1);
+ auth.pop()();
+ limiter.acquireAuth()();
+ for(const release of auth)release();
+});
+test('messaging key syncs past the old 120/min cap over HTTP with rate-limit headers',async t=>{
+ const time=1700000000000;
+ const f=await system(t,{now:()=>time});
+ // globalToken holds every scope, including messages:*: a CRM-style burst of
+ // history/state/settings/send calls must not hit the old admin cap.
+ let last;
+ for(let i=0;i<130;i++){last=await f.call(base);assert.equal(last.status,200)}
+ assert.equal(last.headers.get('x-ratelimit-limit'),'600');
+ assert.equal(last.headers.get('x-ratelimit-remaining'),'470');
+ assert.equal(last.headers.get('x-ratelimit-reset'),String((time+60000)/1000));
+ // Throughput is not access: scope checks still apply to the same key.
+ assert.equal((await f.call(base+'/bots/10/settings',{token:readToken})).status,403);
 });
