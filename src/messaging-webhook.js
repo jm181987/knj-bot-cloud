@@ -50,7 +50,7 @@ export function normalizeWebhookMessage(event,message={}){
   return {...m,
     contact:m.contact??m.phone??null,phone:m.phone??null,jid:m.jid??null,lid:m.lid??null,
     contact_name:m.contact_name??null,...identity,
-    body:m.body??null,type:m.type??null,media:m.media??null,...(m.routing&&typeof m.routing==='object'&&typeof m.routing.area==='string'?{routing:{area:m.routing.area.slice(0,60),confidence:Number.isFinite(Number(m.routing.confidence))?Number(m.routing.confidence):null}}:{}),
+    body:m.body??null,type:m.type??null,media:m.media??null,...(m.routing&&typeof m.routing==='object'&&typeof m.routing.area==='string'?{routing:{area:m.routing.area.slice(0,60),confidence:m.routing.confidence===null||m.routing.confidence===undefined?null:Number.isFinite(Number(m.routing.confidence))?Number(m.routing.confidence):null}}:{}),
     status:m.status??(direction==='in'?'received':'sent'),created_at:m.created_at??null};
 }
 

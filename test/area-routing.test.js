@@ -12,3 +12,11 @@ test('TV routes to Electrónicos and reply confirms transfer without denial',()=
   assert.match(tenantPrompt({prompt:'x'}),/sí puede transferir y asignar/);
   assert.match(AREA_TRANSFER_INSTRUCTION,/Nunca digas que no tienes habilitada/);
 });
+
+test('all default sectors carry a percentage >=65 for assignment', async () => {
+  const {detectAreaRouting} = await import('../src/area-routing.js');
+  assert.deepEqual(detectAreaRouting('quiero el precio para comprar'), {area:'Ventas',confidence:0.86});
+  assert.deepEqual(detectAreaRouting('no funciona, tengo un error'), {area:'Soporte',confidence:0.86});
+  assert.deepEqual(detectAreaRouting('quiero pagar la factura'), {area:'Cobranzas',confidence:0.86});
+  assert.equal(detectAreaRouting('hola buenas'), null);
+});
