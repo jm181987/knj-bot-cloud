@@ -2,7 +2,7 @@ import {createHash,timingSafeEqual,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {hashPassword} from './access.js';
 import {ManagementError,invalid,missing,conflict,identifier,object,companyFields,botFields,settingsFields,accountFields,email} from './management-api-validation.js';
-import {messageFields,webhookFields,baileysPayload,normalizePhone,phoneToJid} from './messaging-webhook.js';
+import {messageFields,webhookFields,baileysPayload,normalizePhone,phoneToJid,conversationAiFields} from './messaging-webhook.js';
 
 const prefix='/api/v1/admin';
 export const managementScopes=Object.freeze(['companies:read','companies:write','bots:read','bots:write','settings:read','settings:write','instances:read','instances:write','instances:qr','accounts:read','accounts:write','messages:read','messages:write','webhooks:read','webhooks:write']);
@@ -39,6 +39,9 @@ async function authenticate(header,keys,keyStore){
   throw unauthorized();
 }
 function requireScope(key,scope){if(!key.scopes.has(scope))throw forbidden()}
+// Conversation AI pause accepts either settings or messages scopes, so a CRM
+// key with only messages:read/write can take over a conversation.
+function requireAnyScope(key,scopes){if(!scopes.some(scope=>key.scopes.has(scope)))throw forbidden()}
 function method(req,res,allowed){
   if(!allowed.includes(req.method)){
     res.setHeader('Allow',allowed.join(', '));
@@ -107,6 +110,7 @@ export function managementRoute(path){
   if(/^\/instances\/\d{1,18}\/(actions|qr|messages|conversations|webhook)$/.test(tail))return '/instances/{id}/'+tail.split('/')[3];
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+$/.test(tail))return '/instances/{id}/messages/{message_id}';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/messages$/.test(tail))return '/instances/{id}/conversations/{phone}/messages';
+  if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/ai$/.test(tail))return '/instances/{id}/conversations/{phone}/ai';
   return '/unknown';
 }
 export function createManagementApi({env=process.env,ready,getStore,getKeyStore,runtime,aiAvailable=()=>false,renderQr=defaultQr,now=Date.now}={}){
@@ -264,13 +268,16 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         if(!b.allowed)throw conflict('El bot está suspendido, vencido o su empresa no está activa.');
         if(v.status!=='connected')throw conflict('La instancia no está conectada a WhatsApp.');
         if(typeof runtime.sendApi!=='function')throw unavailable();
+        // Human takeover in one call: pause first so an in-flight AI reply
+        // aborts at its pre-send manual check instead of double-answering.
+        if(fields.pause_ai)await store.setConversationAi(id,scope,fields.to,{ai_enabled:false,paused_until:fields.paused_until??null},actor);
         await store.audit(actor,'message.send.requested','bot:'+id);
         let sent;
         try{sent=await runtime.sendApi(id,phoneToJid(fields.to),baileysPayload(fields))}catch(e){
           if(['disconnected','inactive'].includes(e?.message))throw conflict('La instancia no está conectada o no está permitida.');
           throw unavailable();
         }
-        return result(201,{id:sent.id,instance_id:id,to:fields.to,type:fields.type,status:'sent',created_at:sent.created_at||new Date().toISOString()});
+        return result(201,{id:sent.id,instance_id:id,to:fields.to,phone:fields.to,type:fields.type,origin:'human',status:'sent',created_at:sent.created_at||new Date().toISOString(),...(fields.pause_ai?{ai_enabled:false,paused_until:fields.paused_until??null}:{})});
       }
       if(resource==='instances'&&sub==='messages'&&parts.length===4){
         method(req,res,['GET']);query(url);requireScope(key,'messages:read');
@@ -289,6 +296,13 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         const phone=normalizePhone(decodePart(extra));
         const {after,limit}=cursorPagination(query(url,['after','limit']));
         return json(200,cursorPage(await store.listConversationMessages(id,scope,phoneToJid(phone),after,limit+1),limit));
+      }
+      if(resource==='instances'&&sub==='conversations'&&parts.length===5&&parts[4]==='ai'){
+        method(req,res,['GET','PATCH']);query(url);
+        requireAnyScope(key,req.method==='GET'?['settings:read','messages:read']:['settings:write','messages:write']);
+        const phone=normalizePhone(decodePart(extra));
+        if(req.method==='GET')return result(200,await store.getConversationAi(id,scope,phone));
+        return result(200,await store.setConversationAi(id,scope,phone,conversationAiFields(await readJson(req)),actor));
       }
       if(resource==='instances'&&sub==='webhook'&&parts.length===3){
         method(req,res,['GET','PUT','DELETE']);

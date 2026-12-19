@@ -6,7 +6,7 @@ import {invalid,object} from './management-api-validation.js';
 // delivery is logged by the caller and lost. Receivers must reconcile via
 // the read endpoints (see docs/messaging-api.md).
 
-export const webhookEvents=Object.freeze(['message.received','message.status']);
+export const webhookEvents=Object.freeze(['message.received','message.sent','message.status']);
 export const messageTypes=Object.freeze(['text','image','document','audio']);
 
 // wa_status (Baileys WAMessageStatus) -> API status. null depends on direction.
@@ -64,11 +64,42 @@ function optionalString(v,key,max){
   return v[key];
 }
 
+// paused_until: null/absent = indefinite pause; otherwise a future ISO
+// date-time at most 30 days ahead. Returns normalized ISO string or null.
+export function pausedUntil(value,now=Date.now()){
+  if(value===null||value===undefined)return null;
+  if(typeof value!=='string')throw invalid('Campo inválido: paused_until.');
+  const time=Date.parse(value);
+  if(!Number.isFinite(time)||time<=now||time>now+30*24*60*60*1000)
+    throw invalid('paused_until debe ser una fecha futura (máx. 30 días) o null.');
+  return new Date(time).toISOString();
+}
+
+// PATCH .../conversations/{phone}/ai body: {ai_enabled:boolean,paused_until?}
+export function conversationAiFields(v,now=Date.now()){
+  object(v,['ai_enabled','paused_until']);
+  if(typeof v.ai_enabled!=='boolean')throw invalid('Campo inválido: ai_enabled.');
+  if(v.ai_enabled&&Object.hasOwn(v,'paused_until')&&v.paused_until!==null)
+    throw invalid('paused_until solo aplica con ai_enabled: false.');
+  return {ai_enabled:v.ai_enabled,paused_until:v.ai_enabled?null:pausedUntil(v.paused_until,now)};
+}
+
 export function messageFields(v){
-  object(v,['to','type','text','media_url','caption','filename','mimetype']);
+  object(v,['to','type','text','media_url','caption','filename','mimetype','pause_ai','paused_until']);
   const to=normalizePhone(v.to);
   if(!messageTypes.includes(v.type))throw invalid('Campo inválido: type.');
   const out={to,type:v.type};
+  // Optional human takeover: pause_ai pauses the AI for this conversation
+  // before sending (same state as PATCH .../conversations/{phone}/ai).
+  // Omitted/false keeps the historical behavior: sending does not pause.
+  if(Object.hasOwn(v,'pause_ai')){
+    if(typeof v.pause_ai!=='boolean')throw invalid('Campo inválido: pause_ai.');
+    out.pause_ai=v.pause_ai;
+  }
+  if(Object.hasOwn(v,'paused_until')){
+    if(!out.pause_ai)throw invalid('paused_until requiere pause_ai: true.');
+    out.paused_until=pausedUntil(v.paused_until);
+  }
   if(v.type==='text'){
     if(['media_url','caption','filename','mimetype'].some(k=>Object.hasOwn(v,k)))throw invalid('Un mensaje de texto no admite media_url, caption, filename ni mimetype.');
     const text=optionalString(v,'text',8000);
@@ -155,7 +186,9 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
         let full=message;
         if(getMessage&&message?.body===undefined){
           const stored=await getMessage(instanceId,message.id).catch(()=>null);
-          if(stored)full={...stored,...message};
+          // Stored row enriches body/name/phone/origin; the event wins,
+          // except nulls (e.g. unresolved LID) never erase known values.
+          if(stored)full={...stored,...Object.fromEntries(Object.entries(message).filter(([,v])=>v!==null&&v!==undefined))};
         }
         return await deliverWebhook({config,event,instance_id:instanceId,company_id:config.company_id,message:full,fetchImpl,timeoutMs});
       }catch(e){

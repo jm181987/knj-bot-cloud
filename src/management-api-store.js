@@ -1,7 +1,8 @@
 import {newBotToken,tokenHash} from './entitlements.js';
 import {enhancementSettings} from './conversation-enhancements.js';
 import {conflict,missing,invalid} from './management-api-validation.js';
-import {jidToPhone,messageStatus} from './messaging-webhook.js';
+import {messageStatus,phoneToJid} from './messaging-webhook.js';
+import {contactIdentityFields} from './identity.js';
 
 // Projections intentionally exclude token_hash, ai_secret, runtime_qr and credential tables.
 const companySelect='c.id::text AS id,c.name,c.slug,c.plan,c.status,c.currency,c.fee_cents::text AS fee_cents,c.email';
@@ -28,12 +29,58 @@ async function assertAccountLimit(q,b,role,oldEmail){
 
 // Messaging API projections. The webhook secret is stored as-is because HMAC
 // signing needs it; it is never selected into an API response (secret_set only).
-const messageSelect="m.external_id AS id,m.contact,m.direction,m.body,m.created_at,m.wa_status,coalesce(a.kind,'text') AS type";
-const messageFrom='public.knj_runtime_messages m JOIN public.knj_managed_bots b ON b.id=m.bot_id JOIN public.knj_companies c ON c.id=b.company_id LEFT JOIN public.knj_runtime_attachments a ON a.message_id=m.id';
-const messageResult=(instanceId,r)=>r&&({id:r.id,instance_id:String(instanceId),contact:jidToPhone(r.contact),direction:r.direction,body:r.body,type:r.type!=='text'?r.type:({'[image]':'image','[document]':'document','[audio]':'audio'})[r.body]||'text',status:messageStatus(r.wa_status,r.direction),created_at:r.created_at});
+// Contact identity: chats may be stored under a WhatsApp LID (@lid) while the
+// real phone JID is known via knj_runtime_contact_aliases. Projections resolve
+// phone/jid/lid + display name additively; phone is null for unresolved LIDs
+// (LID digits are not a dialable number). origin: bot|human|contact|unknown
+// (unknown = outgoing stored before origin tracking or sent from the phone).
+const aliasJoin='LEFT JOIN public.knj_runtime_contact_aliases al ON al.bot_id=m.bot_id AND (al.lid=m.contact OR al.pn=m.contact)';
+const nameSelect="coalesce(nullif((SELECT name FROM public.knj_tenant_contacts WHERE bot_id=m.bot_id AND contact IN (m.contact,al.pn,al.lid) AND name<>'' ORDER BY CASE WHEN contact=m.contact THEN 0 ELSE 1 END LIMIT 1),''),(SELECT name FROM public.knj_tenant_names WHERE bot_id=m.bot_id AND contact IN (m.contact,al.pn,al.lid) ORDER BY CASE source WHEN 'saved' THEN 1 WHEN 'verified' THEN 2 ELSE 3 END LIMIT 1),'') AS contact_name";
+const messageSelect="m.external_id AS id,m.contact,m.direction,m.body,m.created_at,m.wa_status,m.origin,coalesce(a.kind,'text') AS type,a.mime AS media_mime,a.filename AS media_filename,al.pn AS alias_pn,al.lid AS alias_lid,"+nameSelect;
+const messageFrom='public.knj_runtime_messages m JOIN public.knj_managed_bots b ON b.id=m.bot_id JOIN public.knj_companies c ON c.id=b.company_id LEFT JOIN public.knj_runtime_attachments a ON a.message_id=m.id '+aliasJoin;
+const messageType=r=>r.type!=='text'?r.type:({'[image]':'image','[document]':'document','[audio]':'audio','[video]':'video'})[r.body]||'text';
+const messageResult=(instanceId,r)=>{
+ if(!r)return null;
+ const type=messageType(r);
+ return {id:r.id,instance_id:String(instanceId),...contactIdentityFields(r.contact,r.alias_pn,r.alias_lid),
+  contact_name:r.contact_name||null,direction:r.direction,body:r.body,type,
+  media:type==='text'?null:{kind:type,mimetype:r.media_mime||null,filename:r.media_filename||null},
+  origin:r.origin||(r.direction==='in'?'contact':'unknown'),
+  status:messageStatus(r.wa_status,r.direction),created_at:r.created_at};
+};
 const webhookResult=(instanceId,r)=>({instance_id:String(instanceId),url:r?.url??null,events:r?.events??[],enabled:!!r?.enabled,secret_set:!!r?.secret_set});
+// Conversation AI state from chat_modes rows for the phone JID and its LID
+// alias. manual = any active pause; paused_until = null when indefinite.
+function conversationAiResult(instanceId,phone,r){
+ const manual=!!r?.manual;
+ return {instance_id:String(instanceId),...contactIdentityFields(phoneToJid(phone),phoneToJid(phone),r?.lid||null),
+  contact_name:r?.contact_name||null,ai_enabled:!manual,manual,
+  paused_until:manual?(r.paused_until||null):null,
+  global_ai_enabled:!!r?.global_ai_enabled,
+  effective_ai_enabled:!!r?.global_ai_enabled&&!manual,
+  updated_at:r?.updated_at||null};
+}
+async function conversationAiRow(q,id,phone){
+ const pn=phoneToJid(phone);
+ return row(q,`SELECT b.ai_enabled AS global_ai_enabled,
+   (SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=$2 LIMIT 1) AS lid,
+   coalesce((SELECT bool_or(manual AND (paused_until IS NULL OR paused_until>now())) FROM public.knj_runtime_chat_modes WHERE bot_id=$1 AND contact IN ($2,(SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=$2))),false) AS manual,
+   (SELECT CASE WHEN bool_or(paused_until IS NULL) THEN NULL ELSE max(paused_until) END FROM public.knj_runtime_chat_modes WHERE bot_id=$1 AND manual AND (paused_until IS NULL OR paused_until>now()) AND contact IN ($2,(SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=$2))) AS paused_until,
+   (SELECT max(updated_at) FROM public.knj_runtime_chat_modes WHERE bot_id=$1 AND contact IN ($2,(SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=$2))) AS updated_at,
+   coalesce(nullif((SELECT name FROM public.knj_tenant_contacts WHERE bot_id=$1 AND contact IN ($2,(SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=$2)) AND name<>'' LIMIT 1),''),(SELECT name FROM public.knj_tenant_names WHERE bot_id=$1 AND contact IN ($2,(SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=$2)) ORDER BY CASE source WHEN 'saved' THEN 1 WHEN 'verified' THEN 2 ELSE 3 END LIMIT 1),'') AS contact_name
+  FROM public.knj_managed_bots b WHERE b.id=$1`,[id,pn]);
+}
 export function createManagementStore(pool){
- let webhookTable=null;
+ let webhookTable=null,messagingTables=null;
+ const ensureMessaging=()=>messagingTables??=(async()=>{
+  await pool.query("CREATE TABLE IF NOT EXISTS public.knj_runtime_chat_modes(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id),contact text NOT NULL,manual boolean NOT NULL DEFAULT false,PRIMARY KEY(bot_id,contact))");
+  await pool.query("ALTER TABLE public.knj_runtime_chat_modes ADD COLUMN IF NOT EXISTS paused_until timestamptz, ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(), ADD COLUMN IF NOT EXISTS updated_by text");
+  await pool.query("ALTER TABLE public.knj_runtime_messages ADD COLUMN IF NOT EXISTS origin text");
+  await pool.query("CREATE TABLE IF NOT EXISTS public.knj_runtime_contact_aliases(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,lid text NOT NULL,pn text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(bot_id,lid))");
+  await pool.query("CREATE INDEX IF NOT EXISTS knj_runtime_contact_aliases_pn_idx ON public.knj_runtime_contact_aliases(bot_id,pn)");
+  await pool.query("CREATE TABLE IF NOT EXISTS public.knj_tenant_names(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id),contact text NOT NULL,source text NOT NULL,name text NOT NULL,PRIMARY KEY(bot_id,contact,source))");
+  await pool.query("CREATE TABLE IF NOT EXISTS public.knj_tenant_contacts(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id),contact text NOT NULL,name text NOT NULL DEFAULT '',stage text NOT NULL DEFAULT 'nuevo',tags text[] NOT NULL DEFAULT '{}',notes text NOT NULL DEFAULT '',PRIMARY KEY(bot_id,contact))");
+ })().catch(e=>{messagingTables=null;throw e});
  const ensureWebhooks=()=>webhookTable??=pool.query("CREATE TABLE IF NOT EXISTS public.knj_bot_webhooks (bot_id bigint PRIMARY KEY REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,url text NOT NULL,secret text NOT NULL,events text[] NOT NULL DEFAULT '{}',enabled boolean NOT NULL DEFAULT true,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now())").catch(e=>{webhookTable=null;throw e});
  return {
   async listCompanies(scope,after,limit){return (await pool.query('SELECT '+companySelect+' FROM public.knj_companies c WHERE c.deleted_at IS NULL AND c.id>$1 AND ($2::bigint IS NULL OR c.id=$2) ORDER BY c.id LIMIT $3',[after,scope,limit])).rows.map(companyResult)},
@@ -97,17 +144,56 @@ export function createManagementStore(pool){
     await audit(q,actor,'account.update','bot:'+id);return a;
   })},
   async getMessage(id,scope,messageId){
+    await ensureMessaging();
     return messageResult(id,await row(pool,'SELECT '+messageSelect+' FROM '+messageFrom+' WHERE m.bot_id=$1 AND '+botWhere+' AND m.external_id=$3 ORDER BY m.id DESC LIMIT 1',[id,scope,messageId]));
   },
   async listConversations(id,scope,after,limit){
     if(!await bot(pool,id,scope))throw missing();
-    const rows=(await pool.query("SELECT latest.contact,latest.body AS last_body,latest.direction AS last_direction,latest.created_at AS last_at,latest.id::text AS cursor FROM (SELECT DISTINCT ON(contact) contact,body,direction,created_at,id FROM public.knj_runtime_messages WHERE bot_id=$1 AND (contact LIKE '%@s.whatsapp.net' OR contact LIKE '%@lid') ORDER BY contact,id DESC) latest JOIN public.knj_managed_bots b ON b.id=$1 JOIN public.knj_companies c ON c.id=b.company_id WHERE "+botWhere+" AND ($3::bigint IS NULL OR latest.id<$3) ORDER BY latest.id DESC LIMIT $4",[id,scope,after,limit])).rows;
-    return rows.map(r=>({contact:jidToPhone(r.contact),last_body:r.last_body,last_direction:r.last_direction,last_at:r.last_at,cursor:r.cursor}));
+    await ensureMessaging();
+    // Merge LID and phone-JID threads of the same person via the alias table.
+    const rows=(await pool.query(`SELECT latest.contact,latest.alias_pn,latest.alias_lid,latest.body AS last_body,latest.direction AS last_direction,latest.origin AS last_origin,latest.created_at AS last_at,latest.id::text AS cursor,b.ai_enabled AS global_ai_enabled,
+      coalesce(nullif((SELECT name FROM public.knj_tenant_contacts WHERE bot_id=$1 AND contact IN (latest.contact,latest.alias_pn,latest.alias_lid) AND name<>'' ORDER BY CASE WHEN contact=latest.contact THEN 0 ELSE 1 END LIMIT 1),''),(SELECT name FROM public.knj_tenant_names WHERE bot_id=$1 AND contact IN (latest.contact,latest.alias_pn,latest.alias_lid) ORDER BY CASE source WHEN 'saved' THEN 1 WHEN 'verified' THEN 2 ELSE 3 END LIMIT 1),'') AS contact_name,
+      coalesce((SELECT bool_or(manual AND (paused_until IS NULL OR paused_until>now())) FROM public.knj_runtime_chat_modes WHERE bot_id=$1 AND contact IN (latest.contact,latest.alias_pn,latest.alias_lid)),false) AS manual,
+      (SELECT CASE WHEN bool_or(paused_until IS NULL) THEN NULL ELSE max(paused_until) END FROM public.knj_runtime_chat_modes WHERE bot_id=$1 AND manual AND (paused_until IS NULL OR paused_until>now()) AND contact IN (latest.contact,latest.alias_pn,latest.alias_lid)) AS paused_until
+     FROM (SELECT DISTINCT ON (canonical) canonical,contact,alias_pn,alias_lid,body,direction,origin,created_at,id FROM (
+       SELECT coalesce(al.pn,m.contact) AS canonical,m.contact,al.pn AS alias_pn,al.lid AS alias_lid,m.body,m.direction,m.origin,m.created_at,m.id
+       FROM public.knj_runtime_messages m LEFT JOIN public.knj_runtime_contact_aliases al ON al.bot_id=m.bot_id AND (al.lid=m.contact OR al.pn=m.contact)
+       WHERE m.bot_id=$1 AND (m.contact LIKE '%@s.whatsapp.net' OR m.contact LIKE '%@lid')
+     ) merged ORDER BY canonical,id DESC) latest
+     JOIN public.knj_managed_bots b ON b.id=$1 JOIN public.knj_companies c ON c.id=b.company_id
+     WHERE ${botWhere} AND ($3::bigint IS NULL OR latest.id<$3) ORDER BY latest.id DESC LIMIT $4`,[id,scope,after,limit])).rows;
+    return rows.map(r=>({...contactIdentityFields(r.contact,r.alias_pn,r.alias_lid),contact_name:r.contact_name||null,
+      last_body:r.last_body,last_direction:r.last_direction,
+      last_origin:r.last_origin||(r.last_direction==='in'?'contact':'unknown'),last_at:r.last_at,
+      ai_enabled:!r.manual,manual:!!r.manual,paused_until:r.manual?(r.paused_until||null):null,
+      global_ai_enabled:!!r.global_ai_enabled,effective_ai_enabled:!!r.global_ai_enabled&&!r.manual,
+      cursor:r.cursor}));
   },
   async listConversationMessages(id,scope,contact,after,limit){
     if(!await bot(pool,id,scope))throw missing();
-    const rows=(await pool.query('SELECT '+messageSelect+',m.id::text AS cursor FROM '+messageFrom+' WHERE m.bot_id=$1 AND '+botWhere+' AND m.contact=$3 AND ($4::bigint IS NULL OR m.id<$4) ORDER BY m.id DESC LIMIT $5',[id,scope,contact,after,limit])).rows;
+    await ensureMessaging();
+    // contact is the phone JID; include the same person's LID thread too.
+    const rows=(await pool.query('SELECT '+messageSelect+',m.id::text AS cursor FROM '+messageFrom+' WHERE m.bot_id=$1 AND '+botWhere+' AND (m.contact=$3 OR al.pn=$3 OR al.lid=$3) AND ($4::bigint IS NULL OR m.id<$4) ORDER BY m.id DESC LIMIT $5',[id,scope,contact,after,limit])).rows;
     return rows.map(r=>({...messageResult(id,r),cursor:r.cursor}));
+  },
+  async getConversationAi(id,scope,phone){
+    const b=await bot(pool,id,scope);if(!b?.local_runtime)throw missing();
+    await ensureMessaging();
+    return conversationAiResult(id,phone,await conversationAiRow(pool,id,phone));
+  },
+  async setConversationAi(id,scope,phone,fields,actor){
+    await ensureMessaging();
+    return transaction(pool,async q=>{
+      const b=await bot(q,id,scope,true);if(!b?.local_runtime)throw missing();
+      const pn=phoneToJid(phone);
+      const alias=await row(q,'SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=$2 LIMIT 1',[id,pn]);
+      const contacts=[pn,...(alias?.lid?[alias.lid]:[])];
+      for(const contact of contacts)
+        await q.query("INSERT INTO public.knj_runtime_chat_modes(bot_id,contact,manual,paused_until,updated_at,updated_by) VALUES($1,$2,$3,$4,now(),$5) ON CONFLICT(bot_id,contact) DO UPDATE SET manual=excluded.manual,paused_until=excluded.paused_until,updated_at=now(),updated_by=excluded.updated_by",
+          [id,contact,!fields.ai_enabled,fields.ai_enabled?null:fields.paused_until,'api:'+actor]);
+      await audit(q,actor,fields.ai_enabled?'conversation.ai.resume':'conversation.ai.pause','bot:'+id);
+      return conversationAiResult(id,phone,await conversationAiRow(q,id,phone));
+    });
   },
   async getWebhook(id,scope){
     if(!await bot(pool,id,scope))throw missing();
@@ -141,6 +227,7 @@ export function createManagementStore(pool){
     return row(pool,'SELECT w.url,w.secret,w.events,w.enabled,b.company_id::text AS company_id FROM public.knj_bot_webhooks w JOIN public.knj_managed_bots b ON b.id=w.bot_id JOIN public.knj_companies c ON c.id=b.company_id WHERE w.bot_id=$1 AND b.deleted_at IS NULL AND c.deleted_at IS NULL',[botId]);
   },
   async messageForDispatch(botId,messageId){
+    await ensureMessaging();
     const r=await row(pool,'SELECT '+messageSelect+' FROM '+messageFrom+' WHERE m.bot_id=$1 AND b.deleted_at IS NULL AND c.deleted_at IS NULL AND m.external_id=$2 ORDER BY m.id DESC LIMIT 1',[botId,messageId]);
     if(!r)return null;
     const {instance_id,...message}=messageResult(botId,r);

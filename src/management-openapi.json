@@ -1195,7 +1195,7 @@
     "/instances/{id}/messages": {
       "post": {
         "summary": "Enviar mensaje de WhatsApp",
-        "description": "Permiso: messages:write. 409 si la instancia no está conectada o no está permitida. No pone la conversación en modo manual. Ver docs/messaging-api.md.",
+        "description": "Permiso: messages:write. 409 si la instancia no está conectada o no está permitida. Por defecto no pausa la IA; pause_ai:true toma la conversación como humano antes de enviar. Ver docs/messaging-api.md.",
         "parameters": [
           {
             "name": "id",
@@ -1474,6 +1474,130 @@
                   "required": [
                     "data",
                     "pagination"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/instances/{id}/conversations/{phone}/ai": {
+      "get": {
+        "summary": "Estado de IA de una conversación",
+        "description": "Permiso: settings:read o messages:read. ai_enabled es el estado por conversación; effective_ai_enabled combina el global del bot (settings ai_enabled). Sin pausa previa devuelve ai_enabled:true aunque la conversación no exista.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          },
+          {
+            "name": "phone",
+            "in": "path",
+            "required": true,
+            "description": "Teléfono real con código de país (8-15 dígitos). No usar dígitos de un @lid.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\+?[0-9]{8,15}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ConversationAi"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Pausar/activar IA de una conversación (atención humana)",
+        "description": "Permiso: settings:write o messages:write. ai_enabled:false pausa la IA solo en esta conversación (entrantes se guardan y llegan por webhook, la IA y los followups no responden, el humano envía por POST messages); paused_until opcional (ISO futuro, máx. 30 días; null/ausente = indefinido). ai_enabled:true reactiva. Es el mismo estado manual del panel. Pausar antes de responder como humano evita doble respuesta.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          },
+          {
+            "name": "phone",
+            "in": "path",
+            "required": true,
+            "description": "Teléfono real con código de país (8-15 dígitos). No usar dígitos de un @lid.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\+?[0-9]{8,15}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConversationAiPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ConversationAi"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
                   ]
                 }
               }
@@ -2339,6 +2463,19 @@
           "mimetype": {
             "type": "string",
             "maxLength": 100
+          },
+          "pause_ai": {
+            "type": "boolean",
+            "default": false,
+            "description": "true: pausa la IA de esta conversación antes de enviar (toma humana en una llamada). Ausente/false: no cambia el estado de IA."
+          },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Solo con pause_ai:true. Fin de la pausa (máx. 30 días); null = indefinido."
           }
         }
       },
@@ -2381,6 +2518,28 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "phone": {
+            "type": "string",
+            "description": "Teléfono normalizado del destinatario."
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "human"
+            ],
+            "description": "Envíos por API son siempre humanos."
+          },
+          "ai_enabled": {
+            "type": "boolean",
+            "description": "Solo presente si pause_ai:true (false)."
+          },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       },
@@ -2391,8 +2550,15 @@
           "id",
           "instance_id",
           "contact",
+          "phone",
+          "jid",
+          "lid",
+          "contact_name",
           "direction",
           "body",
+          "type",
+          "media",
+          "origin",
           "status",
           "created_at"
         ],
@@ -2405,7 +2571,35 @@
           },
           "contact": {
             "type": "string",
-            "description": "Dígitos del contacto (sin @s.whatsapp.net)."
+            "description": "Teléfono si está resuelto; si solo se conoce el LID, sus dígitos internos (no marcables). Preferir phone."
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Teléfono real normalizado (código de país + número) o null si el LID aún no se resolvió."
+          },
+          "jid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "JID telefónico <phone>@s.whatsapp.net o null."
+          },
+          "lid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "JID oculto <id>@lid si se conoce, o null."
+          },
+          "contact_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nombre del contacto (guardado/verificado/pushName) o null."
           },
           "direction": {
             "type": "string",
@@ -2420,6 +2614,46 @@
           "type": {
             "type": "string",
             "description": "text|image|document|audio|video (best-effort en historial)."
+          },
+          "media": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "mimetype",
+              "filename"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "mimetype": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "filename": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "description": "Metadatos de adjunto; sin URL descargable en v1. null en texto."
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "bot",
+              "human",
+              "contact",
+              "unknown"
+            ],
+            "description": "bot=IA/regla/followup, human=API o panel, contact=entrante, unknown=saliente histórico o desde el teléfono."
           },
           "status": {
             "type": "string",
@@ -2444,13 +2678,47 @@
         "additionalProperties": false,
         "required": [
           "contact",
+          "phone",
+          "jid",
+          "lid",
+          "contact_name",
           "last_body",
           "last_direction",
-          "last_at"
+          "last_origin",
+          "last_at",
+          "ai_enabled",
+          "manual",
+          "paused_until",
+          "global_ai_enabled",
+          "effective_ai_enabled"
         ],
         "properties": {
           "contact": {
             "type": "string"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "jid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact_name": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "last_body": {
             "type": "string"
@@ -2462,7 +2730,215 @@
               "out"
             ]
           },
+          "last_origin": {
+            "type": "string",
+            "enum": [
+              "bot",
+              "human",
+              "contact",
+              "unknown"
+            ]
+          },
           "last_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ai_enabled": {
+            "type": "boolean",
+            "description": "IA activa en esta conversación (sin pausa)."
+          },
+          "manual": {
+            "type": "boolean"
+          },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "global_ai_enabled": {
+            "type": "boolean"
+          },
+          "effective_ai_enabled": {
+            "type": "boolean",
+            "description": "global_ai_enabled && ai_enabled."
+          }
+        }
+      },
+      "ConversationAiPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ai_enabled"
+        ],
+        "properties": {
+          "ai_enabled": {
+            "type": "boolean",
+            "description": "false pausa la IA en esta conversación; true la reactiva."
+          },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Solo con ai_enabled:false; futuro, máx. 30 días; null/ausente=indefinido."
+          }
+        }
+      },
+      "ConversationAi": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "instance_id",
+          "contact",
+          "phone",
+          "jid",
+          "lid",
+          "contact_name",
+          "ai_enabled",
+          "manual",
+          "paused_until",
+          "global_ai_enabled",
+          "effective_ai_enabled",
+          "updated_at"
+        ],
+        "properties": {
+          "instance_id": {
+            "type": "string"
+          },
+          "contact": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "jid": {
+            "type": "string"
+          },
+          "lid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ai_enabled": {
+            "type": "boolean"
+          },
+          "manual": {
+            "type": "boolean"
+          },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "global_ai_enabled": {
+            "type": "boolean"
+          },
+          "effective_ai_enabled": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "WebhookMessage": {
+        "type": "object",
+        "description": "message dentro del payload webhook (message.received/message.sent/message.status). Guardar idempotente por id; origin distingue bot/humano/contacto.",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "contact",
+          "phone",
+          "jid",
+          "lid",
+          "contact_name",
+          "direction",
+          "body",
+          "type",
+          "media",
+          "origin",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "contact": {
+            "type": "string"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "jid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "in",
+              "out"
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "media": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "bot",
+              "human",
+              "contact",
+              "unknown"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "created_at": {
             "type": "string",
             "format": "date-time"
           }
@@ -2493,10 +2969,12 @@
               "type": "string",
               "enum": [
                 "message.received",
+                "message.sent",
                 "message.status"
               ]
             },
-            "uniqueItems": true
+            "uniqueItems": true,
+            "description": "message.received=entrante, message.sent=saliente bot/humano (ver origin), message.status=acuses."
           },
           "enabled": {
             "type": "boolean",
@@ -2530,6 +3008,7 @@
               "type": "string",
               "enum": [
                 "message.received",
+                "message.sent",
                 "message.status"
               ]
             }
