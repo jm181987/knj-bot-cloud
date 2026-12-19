@@ -75,3 +75,39 @@ test('widget appearance round trips, defaults to the saved brand and rejects uns
  assert.match(view,/class="widget-activation"><input type="checkbox"[^>]+><span>Mostrar en sitios autorizados/);
  for(const invalid of [{font:'constructor'},{width:'100vw'},{accent:'blue'},{background:'url(x)'},{outgoing:'#000'},{incoming:'black'},{diameter:'0'},{size:'44'},{corners:'-1'},{launcher:'script'},{caption:'a'.repeat(21)}])assert.throws(()=>parse(invalid),{code:'CHANNEL_WIDGET'});
 });
+
+test('widget treats www and apex as the same authorized site, nothing else',async t=>{
+ const history=new Map(),direct='b'.repeat(48);
+ let allowed=['https://www.grupozarko.com.br'];
+ const store={
+  widgetConfig:async(k,o)=>k===key&&allowed.includes(o)?{bot_id:'7',public_key:direct,widget:parse()}:null,
+  receive:async m=>{history.set(m.peer,[{direction:'in',body:m.body}]);return {status:'queued'}},
+  visitorMessages:async(bot,peer)=>history.get(peer)||[],
+  publicConfig:async()=>({bot_id:'7',public_key:direct,enabled:true,allowed:true})
+ };
+ const rt=createChannels({db:{},store});rt.tick=async()=>{};
+ const server=createServer(async(req,res)=>{if(!await publicChannelRequest(req,res,new URL(req.url,'http://localhost'),rt))res.end()});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>{server.closeAllConnections();server.close()});
+ const base='http://127.0.0.1:'+server.address().port,path=base+'/chat-widget/'+key+'?site=';
+ const www='https://www.grupozarko.com.br',apex='https://grupozarko.com.br';
+ const headers={'X-KNJ-Visitor':'1'.repeat(64),'Content-Type':'application/json'};
+ // www autorizado: el apex entra, con frame-ancestors y data-site del origen real (apex).
+ const frameApex=await fetch(path+apex);
+ assert.equal(frameApex.status,200);
+ assert.ok(frameApex.headers.get('content-security-policy').endsWith('frame-ancestors '+apex));
+ assert.ok((await frameApex.text()).includes('data-site="'+apex+'"'));
+ // La conversación se comparte entre apex y www para el mismo visitante.
+ assert.equal((await fetch(path+apex,{method:'POST',headers,body:JSON.stringify({external:'visitor-msg-apex',body:'Hola desde apex'})})).status,202);
+ const readWww=await fetch(path+www+'&messages=1',{headers});
+ assert.equal((await readWww.json()).messages[0].body,'Hola desde apex');
+ // Apex autorizado: www entra, con frame-ancestors de www.
+ allowed=[apex];
+ const frameWww=await fetch(path+www);
+ assert.equal(frameWww.status,200);
+ assert.ok(frameWww.headers.get('content-security-policy').endsWith('frame-ancestors '+www));
+ // Nada más entra: otro subdominio, otro dominio y http siguen 403.
+ assert.equal((await fetch(path+'https://blog.grupozarko.com.br')).status,403);
+ assert.equal((await fetch(path+'https://otro.example.com')).status,403);
+ assert.equal((await fetch(path+'http://grupozarko.com.br')).status,403);
+ assert.equal((await fetch(path+'http://www.grupozarko.com.br')).status,403);
+});
