@@ -9,7 +9,7 @@ import {createStudio} from '../src/studio.js';
 // message.sent with origin, real phone + name resolved from a LID chat.
 test('paused conversation: incoming saved+webhooked, AI silent, human sends, resume restores AI',async()=>{
  const rows=new Map(),sent=[],events=[],aliases=[],names=[],manual=new Set(),ev=new EventEmitter();
- let aiCalls=0,followupClaims=0;
+ let aiCalls=0,followupClaims=0,clock=Date.now();
  const lid='123456@lid',pn='59894920949@s.whatsapp.net';
  const socket={ev,end(){},sendPresenceUpdate:async()=>{},
   sendMessage:async(contact,message)=>{sent.push({contact,message});return {key:{id:'out'+sent.length}}}};
@@ -35,11 +35,11 @@ test('paused conversation: incoming saved+webhooked, AI silent, human sends, res
  };
  const studio=createStudio({env:{AI_GATEWAY_URL:'https://example.com/v1',AI_GATEWAY_KEY:'test',AI_MODEL:'model'},
   request:async()=>{aiCalls++;return new Response(JSON.stringify({choices:[{message:{content:'respuesta IA'}}]}))}});
- const bot=createMultiBot({db,key:'a'.repeat(64),sharedAI:studio,
+ const bot=createMultiBot({db,key:'a'.repeat(64),sharedAI:studio,now:()=>clock,
   load:async()=>({BufferJSON:{replacer:(k,v)=>v,reviver:(k,v)=>v},initAuthCreds:()=>({}),makeWASocket:()=>socket}),
   onMessage:(id,event,message)=>events.push([event,message])});
  await bot.tick();ev.emit('connection.update',{connection:'open'});
- const waitFor=async(fn)=>{for(let i=0;i<100&&!fn();i++)await new Promise(setImmediate);assert.ok(fn())};
+ const waitFor=async(fn)=>{for(let i=0;i<200&&!fn();i++)await new Promise(r=>setTimeout(r,25));assert.ok(fn())};
  const incoming=(id,body)=>ev.emit('messages.upsert',{type:'notify',messages:[
   {key:{remoteJid:lid,remoteJidAlt:pn,id},pushName:'María',message:{conversation:body}}]});
 
@@ -96,7 +96,9 @@ test('paused conversation: incoming saved+webhooked, AI silent, human sends, res
  assert.equal(aiCalls,1);
  cfg.ai_enabled=true;
 
- // Followup fires once unpaused and is emitted as bot.
+ // Followup fires once unpaused and is emitted as bot. The followup scan
+ // is throttled to ~5min per bot, so advance the clock past it.
+ clock+=6*60*1000;
  await bot.tick();
  assert.equal(followupClaims,1);
  await waitFor(()=>events.filter(([e,m])=>e==='message.sent'&&m.origin==='bot').length>=2);

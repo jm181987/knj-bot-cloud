@@ -33,14 +33,31 @@ validación, 401 autenticación, 403 permiso, 404 no existe/fuera de ámbito,
 `messages:read` o `messages:write` admite 600 solicitudes/minuto y 8
 simultáneas (pensado para sincronizar historial, estado/ajustes y envíos de
 un CRM); las claves sin scopes de mensajería quedan en 120/minuto y 2
-simultáneas, con un máximo de 16 simultáneas por proceso. Las claves de una misma empresa comparten la cuota por minuto de su nivel y un tope de 8 simultáneas entre todas: más claves no multiplican el throughput de una empresa ni bloquean a las demás. Una clave global se carga además contra la cuota de la empresa destino de cada solicitud (la misma cubeta compartida), así el tráfico hacia una empresa no deja sin cuota a otra. Las respuestas
+simultáneas, con un máximo de 16 simultáneas y 2400 solicitudes/minuto por
+proceso (contadas antes de autenticar: los 401 y los reintentos de un 429
+también consumen, reintentar en bucle no es gratis). Las cuotas por minuto
+son de ventana deslizante de 60 s: no se puede duplicar la cuota en el
+borde del minuto. Las claves de una misma empresa comparten la cuota por minuto de su nivel y un tope de 8 simultáneas entre todas: más claves no multiplican el throughput de una empresa ni bloquean a las demás. Una clave global se carga además contra la cuota de la empresa destino de cada solicitud (la misma cubeta compartida), así el tráfico hacia una empresa no deja sin cuota a otra. Las respuestas
 autenticadas incluyen `X-RateLimit-Limit`, `X-RateLimit-Remaining` y
-`X-RateLimit-Reset`; ante un 429 respeta `Retry-After` (segundos reales hasta
-renovar la ventana del minuto, o 1 si fue por simultaneidad).
+`X-RateLimit-Reset`; ante un 429 respeta `Retry-After` (segundos reales hasta que la solicitud
+más vieja sale de la ventana deslizante, o 1–3 con jitter si fue por
+simultaneidad: no reintentes todos en el mismo segundo). Reintenta solo
+operaciones idempotentes (GET, PUT webhook, PATCH ai/resume); ante un
+timeout de un POST de envío o creación no reintentes a ciegas: verifica
+primero por GET, porque el mensaje puede haberse enviado.
 
 ## Enviar un mensaje
 
 `POST /instances/{id}/messages` (`messages:write`) → `201`
+
+Los envíos por instancia están ritmados a **1 mensaje/segundo por número de
+WhatsApp** (cola con prioridad: respuestas del bot primero, followups al
+final; máximo 20 en cola por instancia), compartido entre bot, panel y API,
+para no disparar los límites de WhatsApp. Una ráfaga de envíos tarda en
+salir en orden; si la cola está llena responde `429` con `Retry-After` y el
+mensaje **no** se envió (reintentar tras la espera es seguro). La cuota API
+de 600/minuto es para sincronizar, no para enviar 600 WhatsApp/minuto por
+un mismo número.
 
 ```bash
 BASE='https://TU-DOMINIO/api/v1/admin'
@@ -271,7 +288,12 @@ endpoint lento no acumule trabajo en el proceso, las entregas corren con
 concurrencia y cola acotadas: ante una ráfaga que supere la cola se descartan
 primero los `message.status` (el estado vigente se reconcilia por GET), y los
 acuses repetidos o en retroceso de un mismo mensaje se coalescen (solo se
-envía cada estado una vez, en orden creciente). Un cambio de configuración
+envía cada estado una vez, en orden creciente). Si tu endpoint responde
+429/5xx o agota el timeout, esa instancia entra en enfriamiento con backoff
+exponencial y jitter (1 s, 2 s, 4 s… hasta 60 s; un `Retry-After` tuyo se
+respeta como piso): los eventos siguientes esperan en la cola acotada en
+vez de seguir golpeando tu endpoint, y un éxito reinicia el backoff. Si
+respondes 429, manda `Retry-After` con tu espera real. Un cambio de configuración
 del webhook (URL/secreto/`enabled`/`events`) aplica a los eventos dentro de
 los ~2 s siguientes. La entrega es equitativa por instancia: cada una usa solo parte de los slots/cola globales, así el webhook lento o ruidoso de una empresa no demora ni descarta los eventos de otra.
 

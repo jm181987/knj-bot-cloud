@@ -120,7 +120,9 @@ export function createManagementStore(pool){
     if(v.ai_enabled===true&&!aiAvailable)throw conflict('La IA central no tiene una clave configurada.');
     const before=await row(q,'SELECT prompt,ai_enabled,conversation_settings FROM public.knj_managed_bots WHERE id=$1',[id]);
     const prompt=v.prompt??before.prompt,enabled=v.ai_enabled??before.ai_enabled;
-    if(Object.hasOwn(v,'prompt')||Object.hasOwn(v,'ai_enabled'))await q.query('UPDATE public.knj_managed_bots SET prompt=$2,ai_enabled=$3,ai_secret=NULL,prompt_updated_at=now() WHERE id=$1',[id,prompt,enabled]);
+    // Skip the write (and prompt_updated_at churn) when a re-sync sends
+    // the same prompt/enabled values it already has.
+    if(prompt!==before.prompt||enabled!==before.ai_enabled)await q.query('UPDATE public.knj_managed_bots SET prompt=$2,ai_enabled=$3,ai_secret=NULL,prompt_updated_at=now() WHERE id=$1',[id,prompt,enabled]);
     if(v.conversation_settings){const merged=enhancementSettings({...before.conversation_settings,...v.conversation_settings});await q.query('UPDATE public.knj_managed_bots SET conversation_settings=$2 WHERE id=$1',[id,JSON.stringify(merged)])}
     await audit(q,actor,'bot.settings.update',auditTarget(b.company_id,id,settingsFieldList(v)));
     return row(q,'SELECT id::text AS id,prompt,ai_enabled,prompt_updated_at,conversation_settings FROM public.knj_managed_bots WHERE id=$1',[id]);

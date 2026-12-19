@@ -39,6 +39,16 @@ export const managementRateLimits=Object.freeze({
   messaging:Object.freeze({perMinute:600,concurrent:8}),
   companyConcurrent:8,
   globalConcurrent:16,
+  // Process-wide ceiling counted BEFORE authentication (see acquireAuth):
+  // every request that reaches this API, authenticated or not, accepted or
+  // 429-rejected, consumes one global slot. Without it a client retrying a
+  // concurrency/quota 429 in a tight loop never consumed its per-key quota
+  // (rejections were free) while each retry still cost a panel-key DB
+  // lookup during authentication: an unbounded request storm against the
+  // DB bounded only by the 16-slot auth concurrency. 2400/min = four
+  // companies syncing at their full messaging quota at once; beyond that
+  // the process sheds load with a real Retry-After instead of melting.
+  globalPerMinute:2400,
   // Authentication runs before the key (and its tier) is known, so its gate
   // must not pre-empt the per-key concurrency above; it stays bounded to
   // limit unauthenticated lookup load.
@@ -50,39 +60,58 @@ const limited=(retryAfter=60,rateLimit=null)=>{
   if(rateLimit)error.rateLimit=rateLimit;
   return error;
 };
-export function createManagementRateLimiter(now=Date.now){
-  const usage=new Map(),companies=new Map();let active=0,authActive=0;
+// Sliding 60-second window (not fixed buckets): a fixed window lets a
+// client burst 2x quota across the boundary (600 at :59.9 + 600 at :00.1).
+// Here at most perMinute requests pass in ANY rolling 60s, and Retry-After
+// is the real time until the oldest counted request leaves the window.
+export function createManagementRateLimiter(now=Date.now,random=Math.random){
+  const usage=new Map(),companies=new Map();
+  const globalWindow=[];let active=0,authActive=0;
   const tierNameFor=key=>key.scopes.has('messages:read')||key.scopes.has('messages:write')?'messaging':'standard';
-  const windowFor=(bucket,time)=>{if(time-bucket.start>=60000){bucket.start=time;bucket.count=0}return bucket};
+  const prune=(times,time)=>{while(times.length&&times[0]<=time-60000)times.shift();return times};
+  // Concurrency rejections: a slot frees when an in-flight request ends,
+  // so a short retry is right, but a fixed Retry-After: 1 synchronizes
+  // every retrying CRM into the same second. Jitter 1-3s spreads them.
+  const concurrencyRetry=()=>1+Math.floor(random()*3);
+  const windowRetry=(times,time)=>Math.max(1,Math.ceil((times[0]+60000-time)/1000));
+  const chargeGlobal=time=>{
+    prune(globalWindow,time);
+    if(globalWindow.length>=managementRateLimits.globalPerMinute)
+      throw limited(windowRetry(globalWindow,time),
+        {limit:managementRateLimits.globalPerMinute,remaining:0,reset:Math.ceil((globalWindow[0]+60000)/1000)});
+    globalWindow.push(time);
+  };
   return {
+    // Counted once per HTTP request, before the auth DB lookup, so 401s
+    // and 429 retries are not free (see globalPerMinute above).
     acquireAuth(){
-      if(authActive>=managementRateLimits.authConcurrent)throw limited(1);
+      chargeGlobal(now());
+      if(authActive>=managementRateLimits.authConcurrent)throw limited(concurrencyRetry());
       authActive++;
       return ()=>{authActive--};
     },
-    acquire(key){
+    acquire(key,{countGlobal=true}={}){
       const time=now(),id=key.source+':'+key.id,tierName=tierNameFor(key),tier=managementRateLimits[tierName];
-      if(usage.size>128)for(const [k,v] of usage)if(v.active===0&&time-v.start>=60000)usage.delete(k);
-      if(companies.size>128)for(const [k,v] of companies)if(v.active===0&&time-v.messaging.start>=60000&&time-v.standard.start>=60000)companies.delete(k);
-      const current=windowFor(usage.get(id)||{start:time,count:0,active:0},time);
+      if(countGlobal)chargeGlobal(time);
+      if(usage.size>128)for(const [k,v] of usage)if(v.active===0&&!prune(v.times,time).length)usage.delete(k);
+      if(companies.size>128)for(const [k,v] of companies)if(v.active===0&&!prune(v.messaging,time).length&&!prune(v.standard,time).length)companies.delete(k);
+      const current=usage.get(id)||{times:[],active:0};prune(current.times,time);
       // Company bucket: shared per-minute quota per tier plus a shared
       // concurrency cap across all of the company's keys (see above).
-      let company=null,companyWindow=null;
+      let company=null,companyTimes=null;
       if(key.company_id!=null){
-        company=companies.get(String(key.company_id))||{active:0,messaging:{start:time,count:0},standard:{start:time,count:0}};
-        companyWindow=windowFor(company[tierName],time);
+        company=companies.get(String(key.company_id))||{active:0,messaging:[],standard:[]};
+        companyTimes=prune(company[tierName],time);
       }
-      const binding=companyWindow&&companyWindow.count>current.count?companyWindow:current;
-      const rateLimit={limit:tier.perMinute,remaining:Math.max(0,tier.perMinute-binding.count),reset:Math.ceil((binding.start+60000)/1000)};
-      // Minute quota exhausted: Retry-After is the real time left in the
-      // fixed window. Concurrency exhausted: a slot frees as soon as an
-      // in-flight request finishes, so ask for a short retry instead of 60s.
-      if(current.count>=tier.perMinute)throw limited((current.start+60000-time)/1000,rateLimit);
-      if(companyWindow&&companyWindow.count>=tier.perMinute)throw limited((companyWindow.start+60000-time)/1000,rateLimit);
-      if(current.active>=tier.concurrent||(company&&company.active>=managementRateLimits.companyConcurrent)||active>=managementRateLimits.globalConcurrent)throw limited(1,rateLimit);
-      current.count++;current.active++;active++;usage.set(id,current);
-      if(company){companyWindow.count++;company.active++;companies.set(String(key.company_id),company)}
-      rateLimit.remaining=tier.perMinute-Math.max(current.count,companyWindow?.count??0);
+      const binding=companyTimes&&companyTimes.length>current.times.length?companyTimes:current.times;
+      const rateLimit={limit:tier.perMinute,remaining:Math.max(0,tier.perMinute-binding.length),
+        reset:Math.ceil(((binding[0]??time)+60000)/1000)};
+      if(current.times.length>=tier.perMinute)throw limited(windowRetry(current.times,time),rateLimit);
+      if(companyTimes&&companyTimes.length>=tier.perMinute)throw limited(windowRetry(companyTimes,time),rateLimit);
+      if(current.active>=tier.concurrent||(company&&company.active>=managementRateLimits.companyConcurrent)||active>=managementRateLimits.globalConcurrent)throw limited(concurrencyRetry(),rateLimit);
+      current.times.push(time);current.active++;active++;usage.set(id,current);
+      if(company){companyTimes.push(time);company.active++;companies.set(String(key.company_id),company)}
+      rateLimit.remaining=tier.perMinute-Math.max(current.times.length,companyTimes?.length??0);
       let released=false;
       return {rateLimit,release:()=>{if(released)return;released=true;current.active--;active--;if(company)company.active--}};
     },
@@ -94,14 +123,15 @@ export function createManagementRateLimiter(now=Date.now){
     acquireDestination(key,companyId){
       if(key.company_id!=null||companyId==null)return {rateLimit:null,release:()=>{}};
       const time=now(),tierName=tierNameFor(key),tier=managementRateLimits[tierName];
-      if(companies.size>128)for(const [k,v] of companies)if(v.active===0&&time-v.messaging.start>=60000&&time-v.standard.start>=60000)companies.delete(k);
-      const company=companies.get(String(companyId))||{active:0,messaging:{start:time,count:0},standard:{start:time,count:0}};
-      const window=windowFor(company[tierName],time);
-      const rateLimit={limit:tier.perMinute,remaining:Math.max(0,tier.perMinute-window.count),reset:Math.ceil((window.start+60000)/1000)};
-      if(window.count>=tier.perMinute)throw limited((window.start+60000-time)/1000,rateLimit);
-      if(company.active>=managementRateLimits.companyConcurrent)throw limited(1,rateLimit);
-      window.count++;company.active++;companies.set(String(companyId),company);
-      rateLimit.remaining=tier.perMinute-window.count;
+      if(companies.size>128)for(const [k,v] of companies)if(v.active===0&&!prune(v.messaging,time).length&&!prune(v.standard,time).length)companies.delete(k);
+      const company=companies.get(String(companyId))||{active:0,messaging:[],standard:[]};
+      const times=prune(company[tierName],time);
+      const rateLimit={limit:tier.perMinute,remaining:Math.max(0,tier.perMinute-times.length),
+        reset:Math.ceil(((times[0]??time)+60000)/1000)};
+      if(times.length>=tier.perMinute)throw limited(windowRetry(times,time),rateLimit);
+      if(company.active>=managementRateLimits.companyConcurrent)throw limited(concurrencyRetry(),rateLimit);
+      times.push(time);company.active++;companies.set(String(companyId),company);
+      rateLimit.remaining=tier.perMinute-times.length;
       let released=false;
       return {rateLimit,release:()=>{if(released)return;released=true;company.active--}};
     }
@@ -212,6 +242,11 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
   let keys=[];
   try{keys=parseManagementKeys(env.SAAS_MANAGEMENT_API_KEYS)}catch{console.error('Management API environment keys invalid; environment keys disabled')}
   const limiter=createManagementRateLimiter(now);
+  // In-flight settings-reactivation scans, deduped per bot: a CRM that
+  // re-syncs areas/settings (PATCH with ai_enabled:true) must not launch a
+  // fresh pending-reply scan (candidate query + up to 20 resume attempts)
+  // on every sync. Only the false->true transition scans, once.
+  const pendingScans=new Map();
   // Per-key/route/status request counts, flushed to the log every minute.
   // In-memory on purpose: the DB activity log only records requests that
   // acquired a rate-limit slot, so quota/concurrency 429s and 401s were
@@ -253,7 +288,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       const releaseAuth=limiter.acquireAuth();
       let key;try{key=await authenticate(req.headers.authorization,keys,keyStore)}finally{releaseAuth()}
       authenticated=key;
-      const acquired=limiter.acquire(key);release=acquired.release;
+      const acquired=limiter.acquire(key,{countGlobal:false});release=acquired.release;
       res.setHeader('X-RateLimit-Limit',String(acquired.rateLimit.limit));
       res.setHeader('X-RateLimit-Remaining',String(acquired.rateLimit.remaining));
       res.setHeader('X-RateLimit-Reset',String(acquired.rateLimit.reset));
@@ -362,15 +397,28 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
           if(!data)throw missing();return result(200,data);
         }
         const fields=settingsFields(await readJson(req));
+        // Read the previous state only when this PATCH could reactivate:
+        // re-syncing settings/areas with ai_enabled:true while the AI is
+        // already on is not a reactivation and must not rescan pending
+        // conversations (or clear an agent's manual pause) on every sync.
+        const before=fields.ai_enabled===true?await Promise.resolve().then(()=>store.settings(id,scope)).catch(()=>null):null;
+        const wasEnabled=!!before?.ai_enabled;
         const data=await store.patchSettings(id,scope,fields,actor,!!aiAvailable());
         if(!data)throw missing();
-        // Settings reactivation: ai_enabled:true answers recent pending
-        // conversations (bounded, idempotent claim) instead of waiting for
-        // each customer to write again. Additive field; generation is
-        // queued, message.sent webhooks confirm each answer.
-        if(fields.ai_enabled===true&&typeof runtime?.resumePendingForBot==='function'){
-          const pending=await runtime.resumePendingForBot(id,{reason:'settings',limit:20,minAgeMs:0})
-            .catch(()=>({status:'unavailable',scanned:0,queued:0}));
+        // Settings reactivation (false->true transition only): answers
+        // recent pending conversations (bounded, idempotent claim) instead
+        // of waiting for each customer to write again. Additive field;
+        // generation is queued, message.sent webhooks confirm each answer.
+        // Concurrent transitions for the same bot share one scan.
+        if(fields.ai_enabled===true&&before&&!wasEnabled&&typeof runtime?.resumePendingForBot==='function'){
+          let scan=pendingScans.get(String(id));
+          if(!scan){
+            scan=Promise.resolve().then(()=>runtime.resumePendingForBot(id,{reason:'settings',limit:20,minAgeMs:0}))
+              .catch(()=>({status:'unavailable',scanned:0,queued:0}))
+              .finally(()=>{if(pendingScans.get(String(id))===scan)pendingScans.delete(String(id))});
+            pendingScans.set(String(id),scan);
+          }
+          const pending=await scan;
           return result(200,{...data,pending_replies:{status:pending.status,scanned:pending.scanned,queued:pending.queued}});
         }
         return result(200,data);
@@ -441,6 +489,10 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         let sent;
         try{sent=await runtime.sendApi(id,phoneToJid(fields.to),baileysPayload(fields))}catch(e){
           if(['disconnected','inactive'].includes(e?.message))throw conflict('La instancia no está conectada o no está permitida.');
+          // Per-instance WhatsApp send queue full: shed with a real
+          // Retry-After instead of queueing unboundedly or hammering
+          // WhatsApp. The message was NOT sent; retrying is safe.
+          if(e?.message==='busy')throw limited(e.retryAfterSeconds??5);
           throw unavailable();
         }
         return result(201,{id:sent.id,instance_id:id,to:fields.to,phone:fields.to,type:fields.type,...senderIdentityFields({direction:'out',origin:'human'}),status:'sent',created_at:sent.created_at||new Date().toISOString(),...(fields.pause_ai?{ai_enabled:false,paused_until:fields.paused_until??null}:{})});

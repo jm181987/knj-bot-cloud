@@ -31,7 +31,7 @@ test('WhatsApp meeting with Maiko starts the native booking workflow before the 
  const conversation=['Me gustaría reunirme con Maiko mañana','a las 10','Ana Pérez','099123456','sí, confirmo'];
  for(let i=0;i<conversation.length;i++){
   const external='in'+(i+1);ev.emit('messages.upsert',{type:'notify',messages:[{key:{remoteJid:'123@lid',id:external},message:{conversation:conversation[i]}}]});
-  for(let n=0;n<80&&rows.get(external)?.reply_status!=='sent';n++)await new Promise(setImmediate);
+  for(let n=0;n<200&&rows.get(external)?.reply_status!=='sent';n++)await new Promise(r=>setTimeout(r,25));
   assert.equal(rows.get(external)?.reply_status,'sent');
   if(i<conversation.length-1)assert.equal(agenda.rows.length,0);
  }
