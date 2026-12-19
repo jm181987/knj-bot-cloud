@@ -3,7 +3,7 @@
   "info": {
     "title": "KNJ BOT CLOUD – API administrativa",
     "version": "1.0.0",
-    "description": "Administración central. Usar HTTPS y tokens con alcance mínimo. Los POST de creación no son idempotentes. El estado de WhatsApp es asíncrono. Mensajería: scopes messages:read/messages:write y webhooks:read/webhooks:write (docs/messaging-api.md). Límites por clave: con messages:read o messages:write, 600 solicitudes/minuto y 8 simultáneas; sin esos scopes, 120/minuto y 2 simultáneas; máximo 16 simultáneas por proceso. Las respuestas autenticadas incluyen X-RateLimit-Limit, X-RateLimit-Remaining y X-RateLimit-Reset (epoch en segundos); un 429 incluye Retry-After con los segundos reales hasta renovar la ventana del minuto, o 1 si fue por simultaneidad."
+    "description": "Administración central. Usar HTTPS y tokens con alcance mínimo. ADVERTENCIA: una clave global (Toda la plataforma, company_id null) accede a cualquier empresa según sus scopes; equivale a administración central: guárdala solo en un gestor de secretos de servidor, con vencimiento y scopes mínimos, y rótala/revócala ante sospecha. Una clave limitada a una empresa solo accede a la suya (404 fuera de ámbito). Los POST de creación no son idempotentes. El estado de WhatsApp es asíncrono. Mensajería: scopes messages:read/messages:write y webhooks:read/webhooks:write (docs/messaging-api.md). Límites por clave: con messages:read o messages:write, 600 solicitudes/minuto y 8 simultáneas; sin esos scopes, 120/minuto y 2 simultáneas; máximo 16 simultáneas por proceso. Las respuestas autenticadas incluyen X-RateLimit-Limit, X-RateLimit-Remaining y X-RateLimit-Reset (epoch en segundos); un 429 incluye Retry-After con los segundos reales hasta renovar la ventana del minuto, o 1 si fue por simultaneidad. Además de la cuota por clave, cada solicitud de una clave global se carga contra la cuota de la empresa destino (compartida con las claves de esa empresa, máx. 8 simultáneas por empresa), para que una empresa no deje sin cuota a otra. Los cambios se auditan con actor api:<id> (:global si es clave global), empresa/bot destino y nombres de campos cambiados, sin token ni valores."
   },
   "servers": [
     {
@@ -83,7 +83,7 @@
     "/companies": {
       "get": {
         "summary": "Listar empresas",
-        "description": "Permiso: companies:read.",
+        "description": "Permiso: companies:read. Clave global: todas las empresas; clave limitada: solo la suya.",
         "responses": {
           "200": {
             "description": "Correcto",
@@ -159,7 +159,7 @@
       },
       "post": {
         "summary": "Crear empresa",
-        "description": "Permiso: companies:write, clave global.",
+        "description": "Permiso: companies:write, clave global. Una clave limitada responde 403.",
         "responses": {
           "201": {
             "description": "Creado",
@@ -213,7 +213,7 @@
     "/companies/{id}": {
       "get": {
         "summary": "Leer empresa",
-        "description": "Permiso: companies:read.",
+        "description": "Permiso: companies:read. Fuera del ámbito de una clave limitada: 404.",
         "responses": {
           "200": {
             "description": "Correcto",
@@ -259,7 +259,7 @@
       },
       "patch": {
         "summary": "Editar empresa",
-        "description": "Permiso: companies:write.",
+        "description": "Permiso: companies:write. Clave global: cualquier empresa; clave limitada: solo la suya (404 fuera de ámbito).",
         "responses": {
           "200": {
             "description": "Correcto",
@@ -317,7 +317,7 @@
     "/bots": {
       "get": {
         "summary": "Listar bots",
-        "description": "Permiso: bots:read.",
+        "description": "Permiso: bots:read. Clave global: bots de todas las empresas (filtro opcional company_id); clave limitada: solo los de su empresa.",
         "responses": {
           "200": {
             "description": "Correcto",
@@ -402,7 +402,7 @@
       },
       "post": {
         "summary": "Crear bot local",
-        "description": "Permiso: bots:write.",
+        "description": "Permiso: bots:write. Clave global: en cualquier empresa; clave limitada: solo en la suya (404 en otra).",
         "responses": {
           "201": {
             "description": "Creado",
@@ -456,7 +456,7 @@
     "/bots/{id}": {
       "get": {
         "summary": "Leer bot",
-        "description": "Permiso: bots:read.",
+        "description": "Permiso: bots:read. Fuera del ámbito de una clave limitada: 404.",
         "responses": {
           "200": {
             "description": "Correcto",
@@ -502,7 +502,7 @@
       },
       "patch": {
         "summary": "Editar bot",
-        "description": "Permiso: bots:write.",
+        "description": "Permiso: bots:write. Clave global: cualquier bot; clave limitada: solo los de su empresa (404 fuera de ámbito). No cambia la empresa propietaria.",
         "responses": {
           "200": {
             "description": "Correcto",
@@ -560,7 +560,7 @@
     "/bots/{id}/settings": {
       "get": {
         "summary": "Leer ajustes de IA y conversación",
-        "description": "Permiso: settings:read.",
+        "description": "Permiso: settings:read. Fuera del ámbito de una clave limitada: 404.",
         "responses": {
           "200": {
             "description": "Correcto",
@@ -606,7 +606,7 @@
       },
       "patch": {
         "summary": "Actualizar ajustes parciales",
-        "description": "Permiso: settings:write.",
+        "description": "Permiso: settings:write. Clave global: ajustes de cualquier bot; clave limitada: solo los de su empresa (404 fuera de ámbito).",
         "responses": {
           "200": {
             "description": "Correcto",
@@ -936,7 +936,7 @@
     "/instances": {
       "get": {
         "summary": "Listar instancias locales",
-        "description": "Permiso: instances:read.",
+        "description": "Permiso: instances:read. Clave global: instancias de todas las empresas (filtro opcional company_id); clave limitada: solo las de su empresa.",
         "responses": {
           "200": {
             "description": "Correcto",

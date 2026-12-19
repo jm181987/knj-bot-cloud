@@ -23,14 +23,17 @@ Permisos (scopes) nuevos, independientes del resto:
 | `webhooks:read` | Consultar el webhook (nunca devuelve el secreto) |
 
 Una clave limitada a una empresa solo accede a instancias de esa empresa;
-fuera de ámbito la respuesta es `404`, igual que si no existiera. Errores:
+fuera de ámbito la respuesta es `404`, igual que si no existiera. Una clave
+global (Toda la plataforma) accede a instancias de cualquier empresa: es
+administración central, trátala como un secreto de servidor (ver la
+advertencia en [management-api.md](management-api.md)). Errores:
 `{"error":{"code":"...","message":"..."},"request_id":"..."}` con 400
 validación, 401 autenticación, 403 permiso, 404 no existe/fuera de ámbito,
 409 instancia no conectada o no permitida, 429 límite. Una clave con
 `messages:read` o `messages:write` admite 600 solicitudes/minuto y 8
 simultáneas (pensado para sincronizar historial, estado/ajustes y envíos de
 un CRM); las claves sin scopes de mensajería quedan en 120/minuto y 2
-simultáneas, con un máximo de 16 simultáneas por proceso. Las claves de una misma empresa comparten la cuota por minuto de su nivel y un tope de 8 simultáneas entre todas: más claves no multiplican el throughput de una empresa ni bloquean a las demás. Las respuestas
+simultáneas, con un máximo de 16 simultáneas por proceso. Las claves de una misma empresa comparten la cuota por minuto de su nivel y un tope de 8 simultáneas entre todas: más claves no multiplican el throughput de una empresa ni bloquean a las demás. Una clave global se carga además contra la cuota de la empresa destino de cada solicitud (la misma cubeta compartida), así el tráfico hacia una empresa no deja sin cuota a otra. Las respuestas
 autenticadas incluyen `X-RateLimit-Limit`, `X-RateLimit-Remaining` y
 `X-RateLimit-Reset`; ante un 429 respeta `Retry-After` (segundos reales hasta
 renovar la ventana del minuto, o 1 si fue por simultaneidad).

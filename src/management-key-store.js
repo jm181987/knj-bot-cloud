@@ -19,6 +19,9 @@ export function createManagementKeyStore(pool){
    await pool.query("CREATE TABLE IF NOT EXISTS public.knj_management_env_revocations (token_hash char(64) PRIMARY KEY,key_id text NOT NULL,revoked_at timestamptz NOT NULL DEFAULT now())");
    await pool.query("CREATE TABLE IF NOT EXISTS public.knj_management_api_requests (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,key_id text NOT NULL,source text NOT NULL,method text NOT NULL,route text NOT NULL,status smallint NOT NULL,duration_ms integer NOT NULL,request_id uuid NOT NULL,created_at timestamptz NOT NULL DEFAULT now())");
    await pool.query("CREATE INDEX IF NOT EXISTS knj_management_api_requests_created ON public.knj_management_api_requests(created_at)");
+   // Destination company of the request (null = platform-wide, e.g. a global
+   // key listing every company). Attribution only; no token/body/query.
+   await pool.query("ALTER TABLE public.knj_management_api_requests ADD COLUMN IF NOT EXISTS company_id bigint");
   },
   async listKeys(){return (await pool.query(select+" ORDER BY (k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>now())) DESC,k.created_at DESC LIMIT 200")).rows},
   async lookup(hash){return one(pool,'SELECT k.id,k.company_id::text AS company_id,k.scopes FROM '+from+' WHERE k.token_hash=$1 AND '+active,[hash])},
@@ -52,8 +55,8 @@ export function createManagementKeyStore(pool){
    if(!r.rowCount)throw conflict('La clave ya fue revocada.');
    await audit(q,actor,'environment.revoke',id);
   })},
-  async logRequest(v){await pool.query('INSERT INTO public.knj_management_api_requests(key_id,source,method,route,status,duration_ms,request_id) VALUES($1,$2,$3,$4,$5,$6,$7)',[v.key_id,v.source,v.method,v.route,v.status,v.duration_ms,v.request_id])},
-  async listRequests(){return (await pool.query('SELECT key_id,source,method,route,status,duration_ms,request_id,created_at FROM public.knj_management_api_requests ORDER BY id DESC LIMIT 100')).rows},
+  async logRequest(v){await pool.query('INSERT INTO public.knj_management_api_requests(key_id,source,method,route,status,duration_ms,request_id,company_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[v.key_id,v.source,v.method,v.route,v.status,v.duration_ms,v.request_id,v.company_id??null])},
+  async listRequests(){return (await pool.query('SELECT key_id,source,method,route,status,duration_ms,request_id,company_id::text AS company_id,created_at FROM public.knj_management_api_requests ORDER BY id DESC LIMIT 100')).rows},
   async listAudits(){return (await pool.query("SELECT actor,action,target,created_at FROM public.knj_audit WHERE action LIKE 'api.%' OR action LIKE 'management_api.%' ORDER BY id DESC LIMIT 100")).rows},
   async expireRequests(){await pool.query("DELETE FROM public.knj_management_api_requests WHERE created_at<now()-interval '30 days' OR id<=coalesce((SELECT id FROM public.knj_management_api_requests ORDER BY id DESC OFFSET 10000 LIMIT 1),0)")}
  };
