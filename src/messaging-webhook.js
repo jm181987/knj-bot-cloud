@@ -536,7 +536,6 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
         const next=Math.min(...queue.map(job=>cooldowns.get(String(job.instanceId))?.until??Infinity));
         if(Number.isFinite(next)&&!cooldownTimer){
           cooldownTimer=setTimeout(()=>{cooldownTimer=null;pump()},Math.max(1,next-time));
-          cooldownTimer.unref?.();
         }
         return;
       }

@@ -80,7 +80,7 @@ const paceSend=(r,priority,fn)=>{
      r.sendQueue.sort((a,b)=>a.priority-b.priority||a.seq-b.seq);
      const job=r.sendQueue.shift();
      const waitMs=r.sendLastAt+sendIntervalMs-now();
-     if(waitMs>0)await new Promise(done=>{const t=setTimeout(done,waitMs);t.unref?.()});
+     if(waitMs>0)await new Promise(done=>setTimeout(done,waitMs));
      r.sendLastAt=now();
      try{job.resolve(await job.fn())}catch(e){job.reject(e)}
     }
