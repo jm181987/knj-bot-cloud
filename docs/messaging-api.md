@@ -244,7 +244,7 @@ historial GET sin duplicar: al actualizar por `id`, un `origin` conocido
 envío del bot puede llegar como `unknown` justo antes que su
 `message.sent` definitivo con el mismo `id`). Una respuesta de voz de la IA
 llega como `type:"audio"` con el texto en `body`. Todo payload webhook trae
-siempre `direction` (`in`/`out`), `from_me`, `origin`, `sender_type` y, cuando se detecta un sector, `routing:{area,confidence}` para que Zarko asigne el responsable del área con confianza >=65%: en `message.sent` manda el sector que la respuesta del bot nombra (cualquier área, ej. «sector de Bazar» → `{"area":"Bazar","confidence":0.95}`), nunca un área genérica por keywords del entrante (precio → Ventas solo si la respuesta no nombra sector; ej. una TV → `{"area":"Electrónicos","confidence":0.92}`); también
+siempre `direction` (`in`/`out`), `from_me`, `origin`, `sender_type` y, cuando se detecta un sector, `routing:{area,confidence}` para que Zarko asigne el responsable del área con confianza >=65%: en `message.sent` manda el sector que la respuesta del bot nombra, nunca un área genérica por keywords del entrante (precio → Ventas solo si la respuesta no nombra sector; ej. una TV → `{"area":"Electrónicos","confidence":0.92}`). **El bot solo deriva a áreas activas creadas por el usuario en esa empresa** (ver `routing_areas` abajo): un sector que no está en la lista activa de ese bot (ej. «cosméticos» si nunca se creó) no genera `routing` ni se nombra al cliente — la respuesta confirma la derivación genérica a nuestro equipo sin nombrar sector; también
 `sender_name`; en un `message.status` cuya fila aún no está guardada,
 `body`/`type`/`created_at`/`contact_name` pueden ser `null` y el origen
 `unknown`, nunca campos ausentes.
@@ -279,6 +279,36 @@ curl -sS -X PATCH "$BASE/bots/456/settings" \
   `{area,confidence}` (sin `agent_name`/`agent_id`) y la respuesta
   confirma el sector sin nombre. Un agente informado para otra área
   nunca se usa para una derivación distinta.
+
+### Áreas activas (`routing_areas`): el bot no inventa sectores
+
+El bot solo puede transferir a áreas que el usuario creó y dejó activas
+en esa empresa. El CRM sincroniza la lista por bot/empresa con el mismo
+PATCH de ajustes (`settings:write`), y la vuelve a sincronizar cada vez
+que se crea, desactiva o borra un área:
+
+```bash
+curl -sS -X PATCH "$BASE/bots/456/settings" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"conversation_settings":{"routing_areas":["Bazar","Electrónicos","Ventas"]}}'
+```
+
+- `routing_areas`: lista (máx. 50) de nombres exactos o de
+  `{area, active?}`/`{name, enabled?}`; las entradas con
+  `active:false`/`enabled:false` se descartan. Re-sincronizar sin un
+  área (desactivada/borrada en el CRM) o con `[]` la saca del bot.
+  La lista es por bot/empresa: las áreas de una empresa nunca se mezclan
+  con las de otra.
+- Si `routing_areas` nunca se sincronizó, las áreas informadas en
+  `routing_agents` son la lista válida. Sin ninguna lista cargada, el
+  bot no deriva a ningún sector ni nombra ninguno.
+- Si el tema detectado no corresponde a un área activa (ej. cosméticos
+  en una empresa que no creó ese área), no se emite `routing` a esa área
+  y la respuesta al cliente no la nombra: confirma la derivación
+  genérica («Te derivo con nuestro equipo para que continúe tu
+  atención.») o pide una aclaración. Bazar/Electrónicos/Ventas/etc.
+  solo se usan si están en la lista activa recibida, con el nombre
+  exacto creado (matching insensible a mayúsculas/acentos).
 
 Cabeceras: `X-KNJ-Event: message.received` y
 `X-KNJ-Signature: sha256=<HMAC_SHA256(secret, cuerpo_crudo)>` en hex.
