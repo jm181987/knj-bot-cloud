@@ -80,13 +80,19 @@ curl -sS -X POST "$BASE/instances/456/messages" \
   conversación **antes** de enviar; la respuesta incluye
   `ai_enabled:false` y `paused_until`. Sin `pause_ai`, enviar no pausa ni
   reactiva nada. Todo envío por API es `origin:"human"`.
-- `type`: `text` | `image` | `document` | `audio`.
+- `type`: `text` | `image` | `document` | `audio` | `video` | `sticker` |
+  `location` | `contact` | `reaction` (paridad con el inbox KNJ; ver
+  «Paridad inbox» abajo).
   - `text`: campo `text` (1 a 8000 caracteres), sin campos de media.
-  - Media: `media_url` **HTTPS pública obligatoria** (sin localhost ni IP
-    privadas). La descarga la hace Baileys al enviar, así que la URL debe
-    seguir accesible hasta que WhatsApp acepte el mensaje; no se suben
-    archivos por esta API. `caption` opcional en imagen/documento (máx. 1024,
-    no en audio), `filename` solo en documento, `mimetype` opcional.
+  - Media (`image`/`video`/`document`/`audio`/`sticker`): `media_url`
+    **HTTPS pública obligatoria** (sin localhost ni IP privadas). La
+    descarga la hace Baileys al enviar, así que la URL debe seguir
+    accesible hasta que WhatsApp acepte el mensaje; no se suben archivos
+    por esta API. `caption` opcional en imagen/video/documento (máx. 1024,
+    no en audio/sticker), `filename` solo en documento, `mimetype`
+    opcional. `sticker` debe ser `image/webp`. `audio` con `"ptt":true`
+    (o `"voice":true`) se envía como nota de voz: el archivo debe ser
+    OGG/Opus, como las notas de voz de WhatsApp.
 - Límites de tamaño de WhatsApp (orientativos, los impone WhatsApp): imagen
   ~16 MB, audio ~16 MB, documento ~100 MB. Si el archivo supera el límite o la
   URL no responde, el envío falla con `503`.
@@ -105,6 +111,92 @@ curl -sS -X POST "$BASE/instances/456/messages" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"to":"59894920949","type":"document","media_url":"https://cdn.example.com/factura.pdf","filename":"factura.pdf","mimetype":"application/pdf","caption":"Tu factura"}'
 ```
+
+## Paridad inbox: citar, reaccionar, ubicación, contacto, sticker, video, voz
+
+Todo lo que el inbox KNJ ya hacía (responder citando, reaccionar, adjuntar
+imagen/video/audio/documento, nota de voz) está expuesto por esta API, más
+ubicación, tarjeta de contacto y sticker. Mismo endpoint, mismo scope
+`messages:write`, mismo ritmo de 1 mensaje/segundo por instancia y misma
+cuota de 600/minuto; una clave de empresa solo opera su empresa (404 fuera
+de ámbito). Los payloads históricos (texto/media/`pause_ai`) no cambian.
+
+**Responder citando** — agrega `quoted_message_id` (el `id` externo del
+mensaje citado) a cualquier tipo salvo `reaction`:
+
+```bash
+curl -sS -X POST "$BASE/instances/456/messages" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"to":"59894920949","type":"text","text":"Sí, ese modelo","quoted_message_id":"3EB0A1B2C3D4"}'
+```
+
+El citado debe existir **en esa instancia y esa conversación** (se acepta
+el hilo LID del mismo contacto): si no, `404 quoted_message_not_found` y
+no se envía nada. Citar texto siempre funciona (se reconstruye); citar
+media/ubicación/contacto/sticker funciona mientras el original siga en la
+caché del runtime (mensajes recientes desde el último reinicio): si ya no
+está, `409 quote_unavailable` — reintenta sin `quoted_message_id`. La
+respuesta `201` y el webhook/historial traen `quoted_message_id` (y
+`quoted_preview` cuando se conoce).
+
+**Reaccionar** — `type:"reaction"` con `target_message_id` y `reaction`
+(un emoji; `""` quita nuestra reacción). No crea un mensaje nuevo: la
+respuesta trae `id` = `target_message_id` y
+`reaction:{emoji,target_message_id,from_me:true}`. Destino inexistente en
+esa conversación: `404 target_message_not_found`.
+
+```bash
+-d '{"to":"59894920949","type":"reaction","target_message_id":"3EB0A1B2C3D4","reaction":"👍"}'
+```
+
+**Ubicación** — `type:"location"`, `location:{latitude,longitude,name?,address?}`
+(latitud -90..90, longitud -180..180):
+
+```bash
+-d '{"to":"59894920949","type":"location","location":{"latitude":-30.9,"longitude":-55.5,"name":"Local"}}'
+```
+
+**Contacto** — `type:"contact"` con `contact:{name,phone}` o una vCard
+(`contact:{vcard:"BEGIN:VCARD…"}` o `vcard` en la raíz):
+
+```bash
+-d '{"to":"59894920949","type":"contact","contact":{"name":"Ana","phone":"59899123456"}}'
+```
+
+**Video / sticker / nota de voz** — media por URL como imagen:
+`{"type":"video","media_url":"https://…/v.mp4","caption":"…"}`,
+`{"type":"sticker","media_url":"https://…/s.webp"}`,
+`{"type":"audio","media_url":"https://…/a.ogg","ptt":true}`.
+La cámara del inbox es captura del navegador del operador: por API el CRM
+sube el archivo a su CDN y manda la URL, el resultado en WhatsApp es el
+mismo.
+
+### Acciones sobre un mensaje: editar, eliminar, reenviar, leído, escribiendo
+
+`POST /instances/{id}/messages/{message_id}/actions` (`messages:write`),
+donde `message_id` es el `id` externo. Responde `200`
+`{id,instance_id,action,status:"ok",…}`:
+
+| `action` | Campos | Reglas (las del inbox/WhatsApp) |
+|---|---|---|
+| `edit` | `text` | Solo texto **propio**, dentro de los 15 min; si no, `409 edit_expired`. Respuesta con `body` y `edited:true`. |
+| `delete` | — | Eliminar para todos: solo propio, dentro de las 48 h; si no, `409 revoke_expired`. Idempotente si ya estaba eliminado. |
+| `forward` | `to`, `pause_ai?`, `paused_until?` | Reenvía texto/imagen/video/audio/documento a otra conversación **existente** de la instancia (si no existe, `409 invalid_destination`; tipo no reenviable o media no disponible, `409 forward_unavailable`). Respuesta con `forwarded_message_id`. Sin `pause_ai` no toma la conversación destino; con `pause_ai:true` la pausa antes de reenviar. |
+| `read` | — | Marca leído un mensaje **entrante** (tildes azules para el cliente). Sobre un saliente: `409 invalid_action_target`. |
+| `typing` | `state?` | Presencia en el chat de ese mensaje: `composing` (defecto), `recording` o `paused`. Es efímera: WhatsApp la apaga sola a los pocos segundos; repite cada ~4 s mientras el agente escribe y manda `paused` al terminar. |
+
+Mensaje inexistente en la instancia: `404 message_not_found`. Editar y
+eliminar también viajan por webhook (`message.edited`/`message.deleted`,
+abajo) y quedan reflejados en el historial (`edited:true`/`deleted:true`,
+`body:"[Mensaje eliminado]"`).
+
+No expuesto (no existe en KNJ hoy, no es solo falta de API): grupos y
+estados de WhatsApp (el runtime solo atiende chats directos 1:1,
+`@s.whatsapp.net`/`@lid`; los mensajes de grupo/estado se filtran),
+presencia entrante del cliente (escribiendo/en línea), fijar/destacar en
+WhatsApp (en KNJ son marcas internas del equipo), encuestas y mensajes
+temporales/ver-una-vez.
+
 
 ## Identidad del contacto: teléfono, LID y nombre
 
@@ -126,7 +218,13 @@ conversaciones y webhooks traen siempre:
 | `origin` | `bot` (IA/regla/flow/followup), `human` (API o panel), `contact` (entrante), `unknown` (saliente histórico o enviado desde el teléfono/otro dispositivo) |
 | `sender_type` | Quién escribió: `customer` (= `origin:"contact"`), `bot`, `human` o `unknown` |
 | `sender_name` | Nombre de quien escribió: el del cliente en entrantes; `null` en `bot`/`human`/`unknown` (no se conoce un operador individual) |
-| `media` | `{kind,mimetype,filename}` o `null` en texto; sin URL descargable en v1 |
+| `media` | `{kind,mimetype,filename}` o `null` en texto/ubicación/contacto; sin URL descargable en v1 |
+| `quoted_message_id` / `quoted_preview` | Solo si el mensaje cita a otro: id externo del citado y su vista previa |
+| `location` | Solo `type:"location"`: `{latitude,longitude,name,address}` (+`live:true` si es ubicación en vivo entrante) |
+| `contact_card` | Solo `type:"contact"`: `{name,phone}` de la tarjeta compartida |
+| `reaction` | En `message.reaction` y en el historial si el mensaje tiene reacción: `{emoji,target_message_id,from_me}` (`emoji:""` = reacción retirada) |
+| `ptt` | `true` si es nota de voz |
+| `edited` / `deleted` / `forwarded` | `true` cuando aplica |
 
 El historial por teléfono incluye también los mensajes guardados bajo el LID
 del mismo contacto, y la lista de conversaciones fusiona ambos hilos. Para
@@ -275,9 +373,18 @@ curl -sS -X PUT "$BASE/instances/456/webhook" \
 - `events`: subconjunto de `message.received` (entrante en vivo, no historial
   sincronizado), `message.sent` (saliente generado por el bot/IA, followup,
   panel, API o enviado desde el teléfono/otro dispositivo con
-  `origin:"unknown"`: así el CRM ve en vivo todo lo saliente) y
-  `message.status` (cambio de acuse de un saliente). Es opt-in: un webhook
-  existente sin `message.sent` no lo recibe hasta agregarlo con PUT.
+  `origin:"unknown"`: así el CRM ve en vivo todo lo saliente),
+  `message.status` (cambio de acuse de un saliente, incluido `read`),
+  `message.reaction` (reacción puesta/retirada, del cliente o propia, con
+  `reaction:{emoji,target_message_id,from_me}` y `id` = mensaje destino),
+  `message.edited` (texto editado, con el `body` nuevo y `edited:true`) y
+  `message.deleted` (eliminado para todos, `deleted:true`). Es opt-in: un
+  webhook existente no recibe un evento nuevo hasta agregarlo con PUT —
+  **para paridad completa el CRM debe suscribir los seis**. Los entrantes
+  de ubicación/contacto/sticker/nota de voz y las respuestas citadas viajan
+  en `message.received`/`message.sent` con su `type` y los campos de la
+  tabla de identidad (`location`, `contact_card`, `ptt`,
+  `quoted_message_id`).
 - `enabled`: `false` pausa la entrega sin borrar la configuración.
 
 Entrega: `POST` JSON con timeout de 10 s, **sin seguir redirects** (un 3xx se
@@ -454,7 +561,13 @@ fuera de orden o repetidos ante reconexiones: deduplica por `message.id` +
   entrante con adjunto puede ser su caption o un marcador; `media` trae
   kind/mimetype/filename cuando se conocen).
 - Estados y tipos de mensajes históricos son best-effort según lo guardado;
-  `type` puede venir como `text` en mensajes antiguos sin adjunto archivado.
+  `type` puede venir como `text` en mensajes antiguos sin adjunto archivado
+  ni metadatos de paridad (ubicación/contacto/sticker entrantes anteriores
+  a esta versión no se guardaban: no hay historial que recuperar).
+- Citar media depende de la caché del runtime (ver `quote_unavailable`);
+  reenviar media depende del adjunto archivado (30 días) o de la caché.
+- Grupos, estados, presencia entrante, encuestas y ver-una-vez/temporales
+  no están soportados en KNJ (ver «Paridad inbox»).
 - Contactos `@lid` (identidad oculta de WhatsApp): si el número real aún no
   se resolvió, `phone`/`jid` vienen `null` y `contact` trae los dígitos
   internos del LID, que no son un teléfono marcable. Cuando Baileys entrega

@@ -97,6 +97,7 @@ Base: `https://TU-DOMINIO/api/v1/admin`. Cabecera: `Authorization: Bearer <TOKEN
 | POST /instances/{id}/actions | instances:write | Iniciar, detener, reiniciar, revincular |
 | GET /instances/{id}/qr | instances:qr | QR actual, JSON o PNG |
 | POST /instances/{id}/messages | messages:write | Enviar mensaje WhatsApp (ver messaging-api.md) |
+| POST /instances/{id}/messages/{message_id}/actions | messages:write | Editar/eliminar/reenviar/marcar leído/escribiendo (ver messaging-api.md) |
 | GET /instances/{id}/messages/{message_id} | messages:read | Mensaje y estado |
 | GET /instances/{id}/conversations | messages:read | Conversaciones recientes |
 | GET /instances/{id}/conversations/{phone}/messages | messages:read | Historial de una conversación |

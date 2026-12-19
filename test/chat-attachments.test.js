@@ -66,9 +66,9 @@ test('runtime sends attachments only to an existing authorized connected contact
  await assert.rejects(bot.sendAttachment(1,'456@lid',input),/invalid_chat/);
  await assert.rejects(bot.sendAttachment(2,person,input),/disconnected/);
  allowed=false;await assert.rejects(bot.sendAttachment(1,person,input),/inactive/);allowed=true;assert.equal(calls.length,0);
- assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true});assert.equal(calls[0][0],'manual');assert.equal(calls[1][2].image,jpeg);assert.equal(calls[1][2].caption,'Asesor humano');assert.match(calls[2].at(-1),/Imagen: photo.jpg/);assert.equal(calls[3][0],'archive');assert.equal(calls[3].at(-1).bytes,jpeg);
+ assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true,sent_message_id:'out2'});assert.equal(calls[0][0],'manual');assert.equal(calls[1][2].image,jpeg);assert.equal(calls[1][2].caption,'Asesor humano');assert.match(calls[2].at(-1),/Imagen: photo.jpg/);assert.equal(calls[3][0],'archive');assert.equal(calls[3].at(-1).bytes,jpeg);
  await bot.send(1,person,'hola');assert.equal(calls.find(c=>c[0]==='send'&&c[2].text)[2].text,'Asesor humano:\nhola');
- historyFailure=true;assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:false});
+ historyFailure=true;assert.equal((await bot.sendAttachment(1,person,input)).historySaved,false);
 });
 test('portal attachment route checks session, bot, role and CSRF before sending',async()=>{
  const hash=await hashPassword('password-test-12345');let role='agent',allowed=true;
@@ -158,6 +158,6 @@ test('recorded voice sends only once and keeps archive even if media download fa
  const bot=createMultiBot({db,key:'a'.repeat(64),load:async()=>({BufferJSON:{replacer:(k,v)=>v,reviver:(k,v)=>v},initAuthCreds:()=>({}),makeWASocket:()=>socket,downloadMediaMessage:async()=>{if(!available)throw Error('404');return Readable.from([actual])}})});
  await bot.tick();ev.emit('connection.update',{connection:'open'});await new Promise(setImmediate);
  const input={bytes:source.stdout,voice:true};
- assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true,mediaVerified:false});assert.equal(attempts,1);assert.equal(archive.mime,'audio/mpeg');assert.deepEqual(archive.bytes,actual);
- available=true;assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true,mediaVerified:true});assert.equal(attempts,2);
+ assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true,sent_message_id:'audio1',mediaVerified:false});assert.equal(attempts,1);assert.equal(archive.mime,'audio/mpeg');assert.deepEqual(archive.bytes,actual);
+ available=true;assert.deepEqual(await bot.sendAttachment(1,person,input),{historySaved:true,archiveSaved:true,sent_message_id:'audio2',mediaVerified:true});assert.equal(attempts,2);
 });

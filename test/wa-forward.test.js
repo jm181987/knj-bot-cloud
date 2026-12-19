@@ -45,15 +45,15 @@ test('runtime forwards text and native cached media only to an existing conversa
  await bot.tick();ev.emit('connection.update',{connection:'open'});await new Promise(setImmediate);
  for(const [messageId,target] of [['5',dest],['4',dest],['99',dest],['1','999@lid'],['1',source]])await assert.rejects(bot.forward(1,source,messageId,target),/invalid_chat|invalid_destination|forward_unavailable/);
  assert.equal(sends.length,0);assert.equal(manual.length,0);
- assert.deepEqual(await bot.forward(1,source,'1',dest),{historySaved:true});
+ assert.deepEqual(await bot.forward(1,source,'1',dest),{historySaved:true,forwarded_message_id:'fwd-1'});
  assert.deepEqual(sends[0],{contact:dest,payload:{forward:{key:{remoteJid:source,id:'txt',fromMe:false},message:{conversation:'Hola'}},force:true}});
  assert.deepEqual(manual[0],[1,dest,true]);assert.deepEqual(metadata.at(-1),[1,dest,'fwd-1','out','text',true]);
  ev.emit('messages.upsert',{type:'append',messages:[rawMedia]});
  await new Promise(setImmediate);
- assert.deepEqual(await bot.forward(1,source,'2',dest),{historySaved:true,archiveSaved:true});
+ assert.deepEqual(await bot.forward(1,source,'2',dest),{historySaved:true,archiveSaved:true,forwarded_message_id:'fwd-2'});
  assert.equal(sends[1].payload.forward.message.imageMessage.contextInfo,undefined);
  assert.equal(sends[1].payload.force,true);assert.equal(archives[0][1],dest);
- assert.deepEqual(await bot.forward(1,source,'3',dest),{historySaved:true,archiveSaved:true});
+ assert.deepEqual(await bot.forward(1,source,'3',dest),{historySaved:true,archiveSaved:true,sent_message_id:'fwd-3',forwarded_message_id:'fwd-3'});
  assert.equal(sends[2].payload.caption,'Foto archivada');assert.deepEqual(sends[2].payload.contextInfo,{isForwarded:true,forwardingScore:1});
  assert.deepEqual(sends[2].payload.image,jpeg);assert.deepEqual(metadata.at(-1),[1,dest,'fwd-3','out','image',true]);
  assert.equal(manual.every(row=>row[1]===dest),true);

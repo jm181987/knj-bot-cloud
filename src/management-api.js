@@ -2,7 +2,7 @@ import {createHash,timingSafeEqual,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {hashPassword} from './access.js';
 import {ManagementError,invalid,missing,conflict,identifier,object,companyFields,botFields,settingsFields,accountFields,email} from './management-api-validation.js';
-import {messageFields,webhookFields,baileysPayload,normalizePhone,phoneToJid,conversationAiFields,conversationAiResumeFields,senderIdentityFields} from './messaging-webhook.js';
+import {messageFields,messageActionFields,webhookFields,baileysPayload,normalizePhone,phoneToJid,conversationAiFields,conversationAiResumeFields,senderIdentityFields} from './messaging-webhook.js';
 
 const prefix='/api/v1/admin';
 export const managementScopes=Object.freeze(['companies:read','companies:write','bots:read','bots:write','settings:read','settings:write','instances:read','instances:write','instances:qr','accounts:read','accounts:write','messages:read','messages:write','webhooks:read','webhooks:write']);
@@ -12,6 +12,25 @@ const limitBytes=32768;
 const unauthorized=()=>new ManagementError(401,'unauthorized','Se requiere un token Bearer válido.');
 const forbidden=()=>new ManagementError(403,'forbidden','La clave no tiene permiso para esta operación.');
 const unavailable=()=>new ManagementError(503,'unavailable','Servicio temporalmente no disponible.');
+// Runtime parity failures with a stable, CRM-actionable code. Anything
+// else stays a generic 503 (no internal detail leaks).
+const runtimeMessageError=e=>{
+  const map={
+    disconnected:[409,'conflict','La instancia no está conectada o no está permitida.'],
+    inactive:[409,'conflict','La instancia no está conectada o no está permitida.'],
+    quoted_message_not_found:[404,'quoted_message_not_found','El mensaje citado no existe en esta instancia y conversación.'],
+    quote_unavailable:[409,'quote_unavailable','El mensaje citado ya no está disponible para citar (media no cacheada o eliminada); envía sin quoted_message_id.'],
+    target_message_not_found:[404,'target_message_not_found','El mensaje destino no existe en esta instancia y conversación.'],
+    message_not_found:[404,'message_not_found','El mensaje no existe en esta instancia.'],
+    edit_expired:[409,'edit_expired','El mensaje ya no se puede editar (solo texto propio, dentro de los 15 minutos).'],
+    revoke_expired:[409,'revoke_expired','El mensaje ya no se puede eliminar para todos (solo propio, dentro de las 48 horas).'],
+    forward_unavailable:[409,'forward_unavailable','El mensaje no se puede reenviar (tipo no soportado, eliminado o media no disponible).'],
+    invalid_destination:[409,'invalid_destination','La conversación destino no existe en esta instancia; escribe primero a ese número.'],
+    invalid_action_target:[409,'invalid_action_target','La acción no aplica a este mensaje (dirección o estado).']
+  };
+  const hit=map[e?.message];
+  return hit?new ManagementError(hit[0],hit[1],hit[2]):null;
+};
 // Rate limits per API key, by tier. A CRM syncing history (up to 50
 // conversations plus instance state/settings and sends) legitimately bursts
 // far past the admin limits, so keys holding a messages:* scope get a higher
@@ -232,6 +251,7 @@ export function managementRoute(path){
   if(/^\/bots\/\d{1,18}\/(settings|accounts)$/.test(tail))return '/bots/{id}/'+tail.split('/')[3];
   if(/^\/bots\/\d{1,18}\/accounts\/[^/]+$/.test(tail))return '/bots/{id}/accounts/{email}';
   if(/^\/instances\/\d{1,18}\/(actions|qr|messages|conversations|webhook)$/.test(tail))return '/instances/{id}/'+tail.split('/')[3];
+  if(/^\/instances\/\d{1,18}\/messages\/[^/]+\/actions$/.test(tail))return '/instances/{id}/messages/{message_id}/actions';
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+$/.test(tail))return '/instances/{id}/messages/{message_id}';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/messages$/.test(tail))return '/instances/{id}/conversations/{phone}/messages';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/ai$/.test(tail))return '/instances/{id}/conversations/{phone}/ai';
@@ -487,15 +507,48 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         if(fields.pause_ai)await store.setConversationAi(id,scope,fields.to,{ai_enabled:false,paused_until:fields.paused_until??null},actor);
         await store.audit(actor,'message.send.requested','company:'+b.company_id+'/bot:'+id);
         let sent;
-        try{sent=await runtime.sendApi(id,phoneToJid(fields.to),baileysPayload(fields))}catch(e){
-          if(['disconnected','inactive'].includes(e?.message))throw conflict('La instancia no está conectada o no está permitida.');
+        try{sent=await runtime.sendApi(id,phoneToJid(fields.to),baileysPayload(fields),fields)}catch(e){
+          const mapped=runtimeMessageError(e);if(mapped)throw mapped;
           // Per-instance WhatsApp send queue full: shed with a real
           // Retry-After instead of queueing unboundedly or hammering
           // WhatsApp. The message was NOT sent; retrying is safe.
           if(e?.message==='busy')throw limited(e.retryAfterSeconds??5);
           throw unavailable();
         }
-        return result(201,{id:sent.id,instance_id:id,to:fields.to,phone:fields.to,type:fields.type,...senderIdentityFields({direction:'out',origin:'human'}),status:'sent',created_at:sent.created_at||new Date().toISOString(),...(fields.pause_ai?{ai_enabled:false,paused_until:fields.paused_until??null}:{})});
+        return result(201,{id:sent.id,instance_id:id,to:fields.to,phone:fields.to,type:fields.type,...senderIdentityFields({direction:'out',origin:'human'}),status:'sent',created_at:sent.created_at||new Date().toISOString(),
+          ...(fields.quoted_message_id?{quoted_message_id:fields.quoted_message_id}:{}),
+          ...(fields.type==='reaction'?{target_message_id:fields.target_message_id,reaction:{emoji:fields.reaction,target_message_id:fields.target_message_id,from_me:true}}:{}),
+          ...(fields.type==='location'?{location:fields.location}:{}),
+          ...(fields.type==='contact'?{contact_card:{name:fields.contact_card.name,phone:fields.contact_card.phone}}:{}),
+          ...(fields.ptt?{ptt:true}:{}),
+          ...(fields.pause_ai?{ai_enabled:false,paused_until:fields.paused_until??null}:{})});
+      }
+      if(resource==='instances'&&sub==='messages'&&parts.length===5&&parts[4]==='actions'){
+        method(req,res,['POST']);query(url);requireScope(key,'messages:write');
+        const messageId=decodePart(extra);
+        if(!/^[A-Za-z0-9._-]{1,128}$/.test(messageId))throw invalid('Identificador de mensaje inválido.');
+        const fields=messageActionFields(await readJson(req));
+        const {b,v}=await getInstance(store,id,scope,await limitBotDestination(id));
+        if(!b.allowed)throw conflict('El bot está suspendido, vencido o su empresa no está activa.');
+        if(v.status!=='connected')throw conflict('La instancia no está conectada a WhatsApp.');
+        if(typeof runtime.messageAction!=='function')throw unavailable();
+        // Forward takeover pauses the destination conversation first,
+        // same ordering as pause_ai on send.
+        if(fields.action==='forward'&&fields.pause_ai)
+          await store.setConversationAi(id,scope,fields.to,{ai_enabled:false,paused_until:fields.paused_until??null},actor);
+        await store.audit(actor,'message.action.'+fields.action,'company:'+b.company_id+'/bot:'+id);
+        let done;
+        try{done=await runtime.messageAction(id,messageId,fields)}catch(e){
+          const mapped=runtimeMessageError(e);if(mapped)throw mapped;
+          if(e?.message==='busy')throw limited(e.retryAfterSeconds??5);
+          throw unavailable();
+        }
+        return result(200,{id:messageId,instance_id:id,action:fields.action,status:'ok',
+          ...(done?.forwarded_message_id?{forwarded_message_id:done.forwarded_message_id,to:fields.to,phone:fields.to}:{}),
+          ...(fields.action==='edit'?{body:fields.text,edited:true}:{}),
+          ...(fields.action==='delete'?{deleted:true}:{}),
+          ...(fields.action==='typing'?{state:fields.state}:{}),
+          ...(fields.action==='forward'&&fields.pause_ai?{ai_enabled:false,paused_until:fields.paused_until??null}:{})});
       }
       if(resource==='instances'&&sub==='messages'&&parts.length===4){
         method(req,res,['GET']);query(url);requireScope(key,'messages:read');

@@ -39,15 +39,15 @@ test('quoted attachments are only sent for a valid same-chat original, save the 
  await assert.rejects(x.bot.sendAttachment(1,person,{...image,quoteId:'999'}),/invalid_chat/);
  await assert.rejects(x.bot.sendAttachment(1,person,{...image,quoteId:'18'}),/quote_unavailable/);
  assert.equal(x.manual.length,0);assert.equal(x.sends.length,0);
- assert.deepEqual(await x.bot.sendAttachment(1,person,{...image,quoteId:'17'}),{historySaved:true,archiveSaved:true,quoteSaved:true});
+ assert.deepEqual(await x.bot.sendAttachment(1,person,{...image,quoteId:'17'}),{historySaved:true,archiveSaved:true,sent_message_id:'sent-1',quoteSaved:true});
  assert.deepEqual(x.sends[0].options,{quoted:textQuote});assert.deepEqual(x.saved[0],[1,person,'sent-1','17']);
  x.ev.emit('messages.upsert',{type:'append',messages:[pictureQuote]});
- assert.deepEqual(await x.bot.sendAttachment(1,person,{...image,quoteId:'18'}),{historySaved:true,archiveSaved:true,quoteSaved:true});
+ assert.deepEqual(await x.bot.sendAttachment(1,person,{...image,quoteId:'18'}),{historySaved:true,archiveSaved:true,sent_message_id:'sent-2',quoteSaved:true});
  assert.deepEqual(x.sends[1].options,{quoted:pictureQuote});
  x.setQuoteFailure();
- assert.deepEqual(await x.bot.sendAttachment(1,person,{...image,quoteId:'17'}),{historySaved:true,archiveSaved:true,quoteSaved:false});
+ assert.deepEqual(await x.bot.sendAttachment(1,person,{...image,quoteId:'17'}),{historySaved:true,archiveSaved:true,sent_message_id:'sent-3',quoteSaved:false});
  assert.equal(x.archives.length,3);
- assert.deepEqual(await x.bot.sendAttachment(1,person,image),{historySaved:true,archiveSaved:true});
+ assert.deepEqual(await x.bot.sendAttachment(1,person,image),{historySaved:true,archiveSaved:true,sent_message_id:'sent-4'});
  assert.equal(x.sends[3].options,undefined);
 });
 
@@ -57,9 +57,9 @@ test('audio quote survives native Opus send and verified MP3 relay path',async(t
  assert.equal(source.status,0);
  const x=await setup();
  const input={bytes:source.stdout,voice:true,quoteId:'17'};
- assert.deepEqual(await x.bot.sendAttachment(1,person,{...input,audioMode:'ptt'}),{historySaved:true,archiveSaved:true,quoteSaved:true,mediaVerified:true});
+ assert.deepEqual(await x.bot.sendAttachment(1,person,{...input,audioMode:'ptt'}),{historySaved:true,archiveSaved:true,sent_message_id:'sent-1',quoteSaved:true,mediaVerified:true});
  assert.equal(x.sends[0].payload.ptt,true);assert.deepEqual(x.sends[0].options.quoted,textQuote);
- assert.deepEqual(await x.bot.sendAttachment(1,person,{...input,audioMode:'mp3'}),{historySaved:true,archiveSaved:true,quoteSaved:true,mediaVerified:true});
+ assert.deepEqual(await x.bot.sendAttachment(1,person,{...input,audioMode:'mp3'}),{historySaved:true,archiveSaved:true,sent_message_id:'generated-1',quoteSaved:true,mediaVerified:true});
  assert.equal(x.generated[0].payload.ptt,false);assert.deepEqual(x.generated[0].options.quoted,textQuote);
  assert.equal(x.relayed.length,1);assert.equal(x.relayed[0][2].messageId,'generated-1');
  assert.deepEqual(x.saved.map(row=>row.slice(2)),[['sent-1','17'],['generated-1','17']]);
