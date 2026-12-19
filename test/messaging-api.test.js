@@ -4,15 +4,18 @@ import {createServer} from 'node:http';
 import {createHash,createHmac} from 'node:crypto';
 import {createManagementApi,managementScopes} from '../src/management-api.js';
 import {missing,invalid} from '../src/management-api-validation.js';
-import {messageStatus,normalizePhone,validateHttpsUrl,signWebhook,deliverWebhook,createWebhookDispatcher,baileysPayload,messageFields} from '../src/messaging-webhook.js';
+import {messageStatus,normalizePhone,validateHttpsUrl,signWebhook,deliverWebhook,createWebhookDispatcher,baileysPayload,messageFields,conversationAiFields,webhookEvents} from '../src/messaging-webhook.js';
+import {messageIdentity,contactIdentityFields} from '../src/identity.js';
+import {incomingNames,incomingContactName} from '../src/tenant-names.js';
 
 const base='/api/v1/admin';
-const globalToken='a'.repeat(64),readToken='b'.repeat(64),tenantToken='c'.repeat(64);
+const globalToken='a'.repeat(64),readToken='b'.repeat(64),tenantToken='c'.repeat(64),writerToken='d'.repeat(64);
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const config=[
  {id:'global',token_hash:hash(globalToken),scopes:managementScopes},
  {id:'reader',token_hash:hash(readToken),scopes:['messages:read','webhooks:read']},
- {id:'tenant',token_hash:hash(tenantToken),company_id:'1',scopes:managementScopes}
+ {id:'tenant',token_hash:hash(tenantToken),company_id:'1',scopes:managementScopes},
+ {id:'writer',token_hash:hash(writerToken),scopes:['messages:write']}
 ];
 
 function fixture(){
@@ -24,11 +27,11 @@ function fixture(){
  const inScope=(id,scope)=>{const b=bots.get(id);return b&&(scope===null||b.company_id===scope)?b:null};
  // internal cursor ids descending = newest first
  const messages=[
-  {id:'MSG3',instance_id:'10',contact:'59894920949',direction:'out',body:'gracias',type:'text',status:'read',created_at:'2026-12-18T10:03:00.000Z',cursor:'3'},
-  {id:'MSG2',instance_id:'10',contact:'59894920949',direction:'in',body:'hola',type:'text',status:'received',created_at:'2026-12-18T10:02:00.000Z',cursor:'2'},
+  {id:'MSG3',instance_id:'10',contact:'59894920949',phone:'59894920949',jid:'59894920949@s.whatsapp.net',lid:'123456@lid',contact_name:'María',direction:'out',body:'gracias',type:'text',media:null,origin:'bot',status:'read',created_at:'2026-12-18T10:03:00.000Z',cursor:'3'},
+  {id:'MSG2',instance_id:'10',contact:'59894920949',phone:'59894920949',jid:'59894920949@s.whatsapp.net',lid:'123456@lid',contact_name:'María',direction:'in',body:'hola',type:'text',media:null,origin:'contact',status:'received',created_at:'2026-12-18T10:02:00.000Z',cursor:'2'},
   {id:'MSG1',instance_id:'10',contact:'59811111111',direction:'in',body:'precio?',type:'text',status:'received',created_at:'2026-12-18T10:01:00.000Z',cursor:'1'}
  ];
- const webhooks=new Map(),sent=[],audit=[];
+ const webhooks=new Map(),sent=[],audit=[],aiStates=new Map();
  const store={
   bot:(id,scope)=>inScope(id,scope),
   audit:(...v)=>audit.push(v),
@@ -36,7 +39,7 @@ function fixture(){
   listConversations:(id,scope,after,limit)=>{
    if(!inScope(id,scope))throw missing();
    const rows=[
-    {contact:'59894920949',last_body:'gracias',last_direction:'out',last_at:'2026-12-18T10:03:00.000Z',cursor:'3'},
+    {contact:'59894920949',phone:'59894920949',jid:'59894920949@s.whatsapp.net',lid:'123456@lid',contact_name:'María',last_body:'gracias',last_direction:'out',last_origin:'bot',last_at:'2026-12-18T10:03:00.000Z',ai_enabled:true,manual:false,paused_until:null,global_ai_enabled:true,effective_ai_enabled:true,cursor:'3'},
     {contact:'59811111111',last_body:'precio?',last_direction:'in',last_at:'2026-12-18T10:01:00.000Z',cursor:'1'}
    ].filter(r=>after===null||BigInt(r.cursor)<BigInt(after));
    return rows.slice(0,limit);
@@ -45,6 +48,17 @@ function fixture(){
    if(!inScope(id,scope))throw missing();
    const phone=contactJid.split('@')[0];
    return messages.filter(m=>m.instance_id===id&&m.contact===phone&&(after===null||BigInt(m.cursor)<BigInt(after))).slice(0,limit);
+  },
+  getConversationAi:(id,scope,phone)=>{
+   if(!inScope(id,scope)?.local_runtime)throw missing();
+   const st=aiStates.get(id+':'+phone)||{ai_enabled:true,paused_until:null};
+   return {instance_id:id,contact:phone,phone,jid:phone+'@s.whatsapp.net',lid:phone==='59894920949'?'123456@lid':null,contact_name:phone==='59894920949'?'María':null,ai_enabled:st.ai_enabled,manual:!st.ai_enabled,paused_until:st.ai_enabled?null:st.paused_until,global_ai_enabled:true,effective_ai_enabled:st.ai_enabled,updated_at:st.updated_at||null};
+  },
+  setConversationAi:(id,scope,phone,fields,actor)=>{
+   if(!inScope(id,scope)?.local_runtime)throw missing();
+   aiStates.set(id+':'+phone,{...fields,updated_at:'2026-12-18T10:05:00.000Z'});
+   audit.push([actor,fields.ai_enabled?'conversation.ai.resume':'conversation.ai.pause','bot:'+id]);
+   return store.getConversationAi(id,scope,phone);
   },
   getWebhook:(id,scope)=>{
    if(!inScope(id,scope))throw missing();
@@ -69,7 +83,7 @@ function fixture(){
   view:id=>({status:id==='30'?'pairing':'connected',qr:null,configured:true}),
   sendApi:async(id,contactJid,payload)=>{sent.push([id,contactJid,payload]);return {id:'SENT1',created_at:'2026-12-18T10:04:00.000Z'}}
  };
- return {store,runtime,bots,webhooks,sent,audit};
+ return {store,runtime,bots,webhooks,sent,audit,aiStates};
 }
 
 async function system(t){
@@ -105,7 +119,7 @@ test('send text and media, validation, scope and tenant isolation',async t=>{
  const f=await system(t);
  const ok=await f.call(base+'/instances/10/messages',{method:'POST',body:{to:'+598 94 920 949',type:'text',text:'Hola'}});
  assert.equal(ok.status,201);
- assert.deepEqual(ok.body.data,{id:'SENT1',instance_id:'10',to:'59894920949',type:'text',status:'sent',created_at:'2026-12-18T10:04:00.000Z'});
+ assert.deepEqual(ok.body.data,{id:'SENT1',instance_id:'10',to:'59894920949',phone:'59894920949',type:'text',origin:'human',status:'sent',created_at:'2026-12-18T10:04:00.000Z'});
  assert.deepEqual(f.sent[0],['10','59894920949@s.whatsapp.net',{text:'Hola'}]);
  const media=await f.call(base+'/instances/10/messages',{method:'POST',body:{to:'59894920949',type:'audio',media_url:'https://cdn.example.com/a.ogg',mimetype:'audio/ogg'}});
  assert.equal(media.status,201);
@@ -138,7 +152,7 @@ test('read message, conversations and conversation messages with cursor',async t
  assert.equal((await f.call(base+'/instances/20/messages/MSG3',{token:tenantToken})).status,404);
  const conv=await f.call(base+'/instances/10/conversations?limit=1',{token:readToken});
  assert.equal(conv.body.data.length,1);
- assert.deepEqual(conv.body.data[0],{contact:'59894920949',last_body:'gracias',last_direction:'out',last_at:'2026-12-18T10:03:00.000Z'});
+ assert.deepEqual(conv.body.data[0],{contact:'59894920949',phone:'59894920949',jid:'59894920949@s.whatsapp.net',lid:'123456@lid',contact_name:'María',last_body:'gracias',last_direction:'out',last_origin:'bot',last_at:'2026-12-18T10:03:00.000Z',ai_enabled:true,manual:false,paused_until:null,global_ai_enabled:true,effective_ai_enabled:true});
  assert.equal(conv.body.pagination.next_after,'3');
  const conv2=await f.call(base+'/instances/10/conversations?limit=1&after=3',{token:readToken});
  assert.equal(conv2.body.data[0].contact,'59811111111');assert.equal(conv2.body.pagination.next_after,null);
@@ -161,9 +175,9 @@ test('webhook CRUD never returns the secret',async t=>{
  assert.equal((await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook',secret:'short',events:[]}})).status,400);
  assert.equal((await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook',secret:'s'.repeat(20),events:['message.deleted']}})).status,400);
  const secret='super-secret-value-123';
- const put=await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook',secret,events:['message.received','message.status'],enabled:true}});
+ const put=await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook',secret,events:['message.received','message.sent','message.status'],enabled:true}});
  assert.equal(put.status,200);
- assert.deepEqual(put.body.data,{instance_id:'10',url:'https://crm.example.com/hook',events:['message.received','message.status'],enabled:true,secret_set:true});
+ assert.deepEqual(put.body.data,{instance_id:'10',url:'https://crm.example.com/hook',events:['message.received','message.sent','message.status'],enabled:true,secret_set:true});
  assert.ok(!JSON.stringify(put.body).includes(secret));
  // update without secret keeps it
  const put2=await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook2',events:['message.received'],enabled:false}});
@@ -210,4 +224,67 @@ test('webhook delivery signs the raw body and never follows redirects',async()=>
  });
  assert.equal(await dispatcher2.dispatch('10','message.status',{id:'MSG2',contact:'59894920949',direction:'out',status:'read'}),true);
  assert.equal(seen.message.body,'hola');assert.equal(seen.message.status,'read');assert.equal(seen.company_id,'1');
+});
+
+test('conversation AI pause/resume: scopes, isolation, validation, pause_ai send',async t=>{
+ const f=await system(t);
+ const url=base+'/instances/10/conversations/59894920949/ai';
+ // default state, readable with messages:read alone
+ const initial=await f.call(url,{token:readToken});
+ assert.equal(initial.status,200);
+ assert.deepEqual(initial.body.data,{instance_id:'10',contact:'59894920949',phone:'59894920949',jid:'59894920949@s.whatsapp.net',lid:'123456@lid',contact_name:'María',ai_enabled:true,manual:false,paused_until:null,global_ai_enabled:true,effective_ai_enabled:true,updated_at:null});
+ // reader cannot pause; writer (messages:write, no settings) can
+ assert.equal((await f.call(url,{method:'PATCH',token:readToken,body:{ai_enabled:false}})).status,403);
+ const paused=await f.call(url,{method:'PATCH',token:writerToken,body:{ai_enabled:false}});
+ assert.equal(paused.status,200);
+ assert.equal(paused.body.data.ai_enabled,false);
+ assert.equal(paused.body.data.manual,true);
+ assert.equal(paused.body.data.paused_until,null);
+ assert.equal(paused.body.data.effective_ai_enabled,false);
+ // timed pause
+ const until=new Date(Date.now()+60*60*1000).toISOString();
+ const timed=await f.call(url,{method:'PATCH',body:{ai_enabled:false,paused_until:until}});
+ assert.equal(timed.body.data.paused_until,until);
+ // validation
+ for(const body of [{},{ai_enabled:'no'},{ai_enabled:true,paused_until:until},{ai_enabled:false,paused_until:'ayer'},{ai_enabled:false,paused_until:new Date(Date.now()-1000).toISOString()},{ai_enabled:false,extra:1}])
+  assert.equal((await f.call(url,{method:'PATCH',body})).status,400,JSON.stringify(body));
+ assert.equal((await f.call(base+'/instances/10/conversations/123/ai')).status,400);
+ // tenant isolation
+ assert.equal((await f.call(base+'/instances/20/conversations/59894920949/ai',{token:tenantToken})).status,404);
+ assert.equal((await f.call(base+'/instances/20/conversations/59894920949/ai',{method:'PATCH',token:tenantToken,body:{ai_enabled:false}})).status,404);
+ // resume
+ const resumed=await f.call(url,{method:'PATCH',body:{ai_enabled:true}});
+ assert.equal(resumed.body.data.ai_enabled,true);
+ assert.equal(resumed.body.data.paused_until,null);
+ // pause_ai on send pauses before sending, in one call
+ const sent=await f.call(base+'/instances/10/messages',{method:'POST',token:writerToken,body:{to:'59894920949',type:'text',text:'Te atiendo yo',pause_ai:true,paused_until:until}});
+ assert.equal(sent.status,201);
+ assert.equal(sent.body.data.origin,'human');
+ assert.equal(sent.body.data.ai_enabled,false);
+ assert.equal(sent.body.data.paused_until,until);
+ assert.equal(f.aiStates.get('10:59894920949').ai_enabled,false);
+ // paused_until without pause_ai is rejected; plain send does not resume
+ assert.equal((await f.call(base+'/instances/10/messages',{method:'POST',body:{to:'59894920949',type:'text',text:'x',paused_until:until}})).status,400);
+ await f.call(base+'/instances/10/messages',{method:'POST',body:{to:'59894920949',type:'text',text:'sigo yo'}});
+ assert.equal(f.aiStates.get('10:59894920949').ai_enabled,false);
+});
+
+test('identity resolution: LID to phone, names, ai fields units',()=>{
+ assert.deepEqual(webhookEvents,['message.received','message.sent','message.status']);
+ const byAlt=messageIdentity({remoteJid:'123456@lid',remoteJidAlt:'59894920949@s.whatsapp.net'});
+ assert.equal(byAlt.phone,'59894920949');assert.equal(byAlt.lid,'123456@lid');assert.equal(byAlt.contact,'123456@lid');
+ assert.equal(messageIdentity({remoteJid:'123456@lid',senderPn:'59894920949'}).phone,'59894920949');
+ assert.equal(messageIdentity({remoteJid:'123456@lid',participantAlt:'59894920949@s.whatsapp.net'}).phone,'59894920949');
+ // own phone is never attributed to the counterpart on outgoing echoes
+ assert.equal(messageIdentity({remoteJid:'123456@lid',senderPn:'59894920949',fromMe:true}).phone,null);
+ assert.deepEqual(contactIdentityFields('123456@lid'),{contact:'123456',phone:null,jid:null,lid:'123456@lid'});
+ assert.deepEqual(contactIdentityFields('123456@lid','59894920949@s.whatsapp.net'),
+  {contact:'59894920949',phone:'59894920949',jid:'59894920949@s.whatsapp.net',lid:'123456@lid'});
+ const incoming={key:{remoteJid:'123456@lid',remoteJidAlt:'59894920949@s.whatsapp.net'},pushName:'María',verifiedBizName:'María Store'};
+ assert.equal(incomingContactName(incoming),'María Store');
+ assert.deepEqual(incomingNames(incoming).map(x=>x.contact+':'+x.source).sort(),
+  ['123456@lid:push','123456@lid:verified','59894920949@s.whatsapp.net:push','59894920949@s.whatsapp.net:verified']);
+ assert.equal(incomingContactName({key:{remoteJid:'123456@lid',fromMe:true},pushName:'Owner'}),'');
+ assert.deepEqual(conversationAiFields({ai_enabled:false}),{ai_enabled:false,paused_until:null});
+ assert.throws(()=>conversationAiFields({ai_enabled:false,paused_until:new Date(Date.now()+31*24*3600*1000).toISOString()}));
 });

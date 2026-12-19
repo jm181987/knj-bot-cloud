@@ -16,8 +16,9 @@ Permisos (scopes) nuevos, independientes del resto:
 
 | Scope | Permite |
 |---|---|
-| `messages:write` | Enviar mensajes |
-| `messages:read` | Leer mensaje, conversaciones e historial |
+| `messages:write` | Enviar mensajes; pausar/activar IA por conversación |
+| `messages:read` | Leer mensaje, conversaciones e historial; estado de IA por conversación |
+| `settings:write` / `settings:read` | Alternativa a messages:* para pausar/consultar IA por conversación; `ai_enabled` global del bot |
 | `webhooks:write` | Crear/reemplazar/borrar el webhook de la instancia |
 | `webhooks:read` | Consultar el webhook (nunca devuelve el secreto) |
 
@@ -40,13 +41,18 @@ curl -sS -X POST "$BASE/instances/456/messages" \
 ```
 
 ```json
-{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","to":"59894920949","type":"text","status":"sent","created_at":"2026-12-18T13:04:00.000Z"}}
+{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","to":"59894920949","phone":"59894920949","type":"text","origin":"human","status":"sent","created_at":"2026-12-18T13:04:00.000Z"}}
 ```
 
 - `to`: teléfono con código de país, 8 a 15 dígitos; acepta `+`, espacios y
   guiones (`+598 94 920 949`). No hace falta que el contacto exista: se puede
-  escribir a un número nuevo. El envío **no** pone la conversación en modo
-  manual: el bot sigue respondiendo según su configuración.
+  escribir a un número nuevo. Por defecto el envío **no** pone la conversación
+  en modo manual: el bot sigue respondiendo según su configuración.
+- Toma humana en una llamada: agrega `"pause_ai":true` (y opcional
+  `"paused_until":"2026-12-19T13:00:00.000Z"`) para pausar la IA de esa
+  conversación **antes** de enviar; la respuesta incluye
+  `ai_enabled:false` y `paused_until`. Sin `pause_ai`, enviar no pausa ni
+  reactiva nada. Todo envío por API es `origin:"human"`.
 - `type`: `text` | `image` | `document` | `audio`.
   - `text`: campo `text` (1 a 8000 caracteres), sin campos de media.
   - Media: `media_url` **HTTPS pública obligatoria** (sin localhost ni IP
@@ -73,13 +79,72 @@ curl -sS -X POST "$BASE/instances/456/messages" \
   -d '{"to":"59894920949","type":"document","media_url":"https://cdn.example.com/factura.pdf","filename":"factura.pdf","mimetype":"application/pdf","caption":"Tu factura"}'
 ```
 
+## Identidad del contacto: teléfono, LID y nombre
+
+WhatsApp puede direccionar un chat por identidad oculta (`123456@lid`) en vez
+del teléfono. La API resuelve el número real cuando Baileys lo entrega
+(`remoteJidAlt`/`senderPn`/`participantAlt`, sincronización de contactos o
+`lid-mapping.update`) y lo persiste como alias por instancia. Mensajes,
+conversaciones y webhooks traen siempre:
+
+| Campo | Significado |
+|---|---|
+| `phone` | Teléfono real normalizado (código de país + número) o `null` si el LID aún no se resolvió |
+| `jid` | `<phone>@s.whatsapp.net` o `null` |
+| `lid` | `<id>@lid` si se conoce, o `null` |
+| `contact` | Teléfono si está resuelto; si no, dígitos internos del LID (**no marcables**, no usar como teléfono) |
+| `contact_name` | Nombre guardado/verificado/`pushName` de WhatsApp, o `null` |
+| `origin` | `bot` (IA/regla/flow/followup), `human` (API o panel), `contact` (entrante), `unknown` (saliente histórico o enviado desde el teléfono) |
+| `media` | `{kind,mimetype,filename}` o `null` en texto; sin URL descargable en v1 |
+
+El historial por teléfono incluye también los mensajes guardados bajo el LID
+del mismo contacto, y la lista de conversaciones fusiona ambos hilos. Para
+responder/pausar usa siempre `phone`; nunca los dígitos de un `@lid`.
+
+## Pausar la IA por conversación (atención humana)
+
+`GET /instances/{id}/conversations/{phone}/ai` (`messages:read` o
+`settings:read`) y `PATCH` mismo path (`messages:write` o `settings:write`):
+
+```bash
+curl -sS -X PATCH "$BASE/instances/456/conversations/59894920949/ai" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"ai_enabled":false}'
+# pausa con vencimiento (máx. 30 días; null/ausente = indefinida):
+#   -d '{"ai_enabled":false,"paused_until":"2026-12-19T13:00:00.000Z"}'
+# reactivar:
+#   -d '{"ai_enabled":true}'
+```
+
+```json
+{"data":{"instance_id":"456","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","ai_enabled":false,"manual":true,"paused_until":null,"global_ai_enabled":true,"effective_ai_enabled":false,"updated_at":"2026-12-18T13:05:00.000Z"}}
+```
+
+- Es el **mismo estado manual del panel** (una sola fuente de verdad),
+  persistido por instancia+contacto y consciente del alias LID↔teléfono:
+  pausar por teléfono frena el chat direccionado por LID y viceversa.
+- Pausada: el entrante se guarda igual y llega por `message.received`, pero
+  la IA **no responde** y los **followups no se disparan** (ni consumen su
+  envío único). El humano responde por `POST /messages`. Al reactivar, la IA
+  vuelve en el próximo entrante, con el historial completo (incluido lo
+  conversado en pausa) como memoria; no responde retroactivamente.
+- Para evitar doble respuesta, pausa **antes** de responder como humano (o
+  usa `pause_ai:true` al enviar): una respuesta IA en curso se aborta en su
+  chequeo previo al envío si la pausa ya está guardada.
+- `ai_enabled` es por conversación; `global_ai_enabled` es el interruptor del
+  bot (`PATCH /bots/{id}/settings` con `ai_enabled`, ver management-api.md) y
+  `effective_ai_enabled` es la combinación. Con el global apagado nadie
+  responde automáticamente, aunque la conversación esté activa.
+- Sin pausa previa, el GET devuelve `ai_enabled:true` aunque la conversación
+  todavía no exista: se puede pausar antes del primer mensaje.
+
 ## Leer mensajes y conversaciones
 
 `GET /instances/{id}/messages/{message_id}` (`messages:read`): un mensaje por
 su `id` externo (el devuelto al enviar o recibido por webhook).
 
 ```json
-{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","contact":"59894920949","direction":"out","body":"Hola","type":"text","status":"delivered","created_at":"2026-12-18T13:04:00.000Z"}}
+{"data":{"id":"3EB0A1B2C3D4","instance_id":"456","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"out","body":"Hola","type":"text","media":null,"origin":"bot","status":"delivered","created_at":"2026-12-18T13:04:00.000Z"}}
 ```
 
 `status` se mapea del acuse de WhatsApp (`wa_status`), best-effort:
@@ -91,7 +156,7 @@ siempre emite todos los acuses: no asumas que `read` llegará.
 conversaciones 1:1 ordenadas por actividad más reciente primero.
 
 ```json
-{"data":[{"contact":"59894920949","last_body":"gracias","last_direction":"out","last_at":"2026-12-18T13:03:00.000Z"}],"pagination":{"next_after":"12345"}}
+{"data":[{"contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","last_body":"gracias","last_direction":"out","last_origin":"bot","last_at":"2026-12-18T13:03:00.000Z","ai_enabled":true,"manual":false,"paused_until":null,"global_ai_enabled":true,"effective_ai_enabled":true}],"pagination":{"next_after":"12345"}}
 ```
 
 `GET /instances/{id}/conversations/{phone}/messages?limit=50&after=CURSOR`:
@@ -117,11 +182,11 @@ borra. La respuesta nunca incluye el secreto, solo `secret_set`:
 ```bash
 curl -sS -X PUT "$BASE/instances/456/webhook" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"url":"https://crm.example.com/knj-webhook","secret":"UN-SECRETO-LARGO-DE-EJEMPLO","events":["message.received","message.status"],"enabled":true}'
+  -d '{"url":"https://crm.example.com/knj-webhook","secret":"UN-SECRETO-LARGO-DE-EJEMPLO","events":["message.received","message.sent","message.status"],"enabled":true}'
 ```
 
 ```json
-{"data":{"instance_id":"456","url":"https://crm.example.com/knj-webhook","events":["message.received","message.status"],"enabled":true,"secret_set":true}}
+{"data":{"instance_id":"456","url":"https://crm.example.com/knj-webhook","events":["message.received","message.sent","message.status"],"enabled":true,"secret_set":true}}
 ```
 
 - `url`: HTTPS pública; se rechazan localhost, IP privadas e intranet.
@@ -130,7 +195,10 @@ curl -sS -X PUT "$BASE/instances/456/webhook" \
   para rotarlo. Se guarda en la base de datos (hace falta para firmar): quien
   tenga acceso a la BD puede leerlo, trátalo como credencial.
 - `events`: subconjunto de `message.received` (entrante en vivo, no historial
-  sincronizado) y `message.status` (cambio de acuse de un saliente).
+  sincronizado), `message.sent` (saliente generado por el bot/IA, followup,
+  panel o API: así el CRM ve en vivo lo que el bot está respondiendo) y
+  `message.status` (cambio de acuse de un saliente). Es opt-in: un webhook
+  existente sin `message.sent` no lo recibe hasta agregarlo con PUT.
 - `enabled`: `false` pausa la entrega sin borrar la configuración.
 
 Entrega: `POST` JSON con timeout de 10 s, **sin seguir redirects** (un 3xx se
@@ -139,8 +207,17 @@ responde error, el evento se pierde. Reconcilia con los GET de conversaciones
 /mensajes. La entrega es fire-and-forget: nunca bloquea al bot.
 
 ```json
-{"event":"message.received","instance_id":"456","company_id":"123","message":{"id":"3EB0A1B2C3D4","contact":"59894920949","direction":"in","body":"hola","type":"text","status":"received","created_at":"2026-12-18T13:02:00.000Z"}}
+{"event":"message.received","instance_id":"456","company_id":"123","message":{"id":"3EB0A1B2C3D4","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"in","body":"hola","type":"text","media":null,"origin":"contact","status":"received","created_at":"2026-12-18T13:02:00.000Z"}}
+{"event":"message.sent","instance_id":"456","company_id":"123","message":{"id":"3EB0F00D1234","contact":"59894920949","phone":"59894920949","jid":"59894920949@s.whatsapp.net","lid":"123456@lid","contact_name":"María","direction":"out","body":"Hola María, ¿en qué te ayudo?","type":"text","media":null,"origin":"bot","status":"sent","created_at":"2026-12-18T13:02:05.000Z"}}
 ```
+
+Guarda cada mensaje de forma **idempotente por `message.id`** (único por
+instancia): `message.sent` con `origin:"bot"` es la respuesta de la IA,
+`origin:"human"` lo enviado por API/panel; el mismo `id` puede reaparecer en
+`message.status` y en el historial GET sin duplicar. Una respuesta de voz de
+la IA llega como `type:"audio"` con el texto en `body`. Un saliente enviado
+desde la app de WhatsApp del teléfono no emite `message.sent` en v1: aparece
+en el historial con `origin:"unknown"` al sincronizar.
 
 Cabeceras: `X-KNJ-Event: message.received` y
 `X-KNJ-Signature: sha256=<HMAC_SHA256(secret, cuerpo_crudo)>` en hex.
@@ -171,12 +248,15 @@ fuera de orden o repetidos ante reconexiones: deduplica por `message.id` +
   si el teléfono se desvincula, los envíos dan `409` hasta revincular.
 - Media solo por URL HTTPS pública que Baileys descarga; sin subida de
   archivos ni media entrante descargable por esta API (el `body` de un
-  entrante con adjunto puede ser su caption o un marcador).
+  entrante con adjunto puede ser su caption o un marcador; `media` trae
+  kind/mimetype/filename cuando se conocen).
 - Estados y tipos de mensajes históricos son best-effort según lo guardado;
   `type` puede venir como `text` en mensajes antiguos sin adjunto archivado.
-- Contactos `@lid` (identidad oculta de WhatsApp) se exponen con sus dígitos
-  internos, que no son un teléfono marcable; responder a ese `contact` por
-  `to` puede no llegar a la misma persona.
+- Contactos `@lid` (identidad oculta de WhatsApp): si el número real aún no
+  se resolvió, `phone`/`jid` vienen `null` y `contact` trae los dígitos
+  internos del LID, que no son un teléfono marcable. Cuando Baileys entrega
+  el alias, el mismo contacto pasa a exponer `phone` y el historial se
+  fusiona; deduplica por `lid`/`phone` según disponibilidad.
 - La validación de URL rechaza hosts privados literales pero no resuelve DNS:
   un dominio público que resuelva a una IP privada no se detecta. No apuntes
   el webhook ni `media_url` a infraestructura interna.
