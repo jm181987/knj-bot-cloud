@@ -24,8 +24,16 @@ const unavailable=()=>new ManagementError(503,'unavailable','Servicio temporalme
 // the same company, so issuing more keys cannot multiply one company's
 // throughput or starve other companies out of the process-wide slots.
 // Single-key behavior is unchanged (the company bucket equals the key
-// bucket). Global keys (company_id null, platform admin) have no company
-// bucket; they remain bounded per key and per process.
+// bucket).
+//
+// Destination-company fairness for global keys (company_id null, platform
+// admin): once the handler knows which company a request targets, it calls
+// acquireDestination(), which charges the same shared company bucket the
+// target company's own scoped keys use. A global key (e.g. a multi-company
+// CRM) therefore cannot push one company past its tier quota or fill the
+// process slots on its behalf, and exhausting one company's destination
+// bucket leaves other companies' buckets untouched for other keys. The
+// per-key quota above still bounds each global key in aggregate.
 export const managementRateLimits=Object.freeze({
   standard:Object.freeze({perMinute:120,concurrent:2}),
   messaging:Object.freeze({perMinute:600,concurrent:8}),
@@ -77,6 +85,25 @@ export function createManagementRateLimiter(now=Date.now){
       rateLimit.remaining=tier.perMinute-Math.max(current.count,companyWindow?.count??0);
       let released=false;
       return {rateLimit,release:()=>{if(released)return;released=true;current.active--;active--;if(company)company.active--}};
+    },
+    // Charge a global key's request against the destination company's
+    // shared bucket (see fairness note above). Company-scoped keys were
+    // already charged in acquire(); the handler enforces that their
+    // destination is their own company (404 otherwise) before calling, so
+    // for them this is a no-op and never double-counts.
+    acquireDestination(key,companyId){
+      if(key.company_id!=null||companyId==null)return {rateLimit:null,release:()=>{}};
+      const time=now(),tierName=tierNameFor(key),tier=managementRateLimits[tierName];
+      if(companies.size>128)for(const [k,v] of companies)if(v.active===0&&time-v.messaging.start>=60000&&time-v.standard.start>=60000)companies.delete(k);
+      const company=companies.get(String(companyId))||{active:0,messaging:{start:time,count:0},standard:{start:time,count:0}};
+      const window=windowFor(company[tierName],time);
+      const rateLimit={limit:tier.perMinute,remaining:Math.max(0,tier.perMinute-window.count),reset:Math.ceil((window.start+60000)/1000)};
+      if(window.count>=tier.perMinute)throw limited((window.start+60000-time)/1000,rateLimit);
+      if(company.active>=managementRateLimits.companyConcurrent)throw limited(1,rateLimit);
+      window.count++;company.active++;companies.set(String(companyId),company);
+      rateLimit.remaining=tier.perMinute-window.count;
+      let released=false;
+      return {rateLimit,release:()=>{if(released)return;released=true;company.active--}};
     }
   };
 }
@@ -196,8 +223,8 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
     const timer=setInterval(()=>{if(counts.size){log('Management API summary',JSON.stringify(stats()));counts.clear()}},statsIntervalMs);
     timer.unref();
   }
-  const getInstance=async(store,id,scope)=>{
-    const b=await store.bot(id,scope);
+  const getInstance=async(store,id,scope,knownBot=null)=>{
+    const b=knownBot||await store.bot(id,scope);
     if(!b?.local_runtime)throw missing();
     if(!runtime?.ready())throw unavailable();
     const v=await runtime.view(id);
@@ -211,7 +238,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
     res.setHeader('X-Request-Id',requestId);
     const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));return true};
     const result=(status,data)=>json(status,{data});
-    let release,authenticated,keyStore;
+    let release,releaseDestination,authenticated,keyStore,destinationCompanyId=null;
     const started=Date.now();
     try{
       if(env.SAAS_ADMIN_ENABLED!=='true'||!keys.length&&!getKeyStore)throw missing();
@@ -229,11 +256,15 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       res.setHeader('X-RateLimit-Limit',String(acquired.rateLimit.limit));
       res.setHeader('X-RateLimit-Remaining',String(acquired.rateLimit.remaining));
       res.setHeader('X-RateLimit-Reset',String(acquired.rateLimit.reset));
-      const scope=key.company_id,actor=key.id,url=new URL(req.url,'http://localhost');
+      const scope=key.company_id,url=new URL(req.url,'http://localhost');
+      // Audit actor: key id, marked when the key is global (platform-wide),
+      // so a global key's actions are distinguishable in the audit trail.
+      // Never the token or its hash.
+      const actor=key.id+(scope===null?':global':'');
       const parts=path===prefix||path===prefix+'/'?[]:path.slice(prefix.length+1).split('/');
       if(!parts.length){
         method(req,res,['GET']);query(url);
-        return result(200,{version:'v1',key_id:actor,company_id:scope,scopes:[...key.scopes],documentation:prefix+'/openapi.json'});
+        return result(200,{version:'v1',key_id:key.id,company_id:scope,scopes:[...key.scopes],documentation:prefix+'/openapi.json'});
       }
       if(parts.length===1&&parts[0]==='openapi.json'){
         method(req,res,['GET']);query(url);
@@ -241,6 +272,32 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       }
       if(!ready?.())throw unavailable();
       const store=getStore?.();if(!store)throw unavailable();
+      // Destination-company rate limit + activity-log attribution. Called
+      // once per request, after scope checks and isolation lookups and
+      // before any mutation/send, as soon as the target company is known.
+      // Scoped keys were already charged to their company bucket in
+      // acquire(); a scoped request aimed at another company is never
+      // charged to that company's bucket (it 404s in the store instead).
+      const limitDestination=companyId=>{
+        if(companyId==null||destinationCompanyId!==null)return;
+        destinationCompanyId=String(companyId);
+        if(scope!==null)return;
+        const slot=limiter.acquireDestination(key,destinationCompanyId);
+        releaseDestination=slot.release;
+        if(slot.rateLimit&&slot.rateLimit.remaining<acquired.rateLimit.remaining){
+          res.setHeader('X-RateLimit-Remaining',String(slot.rateLimit.remaining));
+          res.setHeader('X-RateLimit-Reset',String(slot.rateLimit.reset));
+        }
+      };
+      let destinationBot=null;
+      const limitBotDestination=async id=>{
+        if(!destinationBot){
+          destinationBot=await store.bot(id,scope);
+          if(!destinationBot)throw missing();
+          limitDestination(destinationBot.company_id);
+        }
+        return destinationBot;
+      };
       const [resource,rawId,sub,extra]=parts;
       if(!['companies','bots','instances'].includes(resource))throw missing();
       if(parts.length===1){
@@ -251,6 +308,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
           const params=query(url,resource==='companies'?['after','limit']:['after','limit','company_id']);
           const {after,limit}=pagination(params);
           const filter=params.has('company_id')?identifier(params.get('company_id')):null;
+          if(filter!==null)limitDestination(filter);
           const rows=resource==='companies'?await store.listCompanies(scope,after,limit+1):await store.listBots(scope,filter,after,limit+1,resource==='instances');
           return json(200,page(rows,limit));
         }
@@ -258,10 +316,12 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         if(resource==='companies'){
           if(scope!==null)throw forbidden();
           const data=await store.createCompany(companyFields(await readJson(req),{create:true}),actor);
+          destinationCompanyId=data.id;
           res.setHeader('Location',prefix+'/companies/'+data.id);return result(201,data);
         }
         const fields=botFields(await readJson(req),{create:true});
         if(scope!==null&&fields.company_id!==scope)throw missing();
+        limitDestination(fields.company_id);
         const data=await store.createBot(fields,scope,actor);
         res.setHeader('Location',prefix+'/bots/'+data.id);return result(201,data);
       }
@@ -269,8 +329,9 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       if(parts.length===2&&['companies','bots'].includes(resource)){
         method(req,res,['GET','PATCH']);query(url);
         requireScope(key,resource+':'+(req.method==='GET'?'read':'write'));
+        if(resource==='companies')limitDestination(id);else await limitBotDestination(id);
         if(req.method==='GET'){
-          const data=await (resource==='companies'?store.company(id,scope):store.bot(id,scope));if(!data)throw missing();
+          const data=resource==='companies'?await store.company(id,scope):destinationBot;if(!data)throw missing();
           return result(200,data);
         }
         const raw=await readJson(req);
@@ -280,6 +341,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       if(resource==='bots'&&sub==='settings'&&parts.length===3){
         method(req,res,['GET','PATCH']);query(url);
         requireScope(key,'settings:'+(req.method==='GET'?'read':'write'));
+        await limitBotDestination(id);
         const data=req.method==='GET'?await store.settings(id,scope):await store.patchSettings(id,scope,settingsFields(await readJson(req)),actor,!!aiAvailable());
         if(!data)throw missing();return result(200,data);
       }
@@ -287,9 +349,10 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         method(req,res,['GET','POST']);requireScope(key,'accounts:'+(req.method==='GET'?'read':'write'));
         if(req.method==='GET'){
           const {after,limit}=pagination(query(url,['after','limit']),{account:true});
+          await limitBotDestination(id);
           return json(200,page(await store.listAccounts(id,scope,after,limit+1),limit,'email'));
         }
-        query(url);const b=await store.bot(id,scope);if(!b)throw missing();
+        query(url);await limitBotDestination(id);
         const {password,...fields}=accountFields(await readJson(req),{create:true});
         const data=await store.createAccount(id,scope,fields,await hashPassword(password),actor);
         res.setHeader('Location',prefix+'/bots/'+id+'/accounts/'+encodeURIComponent(data.email));return result(201,data);
@@ -297,21 +360,21 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       if(resource==='bots'&&sub==='accounts'&&parts.length===4){
         method(req,res,['GET','PATCH']);query(url);requireScope(key,'accounts:'+(req.method==='GET'?'read':'write'));
         const previous=email(decodePart(extra));
+        await limitBotDestination(id);
         if(req.method==='GET'){const data=await store.account(id,scope,previous);if(!data)throw missing();return result(200,data)}
-        if(!await store.bot(id,scope))throw missing();
         const {password,...fields}=accountFields(await readJson(req));
         return result(200,await store.patchAccount(id,scope,previous,fields,password===undefined?null:await hashPassword(password),actor));
       }
       if(resource==='instances'&&parts.length===2){
         method(req,res,['GET']);query(url);requireScope(key,'instances:read');
-        const {b,v}=await getInstance(store,id,scope);return result(200,instanceState(b,v));
+        const {b,v}=await getInstance(store,id,scope,await limitBotDestination(id));return result(200,instanceState(b,v));
       }
       if(resource==='instances'&&sub==='qr'&&parts.length===3){
         method(req,res,['GET']);requireScope(key,'instances:qr');
         const format=query(url,['format']).get('format')??'json';if(!['json','png'].includes(format))throw invalid('Formato QR inválido.');
-        const {b,v}=await getInstance(store,id,scope);
+        const {b,v}=await getInstance(store,id,scope,await limitBotDestination(id));
         const qr=b.allowed&&b.desired_running&&v.qr?v.qr:null;
-        if(qr)await store.audit(actor,'instance.qr.read','bot:'+id);
+        if(qr)await store.audit(actor,'instance.qr.read','company:'+b.company_id+'/bot:'+id);
         if(format==='png'){
           if(!qr)throw conflict('El QR todavía no está disponible.');
           const png=await renderQr(qr);res.writeHead(200,{'Content-Type':'image/png'});res.end(png);return true;
@@ -323,10 +386,10 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         const raw=object(await readJson(req),['action','confirm']);
         if(!['start','stop','restart','relink'].includes(raw.action)||(Object.hasOwn(raw,'confirm')&&typeof raw.confirm!=='boolean'))throw invalid('Acción de instancia inválida.');
         if(raw.action==='relink'&&raw.confirm!==true)throw invalid('Para revincular, envía confirm: true.');
-        const {b,v}=await getInstance(store,id,scope);
+        const {b,v}=await getInstance(store,id,scope,await limitBotDestination(id));
         if(raw.action!=='stop'&&!b.allowed)throw conflict('El bot está suspendido, vencido o su empresa no está activa.');
         if(raw.action==='relink'&&v.status==='connected')throw conflict('Desvincula primero desde WhatsApp en el teléfono.');
-        await store.audit(actor,'instance.'+raw.action+'.requested','bot:'+id);
+        await store.audit(actor,'instance.'+raw.action+'.requested','company:'+b.company_id+'/bot:'+id);
         try{await runtime.action(id,raw.action)}catch(e){
           if(['Connection operation in progress','Disconnect WhatsApp from your phone first'].includes(e?.message))throw conflict('La instancia está ocupada o sigue conectada.');
           throw unavailable();
@@ -337,14 +400,14 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       if(resource==='instances'&&sub==='messages'&&parts.length===3){
         method(req,res,['POST']);query(url);requireScope(key,'messages:write');
         const fields=messageFields(await readJson(req));
-        const {b,v}=await getInstance(store,id,scope);
+        const {b,v}=await getInstance(store,id,scope,await limitBotDestination(id));
         if(!b.allowed)throw conflict('El bot está suspendido, vencido o su empresa no está activa.');
         if(v.status!=='connected')throw conflict('La instancia no está conectada a WhatsApp.');
         if(typeof runtime.sendApi!=='function')throw unavailable();
         // Human takeover in one call: pause first so an in-flight AI reply
         // aborts at its pre-send manual check instead of double-answering.
         if(fields.pause_ai)await store.setConversationAi(id,scope,fields.to,{ai_enabled:false,paused_until:fields.paused_until??null},actor);
-        await store.audit(actor,'message.send.requested','bot:'+id);
+        await store.audit(actor,'message.send.requested','company:'+b.company_id+'/bot:'+id);
         let sent;
         try{sent=await runtime.sendApi(id,phoneToJid(fields.to),baileysPayload(fields))}catch(e){
           if(['disconnected','inactive'].includes(e?.message))throw conflict('La instancia no está conectada o no está permitida.');
@@ -356,33 +419,37 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         method(req,res,['GET']);query(url);requireScope(key,'messages:read');
         const messageId=decodePart(extra);
         if(!/^[A-Za-z0-9._-]{1,128}$/.test(messageId))throw invalid('Identificador de mensaje inválido.');
+        await limitBotDestination(id);
         const data=await store.getMessage(id,scope,messageId);if(!data)throw missing();
         return result(200,data);
       }
       if(resource==='instances'&&sub==='conversations'&&parts.length===3){
         method(req,res,['GET']);requireScope(key,'messages:read');
         const {after,limit}=cursorPagination(query(url,['after','limit']));
+        await limitBotDestination(id);
         return json(200,cursorPage(await store.listConversations(id,scope,after,limit+1),limit));
       }
       if(resource==='instances'&&sub==='conversations'&&parts.length===5&&parts[4]==='messages'){
         method(req,res,['GET']);requireScope(key,'messages:read');
         const phone=normalizePhone(decodePart(extra));
         const {after,limit}=cursorPagination(query(url,['after','limit']));
+        await limitBotDestination(id);
         return json(200,cursorPage(await store.listConversationMessages(id,scope,phoneToJid(phone),after,limit+1),limit));
       }
       if(resource==='instances'&&sub==='conversations'&&parts.length===5&&parts[4]==='ai'){
         method(req,res,['GET','PATCH']);query(url);
         requireAnyScope(key,req.method==='GET'?['settings:read','messages:read']:['settings:write','messages:write']);
         const phone=normalizePhone(decodePart(extra));
+        await limitBotDestination(id);
         if(req.method==='GET')return result(200,await store.getConversationAi(id,scope,phone));
         return result(200,await store.setConversationAi(id,scope,phone,conversationAiFields(await readJson(req)),actor));
       }
       if(resource==='instances'&&sub==='webhook'&&parts.length===3){
         method(req,res,['GET','PUT','DELETE']);
         requireScope(key,'webhooks:'+(req.method==='GET'?'read':'write'));
-        if(req.method==='GET'){query(url);return result(200,await store.getWebhook(id,scope))}
-        if(req.method==='DELETE'){query(url);return result(200,await store.deleteWebhook(id,scope,actor))}
-        query(url);
+        query(url);await limitBotDestination(id);
+        if(req.method==='GET')return result(200,await store.getWebhook(id,scope));
+        if(req.method==='DELETE')return result(200,await store.deleteWebhook(id,scope,actor));
         return result(200,await store.putWebhook(id,scope,webhookFields(await readJson(req)),actor));
       }
       throw missing();
@@ -395,7 +462,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       // response is already sent, and holding one of the key's few
       // concurrent slots during a DB round-trip manufactures concurrency
       // 429s (Retry-After: 1), which a syncing CRM retries immediately.
-      const acquiredSlot=!!release;release?.();release=undefined;
+      const acquiredSlot=!!release;releaseDestination?.();releaseDestination=undefined;release?.();release=undefined;
       const methodLabel=['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER';
       let countKey=(authenticated?.id??'unauthenticated')+'|'+methodLabel+'|'+managementRoute(path)+'|'+res.statusCode;
       // Bounded cardinality with many companies/keys: combinations past the
@@ -404,7 +471,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       if(counts.size>=512&&!counts.has(countKey))countKey='other|'+methodLabel+'|'+managementRoute(path)+'|'+res.statusCode;
       counts.set(countKey,(counts.get(countKey)||0)+1);
       try{
-        if(authenticated&&keyStore&&acquiredSlot)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,method:['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
+        if(authenticated&&keyStore&&acquiredSlot)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,company_id:destinationCompanyId??authenticated.company_id??null,method:['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
       }catch{console.warn('Management API activity logging failed')}
     }
   }};

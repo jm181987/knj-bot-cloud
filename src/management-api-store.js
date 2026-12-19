@@ -17,6 +17,12 @@ const companyResult=c=>c&&({...c,fee_cents:Number(c.fee_cents)});
 async function company(q,id,scope,lock=false){return companyResult(await row(q,'SELECT '+companySelect+' FROM public.knj_companies c WHERE c.id=$1 AND c.deleted_at IS NULL AND ($2::bigint IS NULL OR c.id=$2)'+(lock?' FOR UPDATE OF c':''),[id,scope]))}
 async function bot(q,id,scope,lock=false){return row(q,'SELECT '+botSelect+' FROM '+botFrom+' WHERE b.id=$1 AND '+botWhere+(lock?' FOR UPDATE OF c,b':''),[id,scope])}
 async function audit(q,actor,action,target){await q.query('INSERT INTO public.knj_audit(actor,action,target) VALUES($1,$2,$3)',['api:'+actor,'api.'+action,target])}
+// Audit target: destination company (and bot) plus the NAMES of changed
+// fields only — never values, prompts, passwords, webhook secrets or the
+// API token — so a global key's actions show who/what company/what changed.
+const fieldList=(v,extra=[])=>[...Object.keys(v||{}),...extra].sort().join(',');
+const settingsFieldList=v=>Object.keys(v).flatMap(k=>k==='conversation_settings'?Object.keys(v.conversation_settings).map(sub=>'conversation_settings.'+sub):[k]).sort().join(',');
+const auditTarget=(companyId,botId,fields)=>'company:'+companyId+(botId?'/bot:'+botId:'')+(fields?' fields:'+fields:'');
 async function transaction(pool,fn){const c=await pool.connect();try{await c.query('BEGIN');const v=await fn(c);await c.query('COMMIT');return v}catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}}
 async function update(q,table,id,fields,allowed){
   const keys=allowed.filter(k=>Object.hasOwn(fields,k));
@@ -87,12 +93,12 @@ export function createManagementStore(pool){
   company:(id,scope)=>company(pool,id,scope),
   async createCompany(v,actor){return transaction(pool,async q=>{
     const {id}=await row(q,'INSERT INTO public.knj_companies(name,slug,plan,status,currency,fee_cents,email) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id::text AS id',companyColumns.map(k=>v[k]));
-    await audit(q,actor,'company.create','company:'+id);return company(q,id,null);
+    await audit(q,actor,'company.create',auditTarget(id,null,fieldList(v)));return company(q,id,null);
   })},
   async patchCompany(id,scope,v,actor){return transaction(pool,async q=>{
     if(!await company(q,id,scope,true))throw missing();
     await update(q,'knj_companies',id,v,companyColumns);
-    await audit(q,actor,'company.update','company:'+id);return company(q,id,scope);
+    await audit(q,actor,'company.update',auditTarget(id,null,fieldList(v)));return company(q,id,scope);
   })},
   async listBots(scope,filter,after,limit,localOnly=false){
     return (await pool.query('SELECT '+botSelect+' FROM '+botFrom+' WHERE b.id>$1 AND '+botWhere+' AND ($3::bigint IS NULL OR b.company_id=$3) AND (NOT $4::boolean OR b.local_runtime) ORDER BY b.id LIMIT $5',[after,scope,filter,localOnly,limit])).rows;
@@ -101,12 +107,12 @@ export function createManagementStore(pool){
   async createBot(v,scope,actor){return transaction(pool,async q=>{
     if(!await company(q,v.company_id,scope,true))throw missing();
     const {id}=await row(q,'INSERT INTO public.knj_managed_bots(company_id,name,token_hash,reply_limit,user_limit,expires,enabled,local_runtime) VALUES($1,$2,$3,$4,$5,$6,$7,true) RETURNING id::text AS id',[v.company_id,v.name,tokenHash(newBotToken()),v.reply_limit,v.user_limit,v.expires,v.enabled]);
-    await audit(q,actor,'bot.create','bot:'+id);return bot(q,id,scope);
+    await audit(q,actor,'bot.create',auditTarget(v.company_id,id,fieldList(v)));return bot(q,id,scope);
   })},
   async patchBot(id,scope,v,actor){return transaction(pool,async q=>{
-    if(!await bot(q,id,scope,true))throw missing();
+    const b=await bot(q,id,scope,true);if(!b)throw missing();
     await update(q,'knj_managed_bots',id,v,botColumns);
-    await audit(q,actor,'bot.update','bot:'+id);return bot(q,id,scope);
+    await audit(q,actor,'bot.update',auditTarget(b.company_id,id,fieldList(v)));return bot(q,id,scope);
   })},
   async settings(id,scope){return row(pool,'SELECT b.id::text AS id,b.prompt,b.ai_enabled,b.prompt_updated_at,b.conversation_settings FROM '+botFrom+' WHERE b.id=$1 AND '+botWhere+' AND b.local_runtime',[id,scope])},
   async patchSettings(id,scope,v,actor,aiAvailable){return transaction(pool,async q=>{
@@ -116,7 +122,7 @@ export function createManagementStore(pool){
     const prompt=v.prompt??before.prompt,enabled=v.ai_enabled??before.ai_enabled;
     if(Object.hasOwn(v,'prompt')||Object.hasOwn(v,'ai_enabled'))await q.query('UPDATE public.knj_managed_bots SET prompt=$2,ai_enabled=$3,ai_secret=NULL,prompt_updated_at=now() WHERE id=$1',[id,prompt,enabled]);
     if(v.conversation_settings){const merged=enhancementSettings({...before.conversation_settings,...v.conversation_settings});await q.query('UPDATE public.knj_managed_bots SET conversation_settings=$2 WHERE id=$1',[id,JSON.stringify(merged)])}
-    await audit(q,actor,'bot.settings.update','bot:'+id);
+    await audit(q,actor,'bot.settings.update',auditTarget(b.company_id,id,settingsFieldList(v)));
     return row(q,'SELECT id::text AS id,prompt,ai_enabled,prompt_updated_at,conversation_settings FROM public.knj_managed_bots WHERE id=$1',[id]);
   })},
   async listAccounts(id,scope,after,limit){
@@ -130,7 +136,7 @@ export function createManagementStore(pool){
     if(await row(q,'SELECT 1 FROM public.knj_central_accounts WHERE bot_id=$1 AND email=$2',[id,v.email]))throw conflict('Ya existe la cuenta.');
     await assertAccountLimit(q,b,v.role,null);
     const a=await row(q,'INSERT INTO public.knj_central_accounts(bot_id,email,role,password_hash) VALUES($1,$2,$3,$4) RETURNING '+accountSelect,[id,v.email,v.role,hash]);
-    await audit(q,actor,'account.create','bot:'+id);return a;
+    await audit(q,actor,'account.create',auditTarget(b.company_id,id,fieldList(v,['password'])));return a;
   })},
   async patchAccount(id,scope,previous,v,hash,actor){return transaction(pool,async q=>{
     const b=await bot(q,id,scope,true);if(!b)throw missing();
@@ -141,7 +147,7 @@ export function createManagementStore(pool){
     const a=await row(q,'UPDATE public.knj_central_accounts SET email=$3,role=$4,enabled=$5,password_hash=coalesce($6,password_hash),revision=revision+1 WHERE bot_id=$1 AND email=$2 RETURNING '+accountSelect,[id,previous,next.email,next.role,next.enabled,hash??null]);
     await q.query('DELETE FROM public.knj_login_tickets WHERE bot_id=$1 AND email IN ($2,$3)',[id,previous,next.email]);
     if(old.role==='owner'&&next.email!==previous)await q.query('UPDATE public.knj_companies SET email=$3 WHERE id=$1 AND email=$2',[b.company_id,previous,next.email]);
-    await audit(q,actor,'account.update','bot:'+id);return a;
+    await audit(q,actor,'account.update',auditTarget(b.company_id,id,fieldList(v,hash?['password']:[])));return a;
   })},
   async getMessage(id,scope,messageId){
     await ensureMessaging();
@@ -192,7 +198,7 @@ export function createManagementStore(pool){
       for(const contact of contacts)
         await q.query("INSERT INTO public.knj_runtime_chat_modes(bot_id,contact,manual,paused_until,updated_at,updated_by) VALUES($1,$2,$3,$4,now(),$5) ON CONFLICT(bot_id,contact) DO UPDATE SET manual=excluded.manual,paused_until=excluded.paused_until,updated_at=now(),updated_by=excluded.updated_by",
           [id,contact,!fields.ai_enabled,fields.ai_enabled?null:fields.paused_until,'api:'+actor]);
-      await audit(q,actor,fields.ai_enabled?'conversation.ai.resume':'conversation.ai.pause','bot:'+id);
+      await audit(q,actor,fields.ai_enabled?'conversation.ai.resume':'conversation.ai.pause',auditTarget(b.company_id,id));
       return conversationAiResult(id,phone,await conversationAiRow(q,id,phone));
     });
   },
@@ -209,7 +215,7 @@ export function createManagementStore(pool){
       const secret=v.secret??existing?.secret;
       if(!secret)throw invalid('El secreto del webhook es obligatorio la primera vez.');
       const saved=await row(q,'INSERT INTO public.knj_bot_webhooks(bot_id,url,secret,events,enabled) VALUES($1,$2,$3,$4,$5) ON CONFLICT(bot_id) DO UPDATE SET url=excluded.url,secret=excluded.secret,events=excluded.events,enabled=excluded.enabled,updated_at=now() RETURNING url,events,enabled,true AS secret_set',[id,v.url,secret,v.events,v.enabled]);
-      await audit(q,actor,'webhook.update','bot:'+id);
+      await audit(q,actor,'webhook.update',auditTarget(b.company_id,id,fieldList(v)));
       return webhookResult(id,saved);
     });
   },
@@ -218,7 +224,7 @@ export function createManagementStore(pool){
     return transaction(pool,async q=>{
       const b=await bot(q,id,scope,true);if(!b?.local_runtime)throw missing();
       await q.query('DELETE FROM public.knj_bot_webhooks WHERE bot_id=$1',[id]);
-      await audit(q,actor,'webhook.delete','bot:'+id);
+      await audit(q,actor,'webhook.delete',auditTarget(b.company_id,id));
       return webhookResult(id,null);
     });
   },
