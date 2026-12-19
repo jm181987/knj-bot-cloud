@@ -24,12 +24,15 @@
 // [{area:"Bazar",keywords:["olla","panela"]}]; routing_agents entries may
 // carry keywords too. Deactivating or deleting an area in the CRM and
 // re-syncing removes it here). When routing_areas was never synced, the
-// areas informed in routing_agents are the valid list. A detected sector
-// that is not in the synced list still travels as a routing HINT (#48):
-// the list may be empty/stale, the CRM is the authority and rejects areas
-// that do not exist (e.g. "cosméticos" for Barão), and the customer-facing
-// reply never names a sector outside the synced list (generic team
-// transfer instead, see ensureAreaTransferReply).
+// areas informed in routing_agents are the valid list. HARD RULE: a
+// detected sector that is not in that active list NEVER travels as a
+// routing hint and is never named to the customer as a transfer target
+// (e.g. "cosméticos" for Barão, which never created that area): routing
+// is null for it and any outgoing sentence claiming a transfer to it is
+// scrubbed and replaced by general help with no derivation at all (see
+// ensureAreaTransferReply). A stale/empty sync therefore routes nowhere
+// until the CRM re-syncs the real active areas; inventing a sector the
+// user did not create is worse than not assigning.
 //
 // Customer-request precedence (incoming message): an explicit transfer
 // request naming an area (es/pt: "quiero que me transfieran a Bazar",
@@ -46,8 +49,12 @@
 // Known sector/product lexicons. `areas` lists equivalent names the CRM
 // may have created (es/pt variants): the first one present in the synced
 // active list is routed with its exact spelling; when none is present
-// the first name travels as the CRM-validated hint. Product lexicons
-// (confidence 0.88) assign silently unless an agent was informed.
+// that sector does not route at all (no hint, no invented area) and
+// scanning continues, so an independent generic signal for an active
+// area (precio -> Ventas, when Ventas is active) can still apply. A
+// product category (labial -> cosméticos) is not an area by itself.
+// Product lexicons (confidence 0.88) assign silently unless an agent was
+// informed.
 const SECTORS=[
   {areas:['Electrónicos','Eletrônicos','Eletrodomésticos','Electrodomésticos','Electronics'],confidence:0.92,keywords:['tv','televisor','televisores','smart tv','smarttv','tvs','tele','televisao','televisão','electronicos','electrónicos','eletronicos','eletrônicos','geladeira','heladera','nevera','fogao','fogão','cocina a gas','celular','celulares','notebook','computadora','computador','auriculares','fone','fones','parlante','parlantes','caixa de som','consola','playstation','xbox','lavarropas','lavadora','maquina de lavar','máquina de lavar','aire acondicionado','ar condicionado','ar-condicionado','microondas','licuadora','liquidificador','cafetera','cafeteira','ventilador','impresora','impressora','tablet','smartwatch','cargador','carregador','freezer','secadora','aspiradora','aspirador']},
   {areas:['Cosméticos','Cosmeticos','Perfumería','Perfumaria','Belleza','Beleza'],confidence:0.88,keywords:['labial','batom','perfume','perfumes','maquillaje','maquiagem','shampoo','xampu','esmalte','rimel','rímel','hidratante','protector solar','protetor solar','tintura','cosmeticos','cosméticos','cosmetico','cosmético']},
@@ -75,7 +82,7 @@ const STOP=new Set(('para que y e o u con en por donde cuando si te tu tus su su
   'tambien ahora luego despues antes aqui ahi alli esto eso este estos estas ese esa esos esas aquel aquella '+
   'atiende atendera atenderan contactara contactaran ayuda ayudara responde respondera encarga encargara '+
   'sigue continua continuara tiene tienen puede pueden va van quiero quiere quieren debe deben hace hacen '+
-  'sector area departamento seccion rubro equipo responsable encargado encargada '+
+  'sector setor area departamento seccion secao rubro equipo equipe responsable responsavel encargado encargada '+
   // pt + request filler/human nouns: never part of a captured area name.
   'me mim voce favor gracias obrigado obrigada agora depois hoje amanha porque pois entao quero preciso pode podem '+
   'atende atendera respondera continua pessoa humano humana atendente agente asesor persona alguien alguem '+
@@ -86,10 +93,22 @@ const ARTICLES=new Set(['el','la','los','las','un','una','uno','um','uma']);
 // "sector de Bazar", "área: Perfumería", "equipo de Indumentaria",
 // "te derivo a Bazar", "te paso con Hogar".
 const MARKERS=[
-  /(?:sector|setor|área|area|departamento|sección|seccion|rubro)\s*(?::\s*|de\s+|del\s+|do\s+|da\s+|\s+)/gi,
-  /(?:equipo|responsable|encargado|encargada)\s+de\s+/gi,
-  /(?:derivo|transfiero|transfiro|redirijo|asigno|encaminho|derivar|transferir|redirigir|asignar)\b[^.!?\n]{0,40}?\b(?:a|al|con|para|pro|pra)\s+(?:el\s+|la\s+|los\s+|las\s+|o\s+|os\s+|as\s+)?/gi,
-  /(?:paso|pasar)\s+con\s+(?:el\s+|la\s+|los\s+|las\s+)?/gi,
+  /(?:sector|setor|área|area|departamento|sección|seccion|seção|secao|rubro)\s*(?::\s*|de\s+|del\s+|do\s+|da\s+|\s+)/gi,
+  /(?:equipo|equipe|responsable|responsável|encargado|encargada)\s+de\s+/gi,
+  // Derivar/transferir/encaminhar in the forms the AI actually writes:
+  // "te derivo a…", "voy a derivarte a…", "derivo tu caso a…", "serás
+  // transferido a…", "te transfiero con…", "vou transferir você para…".
+  /(?:derivo|derivaré|derivare|derivar|derivarte|derivando|transfiero|transferiré|transferire|transferir|transferirte|transferido|transferida|transfiro|transferindo|redirijo|redirigir|asigno|asignar|encaminho|encaminhar|encaminha)\b[^.!?\n]{0,40}?\b(?:a|al|con|com|para|pro|pra|ao|à)\s+(?:el\s+|la\s+|los\s+|las\s+|o\s+|os\s+|as\s+)?/gi,
+  // Pasar/passar: "te paso a/con…", "voy a pasarte a…", "te pasaré con…",
+  // "paso tu consulta a…", "vou te passar para…", "passo você para…".
+  // Bare "paso a <infinitivo>" ("paso a contarte") is not a transfer.
+  /(?:te|le|lo|la|você|voce)\s+(?:paso|pasaré|pasare|passo|passarei)\s+(?:a|al|con|com|para|pra|pro|ao|à)\s+(?:el\s+|la\s+|los\s+|las\s+|o\s+|os\s+|as\s+)?/gi,
+  /(?:pasarte|passar\s+(?:você|voce)|pasar\s+(?:te|você|voce))\s+(?:a|al|con|com|para|pra|pro|ao|à)\s+(?:el\s+|la\s+|los\s+|las\s+|o\s+|os\s+|as\s+)?/gi,
+  /(?:paso|passo|pasar|passar)\s+(?:tu|su|sua|seu|la|el|a|o)?\s*(?:consulta|caso|conversación|conversacion|conversa|atención|atencion|atendimento|chat|mensaje|mensagem)\s+(?:a|al|con|com|para|pra|pro|ao|à)\s+(?:el\s+|la\s+|los\s+|las\s+|o\s+|os\s+|as\s+)?/gi,
+  /(?:paso|pasar|passo|passar)\s+(?:con|com|para|pra|pro|ao|à)\s+(?:el\s+|la\s+|los\s+|las\s+|o\s+|os\s+|as\s+)?/gi,
+  // Comunicar/conectar/dejar con: "te comunico con…", "te dejo con…".
+  /(?:comunico|comunicar|conecto|conectar)\b[^.!?\n]{0,30}?\b(?:con|com)\s+(?:el\s+|la\s+|los\s+|las\s+|o\s+|os\s+|as\s+)?/gi,
+  /(?:dejo|deixo)\s+(?:con|com)\s+(?:el\s+|la\s+|los\s+|las\s+|o\s+|os\s+|as\s+)?/gi,
 ];
 const titleWord=word=>{
   if(word===word.toLowerCase())return word[0].toUpperCase()+word.slice(1);
@@ -131,7 +150,7 @@ export function detectNamedAreaRouting(text){
   // "Te derivo con Ana, de Bazar, que continúa tu atención": Ana is the
   // agent, Bazar is the area. This named-agent form must win over the
   // generic "derivo ... con <area>" marker, which would capture "Ana".
-  const agentForm=raw.match(/(?:derivo|transfiero|asigno|paso|transfiro|encaminho)\b[^.!?\n]{0,30}?\bcon\s+[\p{L}][^,.!?\n]{0,60}?,\s*de\s+/iu);
+  const agentForm=raw.match(/(?:derivo|derivaré|derivare|transfiero|transferiré|transferire|asigno|paso|pasaré|pasare|passo|transfiro|encaminho)\b[^.!?\n]{0,30}?\b(?:con|com)\s+[\p{L}][^,.!?\n]{0,60}?,\s*(?:de|do|da)\s+/iu);
   if(agentForm){
     const area=captureAreaName(raw.slice(agentForm.index+agentForm[0].length));
     if(area)return {area,confidence:0.95};
@@ -146,7 +165,7 @@ export function detectNamedAreaRouting(text){
     const area=captureAreaName(raw.slice(hit.end));
     // Money/object targets ("transferir dinero a otra cuenta") are not
     // sectors, whoever wrote the sentence.
-    if(area&&!['otra','otro','cuenta','dinero','plata','monto','pix','banco'].includes(normalize(area.split(' ')[0])))
+    if(area&&!['otra','otro','cuenta','dinero','plata','monto','pix','banco','whatsapp','correo','email','mail','telefono','teléfono','numero','número','descuento','precio','catalogo','catálogo'].includes(normalize(area.split(' ')[0])))
       return {area,confidence:0.95};
   }
   return null;
@@ -175,10 +194,16 @@ export function detectHumanRequest(text){
 // — not the bot's own "te derivo a…": "quiero que me transfieran a Bazar",
 // "transferime/pasame/derivame a Bazar", "quiero hablar con Bazar",
 // "me transfiram para o bazar", "me passa para o bazar", "quero falar com
-// o bazar". Returns {area,confidence:0.95} (exact CRM spelling when the
-// area is in the synced list, otherwise a CRM-validated hint per #48),
-// HUMAN_ROUTING when the target is a person ("pasame con una persona",
-// "quiero hablar con Ana"), or null when there is no explicit request.
+// o bazar". Returns {area,confidence:0.95} only when the area is in the
+// synced active list (exact CRM spelling; an es/pt variant name routes
+// to the equivalent active area, e.g. Perfumería -> Cosméticos when that
+// is the created one), HUMAN_ROUTING when the target is a person
+// ("pasame con una persona", "quiero hablar con Ana"), or null when
+// there is no explicit request OR the requested area does not exist /
+// is not active for this company: an invalid area never travels as a
+// routing hint. Internally the invalid case is distinguished so generic
+// keyword areas do not silently take over an explicit request to a
+// nonexistent sector.
 // Weak verbs (pasame/passa) require a preposition, so "pasame el precio"
 // is never an area request.
 const STRONG_TRANSFER=/\b(?:transferime|transfiereme|transfieranme|transfieran|transfiera|transfieren|transferirme|derivame|derivenme|deriven|derivarme|comunicame|comunicarme|comuniquen|conectame|conectarme|conecten|me\s+transfiram|me\s+transfira|me\s+transfere|transfira-me|transfere-me|me\s+encaminha|me\s+encaminhe|encaminha-me|me\s+transferir|me\s+encaminhar|ser\s+transferid[oa]|ser\s+encaminhad[oa]|ser\s+derivad[oa]|transferir|derivar|encaminhar)\b/gi;
@@ -187,7 +212,19 @@ const TALK_TO=/\b(?:hablar|falar|conversar|charlar)\s+(?:con|com)\s+/gi;
 const TRANSFER_PREP=/^\s*(?:por\s+favor\s+)?(?:me\s+)?(?:a|al|con|com|para|pra|pro|ao|à|aos|às)\s+(?:el\s+|la\s+|los\s+|las\s+|o\s+|a\s+|os\s+|as\s+|un\s+|una\s+|um\s+|uma\s+)?/i;
 const SECTOR_PREFIX=/^\s*(?:sector|setor|área|area|departamento|sección|seccion|seção|secao)\s*(?::\s*|de\s+|del\s+|do\s+|da\s+|\s+)/i;
 const KNOWN_AREA_NAMES=new Set(SECTORS.flatMap(s=>s.areas.map(normalize)));
-export function detectCustomerTransferRequest(text,areas,agents=null){
+// Exact active area for a name, or the equivalent active area when the
+// name is an es/pt variant of a known sector (Perfumería when the
+// company created Cosméticos, Vendas when it created Ventas). Null when
+// neither the name nor any equivalent is active: never invent an area.
+function matchSectorVariant(area,valid){
+  const exact=matchActiveArea(area,valid);
+  if(exact)return exact;
+  const wanted=normalize(area);
+  const sector=SECTORS.find(s=>s.areas.some(name=>normalize(name)===wanted));
+  if(!sector)return null;
+  return sector.areas.map(name=>matchActiveArea(name,valid)).find(Boolean)||null;
+}
+function customerTransferRequest(text,areas,agents=null){
   const raw=String(text||'');
   const valid=activeRoutingAreas(areas,agents);
   const hits=[];
@@ -209,26 +246,31 @@ export function detectCustomerTransferRequest(text,areas,agents=null){
     const sectorPrefix=rest.match(SECTOR_PREFIX);
     if(sectorPrefix)rest=rest.slice(sectorPrefix[0].length);
     const firstWord=normalize((rest.match(/[\p{L}][\p{L}\p{M}'-]*/u)||[''])[0]);
-    if(HUMAN_NOUNS.has(firstWord))return {...HUMAN_ROUTING};
+    if(HUMAN_NOUNS.has(firstWord))return {routing:{...HUMAN_ROUTING}};
     const captured=captureAreaName(rest);
     if(!captured)continue;
-    const match=matchActiveArea(captured,valid);
-    if(match)return {area:match,confidence:0.95};
-    // Known sector name the synced list may not have caught up with
-    // ("hablar con ventas" before Ventas was synced): hint, CRM decides.
-    if(KNOWN_AREA_NAMES.has(normalize(captured)))return {area:captured,confidence:0.95};
+    const match=matchSectorVariant(captured,valid);
+    if(match)return {routing:{area:match,confidence:0.95}};
+    // Known sector that this company never created / deactivated
+    // ("transfieran a Cosméticos" in Barão, "hablar con ventas" with no
+    // Ventas active): explicit request to an invalid area. No hint.
+    if(KNOWN_AREA_NAMES.has(normalize(captured)))return {invalidArea:true};
     // "quiero hablar con Ana": a named person, not an area.
-    if(hit.kind==='talk')return {...HUMAN_ROUTING};
+    if(hit.kind==='talk')return {routing:{...HUMAN_ROUTING}};
     // Not an area target: money/objects ("transferir a otra cuenta",
-    // "pasame a buscar" style infinitives) never become routing hints.
+    // "pasame a buscar" style infinitives) never become routing.
     if(['cuenta','dinero','plata','monto','pix','banco','archivo','foto','documento','comprobante'].includes(firstWord))continue;
     if(!captured.includes(' ')&&/(?:ar|er|ir)$/.test(normalize(captured)))continue;
-    // Explicit transfer to a name outside the synced list: hint for the
-    // CRM to validate/reject (cosméticos in Barão); never named back to
-    // the customer unless it is in the synced list (ensure…Reply).
-    return {area:captured,confidence:0.95};
+    // Explicit transfer to a name outside the synced active list:
+    // invalid area, no hint travels and it is never named back to the
+    // customer as a destination (ensureAreaTransferReply scrubs it).
+    return {invalidArea:true};
   }
-  return detectHumanRequest(raw);
+  const human=detectHumanRequest(raw);
+  return human?{routing:human}:null;
+}
+export function detectCustomerTransferRequest(text,areas,agents=null){
+  return customerTransferRequest(text,areas,agents)?.routing||null;
 }
 // Synced per-area keywords (routing_areas/routing_agents entries may
 // carry keywords:[...]): a product/term the CRM mapped to one of its
@@ -253,16 +295,20 @@ function syncedKeywordRouting(haystack,areas,agents,valid){
 // the routing_agents directory when areas came as a plain name list).
 // Precedence: explicit customer request / human request > sector named
 // in the text > valid active area named directly > synced keywords >
-// product lexicons > generic sector keywords. An area outside the
-// synced list travels only as a CRM-validated hint (#48).
+// product lexicons > generic sector keywords. Only an area in the
+// synced active list can be returned: an explicit request to, or a
+// sector named outside, that list returns null and blocks generic
+// keyword fallback, so the chat is never assigned to a wrong/invented
+// sector; product lexicons for a sector with no active equivalent are
+// skipped (an independent generic signal for an active area may apply).
 export function detectAreaRouting(text,areas,agents=null){
   const valid=activeRoutingAreas(areas,agents);
-  const customer=detectCustomerTransferRequest(text,valid);
-  if(customer)return customer;
+  const customer=customerTransferRequest(text,valid);
+  if(customer)return customer.routing||null;
   const named=detectNamedAreaRouting(text);
   if(named){
-    const match=matchActiveArea(named.area,valid);
-    return {area:match||named.area,confidence:named.confidence};
+    const match=matchSectorVariant(named.area,valid);
+    return match?{area:match,confidence:named.confidence}:null;
   }
   const haystack=' '+normalize(text).replace(/[^a-z0-9]+/g,' ')+' ';
   // Valid active area named directly («quiero bazar», «precio en Bazar»)
@@ -275,9 +321,11 @@ export function detectAreaRouting(text,areas,agents=null){
   for(const sector of SECTORS){
     if(!sector.keywords.some(k=>haystack.includes(' '+normalize(k)+' ')))continue;
     // Exact spelling of the equivalent area this company created
-    // (Vendas/Eletrônicos/Perfumería…); otherwise the canonical hint.
+    // (Vendas/Eletrônicos/Perfumería…); with no active equivalent this
+    // sector does not route (labial with no Cosméticos/Perfumería/Belleza
+    // active is a product query, not an area) and scanning continues.
     const match=sector.areas.map(name=>matchActiveArea(name,valid)).find(Boolean);
-    return {area:match||sector.areas[0],confidence:sector.confidence};
+    if(match)return {area:match,confidence:sector.confidence};
   }
   return null;
 }
@@ -446,75 +494,116 @@ export function withRoutingAgent(routing,agents=null){
 // synced keywords, product/generic lexicons). `areas` is this
 // bot/company's active list (names, {area,keywords?} entries, or the
 // conversation_settings object; when omitted, the areas informed in
-// `agents` are the list). Areas outside the synced list travel as
-// CRM-validated hints (#48) and are scrubbed from the customer text by
-// ensureAreaTransferReply; agent names attach only when informed.
+// `agents` are the list). An area outside the synced active list never
+// travels as a routing hint: an explicit customer request to a
+// nonexistent area, or a sector the bot named outside the list, routes
+// nowhere (null) and blocks generic keyword fallback, and the claim is
+// scrubbed from the customer text by ensureAreaTransferReply. The one
+// exception is the bot naming a valid active area after the customer
+// asked for a nonexistent one: that valid area is what routes and what
+// the customer is told. Agent names attach only when informed.
 export function resolveReplyRouting(answer,incomingText,agents=null,areas=undefined){
   const valid=activeRoutingAreas(areas,agents);
-  const customer=detectCustomerTransferRequest(incomingText,valid);
-  if(customer)return withRoutingAgent(customer,agents);
+  const customer=customerTransferRequest(incomingText,valid);
   const named=detectNamedAreaRouting(answer);
-  if(named){
-    const match=matchActiveArea(named.area,valid);
-    return withRoutingAgent({area:match||named.area,confidence:named.confidence},agents);
-  }
+  const namedMatch=named?matchSectorVariant(named.area,valid):null;
+  if(customer?.routing)return withRoutingAgent(customer.routing,agents);
+  if(customer?.invalidArea)
+    return namedMatch?withRoutingAgent({area:namedMatch,confidence:named.confidence},agents):null;
+  if(named)
+    return namedMatch?withRoutingAgent({area:namedMatch,confidence:named.confidence},agents):null;
   return withRoutingAgent(detectAreaRouting(incomingText,areas,agents),agents);
 }
-// Customer-facing confirmation when no valid area applies: generic team
-// transfer, never naming a sector that does not exist for this company.
+// Customer-facing confirmation for an explicit human request: generic
+// team transfer, never naming a sector that does not exist.
 export const GENERIC_TEAM_TRANSFER='Te derivo con nuestro equipo para que continúe tu atención.';
+// Replacement when the AI claimed a transfer to an area that does not
+// exist / is not active for this company: general help with NO
+// derivation claim and no invented sector named as destination.
+export const GENERAL_HELP_REPLY='Te ayudo con tu consulta: contame qué necesitás y lo revisamos.';
 // Prompt contract for one bot/company, listing its exact active areas so
 // the model only ever names a sector the user created. With no list
 // loaded it must not name any sector at all.
 export function areaTransferInstruction(areas){
   const valid=activeRoutingAreas(areas);
   const list=valid.length
-    ?`Las únicas áreas activas de esta empresa son: ${valid.join(', ')}. Solo puedes derivar a una de esas áreas exactas, con ese nombre exacto; nunca inventes ni nombres un sector o área que no esté en esa lista (por ejemplo, no digas «sector de cosméticos» si cosméticos no está en la lista). Si el tema no corresponde a ninguna de esas áreas, pide una aclaración o confirma la derivación genérica a nuestro equipo sin nombrar ningún sector. Cuando el tema corresponda a un área activa, confirma al cliente la derivación a ese sector para que continúe la atención el responsable asignado.`
-    :'Esta empresa no tiene áreas activas cargadas: no nombres ningún sector ni área. Si hace falta derivar, pide una aclaración o confirma la derivación genérica a nuestro equipo sin nombrar ningún sector.';
+    ?`Las únicas áreas activas de esta empresa son: ${valid.join(', ')}. Solo puedes derivar, pasar o transferir a una de esas áreas exactas, con ese nombre exacto; nunca inventes ni nombres como destino un sector, área o equipo que no esté en esa lista, en ninguna forma («sector de…», «área de…», «te paso a…», «te derivo a…», «te transfiero a…»). Una categoría de producto no es un área: si el cliente pide un producto cuyo rubro no está en la lista (por ejemplo cosméticos, si Cosméticos no está en la lista), no inventes ese sector ni digas que lo pasás a ese sector. Si el tema no corresponde a ninguna de esas áreas, o el cliente pide que lo transfieran a un área que no está en la lista, no confirmes ninguna derivación: ayuda en general con su consulta y pide una aclaración si hace falta, sin nombrar ningún sector como destino. Cuando el tema corresponda a un área activa, confirma al cliente la derivación a ese sector para que continúe la atención el responsable asignado.`
+    :'Esta empresa no tiene áreas activas cargadas: no nombres ningún sector ni área como destino y no digas que derivás, pasás o transferís a ningún sector o equipo. Una categoría de producto no es un área. Ayuda en general con la consulta y pide una aclaración si hace falta.';
   return 'La plataforma sí puede transferir y asignar esta conversación automáticamente al sector o área que corresponda en Zarko. Nunca digas que no tienes habilitada la transferencia automática al equipo ni que no puedes derivar. '+list+' Si el sistema te informó el nombre real del agente responsable de ese sector, inclúyelo junto con su área, por ejemplo: «Te derivo con [nombre informado], de [área], que continúa tu atención». Nunca inventes el nombre de un agente: si no te informaron ninguno, deriva al sector o al responsable asignado sin nombre. Si el cliente pide explícitamente que lo transfieran a un área activa, confirma esa derivación a ese área; si pide hablar con una persona o un humano, confirma la derivación genérica a nuestro equipo sin nombrar ningún sector ni agente.';
 }
 export const AREA_TRANSFER_INSTRUCTION=areaTransferInstruction([]);
 const escapeRegExp=value=>String(value).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 const stripTransferDenials=text=>text.replace(/[^.!?\n]*(?:no tengo habilitada la transferencia automática|no tengo habilitada la transferencia automatica|no puedo transferir|no puedo derivar)[^.!?\n]*[.!?]?/gi,'').replace(/\s{2,}/g,' ').trim();
+// A sentence claiming a transfer/handoff (es/pt), even when the target
+// capture in detectNamedAreaRouting misses its exact form: "te paso a
+// Cosméticos", "voy a pasarte…", "eso lo ve Cosméticos, ya te derivo",
+// "Cosméticos te va a atender". A bare product mention ("tenemos
+// cosméticos en oferta", "te paso el precio del labial") is not a claim.
+const TRANSFER_CLAIM=/\b(?:derivo|derivar|derivarte|derivando|transfiero|transferir|transferirte|transferido|transferida|encaminho|encaminhar|paso|pasar|pasarte|pasare|passo|passar|comunico|comunicar|conecto|conectar|asigno|asignar)\b[^.!?\n]{0,50}?\b(?:a|al|con|com|para|pra|pro|ao)\b|\b(?:dejo|deixo)\s+(?:con|com)\b|\b(?:te|lo|la|eso|esto)\s+(?:atiende|atendera|ve|maneja)\b|\b(?:se encarga|queda a cargo|te va a atender|vai te atender|te atendera)\b|\b(?:sector|setor|area|departamento|equipo|equipe)\s+(?:de|del|do|da)\b/;
+function mentionsInvalidSector(sentence,valid,routedMatch){
+  const haystack=' '+normalize(sentence).replace(/[^a-z0-9]+/g,' ')+' ';
+  for(const sector of SECTORS)for(const name of sector.areas){
+    if(!haystack.includes(' '+normalize(name)+' '))continue;
+    const match=matchActiveArea(name,valid);
+    // A known sector that is not active here, or a different active
+    // sector than the one actually routed, named in a transfer claim.
+    if(!match||(routedMatch&&normalize(match)!==normalize(routedMatch)))return true;
+  }
+  return false;
+}
 // Final customer-facing text. `areas` is this bot/company's active list
-// (omitted = none loaded): any sentence naming a sector outside the list
-// as the transfer target is removed and replaced by the generic team
-// confirmation, so the customer is never told they are being sent to an
-// area that does not exist. A routing whose area is not active is dropped
-// the same way.
+// (omitted = none loaded): any sentence claiming a transfer to a sector
+// outside the list (or to a different sector than the one routed) is
+// removed and replaced by general help with no derivation, so the
+// customer is never told they are being sent to an area that does not
+// exist (Barão: "te paso a Cosméticos" with no Cosméticos created). A
+// routing whose area is not active is dropped the same way, at any
+// confidence. Only an explicit human request gets the generic team
+// confirmation, and only a valid routed area gets its confirmation.
 export function ensureAreaTransferReply(answer,routing,areas){
   let text=String(answer||'').trim();
   const valid=activeRoutingAreas(areas);
+  const routedMatch=routing?.area?matchActiveArea(routing.area,valid):null;
+  const invalidRouting=!!routing?.area&&!routedMatch;
   let scrubbed=false;
   if(text){
     const sentences=text.match(/[^.!?\n]+[.!?]?/g)||[];
     const kept=sentences.filter(sentence=>{
       const named=detectNamedAreaRouting(sentence);
-      if(!named)return true;
-      const namedMatch=matchActiveArea(named.area,valid);
-      // Never tell the customer a sector outside the synced list, nor a
-      // different sector than the one actually routed (the customer's
-      // explicit area wins over a sector the bot named).
-      const routedMatch=routing?.area?matchActiveArea(routing.area,valid):null;
-      if(!namedMatch||(routedMatch&&normalize(namedMatch)!==normalize(routedMatch))){scrubbed=true;return false}
+      if(named){
+        const namedMatch=matchActiveArea(named.area,valid);
+        // Never tell the customer a sector outside the synced list, nor
+        // a different sector than the one actually routed (the
+        // customer's explicit area wins over a sector the bot named).
+        if(!namedMatch||(routedMatch&&normalize(namedMatch)!==normalize(routedMatch))){scrubbed=true;return false}
+        return true;
+      }
+      // Transfer claim naming a known sector outside the active list in
+      // a form the capture missed ("eso lo ve Cosméticos, ya te derivo").
+      if(TRANSFER_CLAIM.test(normalize(sentence))&&mentionsInvalidSector(sentence,valid,routedMatch)){scrubbed=true;return false}
       return true;
     });
     if(scrubbed)text=kept.join(' ').replace(/\s{2,}/g,' ').trim();
   }
-  // Explicit/named area outside the synced list (hint the CRM may
-  // reject): the customer still gets the generic team confirmation,
-  // never the unvalidated sector name.
-  if(routing?.area&&!matchActiveArea(routing.area,valid)&&Number(routing.confidence)>=0.95)scrubbed=true;
-  if(routing?.area&&!matchActiveArea(routing.area,valid))routing=routing.human===true?{human:true,confidence:routing.confidence}:null;
+  if(invalidRouting)routing=routing.human===true?{human:true,confidence:routing.confidence}:null;
   if(!routing?.area){
-    // Human request: confirm a person/team continues (the CRM assigns
-    // and pauses the AI from routing.human), without naming a sector or
-    // an agent nobody informed. Same generic confirmation replaces a
-    // scrubbed invented sector.
-    if(routing?.human!==true&&!scrubbed)return text;
-    text=stripTransferDenials(text);
-    if(/(?:derivo|transfiero|paso|asigno)[^.!?]*\b(?:equipo|persona|humano|asesor|atendente|pessoa)\b/i.test(text))return text;
-    return (text?text+' ':'')+GENERIC_TEAM_TRANSFER;
+    if(routing?.human===true){
+      // Human request: confirm a person/team continues (the CRM assigns
+      // and pauses the AI from routing.human), without naming a sector
+      // or an agent nobody informed.
+      text=stripTransferDenials(text);
+      if(/(?:derivo|transfiero|paso|asigno)[^.!?]*\b(?:equipo|persona|humano|asesor|atendente|pessoa)\b/i.test(text))return text;
+      return (text?text+' ':'')+GENERIC_TEAM_TRANSFER;
+    }
+    // Invalid-area transfer claim scrubbed (or an invalid routing was
+    // dropped): general help, no derivation, no invented destination.
+    if(scrubbed){
+      text=stripTransferDenials(text);
+      if(text.includes(GENERAL_HELP_REPLY))return text;
+      return (text?text+' ':'')+GENERAL_HELP_REPLY;
+    }
+    if(invalidRouting&&!text)return GENERAL_HELP_REPLY;
+    return text;
   }
   const agentName=sanitizeRoutingAgent(routing)?.agent_name||null;
   // Only a sector the bot named (0.95), a high-confidence detection, or
@@ -522,18 +611,20 @@ export function ensureAreaTransferReply(answer,routing,areas){
   // transfer confirmation into the text; a generic keyword area
   // (Ventas 0.86) without an informed agent still assigns in Zarko via
   // routing, silently (unless an invented sector had to be scrubbed,
-  // which is replaced by the generic team confirmation).
+  // which is replaced by general help with no derivation claim; the
+  // silent valid assignment still travels in routing).
   if(Number(routing.confidence)<0.9&&!agentName){
     if(!scrubbed)return text;
     text=stripTransferDenials(text);
-    return (text?text+' ':'')+GENERIC_TEAM_TRANSFER;
+    if(text.includes(GENERAL_HELP_REPLY))return text;
+    return (text?text+' ':'')+GENERAL_HELP_REPLY;
   }
   text=stripTransferDenials(text);
   const generic=`Te derivo al sector de ${routing.area} para que continúe tu atención el responsable asignado.`;
   const confirmation=agentName?`Te derivo con ${agentName}, de ${routing.area}, que continúa tu atención.`:generic;
   if(agentName&&text.includes(generic))text=text.replace(generic,confirmation);
-  const alreadyNamed=agentName&&new RegExp(`(?:derivo|transfiero|asigno|paso)[^.!?]*${escapeRegExp(agentName)}[^.!?]*${escapeRegExp(routing.area)}`,'i').test(text);
-  const alreadyGeneric=!agentName&&new RegExp(`(?:derivo|transfiero|asigno)[^.!?]*${escapeRegExp(routing.area)}`,'i').test(text);
+  const alreadyNamed=agentName&&new RegExp(`(?:derivo|transfiero|asigno|paso|pasaré|pasare|passo|encaminho)[^.!?]*${escapeRegExp(agentName)}[^.!?]*${escapeRegExp(routing.area)}`,'i').test(text);
+  const alreadyGeneric=!agentName&&new RegExp(`(?:derivo|transfiero|asigno|paso|pasaré|pasare|passo|encaminho)[^.!?]*${escapeRegExp(routing.area)}`,'i').test(text);
   if(!alreadyNamed&&!alreadyGeneric)text=(text?text+' ':'')+confirmation;
   return text;
 }

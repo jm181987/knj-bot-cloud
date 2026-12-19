@@ -325,13 +325,14 @@ siempre `direction` (`in`/`out`), `from_me`, `origin`, `sender_type` y, cuando s
 con una de estas formas exactas:
 
 - Área: `{"area":"Bazar","confidence":0.95}` (con `agent_name`/`agent_id`
-  solo si el CRM los informó, ver abajo). `area` es un **hint que el CRM
-  valida** contra las áreas activas creadas por el usuario para esa
-  empresa: si la lista sincronizada está vacía/vieja el hint viaja igual
-  y el CRM asigna si el área existe y está activa; si no existe (ej.
-  «cosméticos» en una empresa que nunca la creó) el CRM la rechaza y el
-  bot **nunca la nombra al cliente** (confirma la derivación genérica a
-  nuestro equipo).
+  solo si el CRM los informó, ver abajo). `area` es **solo** un área
+  activa creada por el usuario para esa empresa y sincronizada en
+  `routing_areas` (o informada en `routing_agents`): un área que no
+  existe o no está activa (ej. «cosméticos» en Barão, que nunca la creó)
+  **no viaja como hint**, no se emite `routing` por ella y el bot nunca
+  la nombra al cliente como destino; si la IA dice que pasa/deriva/
+  transfiere a ese sector, la frase se elimina y se reemplaza por ayuda
+  general sin derivación.
 - Humano: `{"human":true,"confidence":0.95}` **sin `area`**, cuando el
   cliente pide hablar con una persona/humano/asesor («quiero hablar con
   una persona») o pessoa/atendente («quero falar com um atendente»). El
@@ -407,17 +408,18 @@ curl -sS -X PATCH "$BASE/bots/456/settings" \
   yerba mate?» a Bazar con confianza 0.9, solo si Bazar está en la lista
   activa.
 - Si `routing_areas` nunca se sincronizó, las áreas informadas en
-  `routing_agents` son la lista válida. Con la lista vacía/vieja el
-  `routing.area` viaja igual como hint y el CRM valida (asigna solo si
-  el área existe y está activa en esa empresa); el bot no nombra al
-  cliente ningún sector fuera de la lista sincronizada.
-- Si el tema detectado no corresponde a un área activa (ej. cosméticos
-  en una empresa que no creó ese área), el hint viaja para que el CRM lo
-  rechace/encole con motivo y la respuesta al cliente no nombra esa
-  área: confirma la derivación genérica («Te derivo con nuestro equipo
-  para que continúe tu atención.») o pide una aclaración. Cuando el área
-  está en la lista activa se usa el nombre exacto creado (matching
-  insensible a mayúsculas/acentos, incluidas variantes es/pt como
+  `routing_agents` son la lista válida. Con la lista vacía/vieja no se
+  emite `routing.area` (ningún hint inválido) hasta que el CRM
+  re-sincronice las áreas activas reales; el bot no nombra al cliente
+  ningún sector fuera de la lista sincronizada.
+- Si el tema detectado no corresponde a un área activa (ej. un labial /
+  cosméticos en una empresa que no creó ese área), no se inventa el
+  sector: `routing` es `null` por ese tema (una señal genérica
+  independiente para un área activa, ej. precio → Ventas si Ventas está
+  activa, puede aplicar) y la respuesta al cliente ayuda en general sin
+  confirmar ninguna derivación a ese sector. Cuando el área está en la
+  lista activa se usa el nombre exacto creado (matching insensible a
+  mayúsculas/acentos, incluidas variantes es/pt como
   Vendas/Eletrônicos/Perfumería si así se creó).
 
 Cabeceras: `X-KNJ-Event: message.received` y
