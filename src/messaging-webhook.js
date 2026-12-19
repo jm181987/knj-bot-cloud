@@ -177,24 +177,124 @@ export async function deliverWebhook({config,event,instance_id,company_id,messag
 // Fire-and-forget dispatcher: resolves false instead of throwing so webhook
 // problems can never block or break the bot flow. getMessage optionally
 // enriches partial messages (status events) with body/type/created_at.
-export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutMs=10000,log=console.warn}={}){
-  return {
-    async dispatch(instanceId,event,message){
-      try{
-        const config=await getConfig(instanceId);
-        if(!config?.enabled||!config.events?.includes(event))return false;
-        let full=message;
-        if(getMessage&&message?.body===undefined){
-          const stored=await getMessage(instanceId,message.id).catch(()=>null);
-          // Stored row enriches body/name/phone/origin; the event wins,
-          // except nulls (e.g. unresolved LID) never erase known values.
-          if(stored)full={...stored,...Object.fromEntries(Object.entries(message).filter(([,v])=>v!==null&&v!==undefined))};
-        }
-        return await deliverWebhook({config,event,instance_id:instanceId,company_id:config.company_id,message:full,fetchImpl,timeoutMs});
-      }catch(e){
-        log('Messaging webhook delivery failed',String(instanceId),event,e?.code||e?.name||'error');
-        return false;
+//
+// Burst hardening (a slow CRM must not pile work onto this process):
+// - Baileys reports the same ack twice (messages.update and
+//   message-receipt.update), so message.status is coalesced per message:
+//   only a strictly higher status than the last dispatched one is sent.
+//   A failed delivery forgets its rank, so a later duplicate can still go.
+// - Deliveries run with bounded concurrency and a bounded queue; overflow
+//   drops message.status first (receivers reconcile via the read endpoints,
+//   as documented for lost deliveries), never message.received/sent if a
+//   queued status can be evicted instead.
+// - Multi-company fairness/isolation: config cache, status coalescing,
+//   concurrency and queue caps are all keyed per instance, and each
+//   instance may hold only part of the global delivery slots/queue, so one
+//   company's slow or noisy webhook cannot starve or evict another
+//   company's events. The scheduler skips instances at their cap instead
+//   of blocking behind them (no head-of-line blocking).
+// - The webhook config is cached per instance for configTtlMs (default 2s),
+//   so a burst does not cost one DB lookup per event; a config change
+//   (URL/secret/enabled/events) applies to events within that window.
+// - Per-event outcome counts flush to the log every statsIntervalMs so an
+//   excess can be attributed (delivered/failed/coalesced/dropped/skipped)
+//   without logging every delivery.
+const statusRank=Object.freeze({error:0,pending:1,sent:2,delivered:3,read:4,played:5});
+export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutMs=10000,log=console.warn,now=Date.now,configTtlMs=2000,maxConcurrent=8,maxQueue=200,maxConcurrentPerInstance=2,maxQueuePerInstance=50,statsIntervalMs=60000}={}){
+  const counts=new Map(),configCache=new Map(),statusSeen=new Map(),queue=[];
+  const activeByInstance=new Map(),queuedByInstance=new Map();
+  let active=0;
+  const bump=(map,key,delta)=>{const value=(map.get(key)||0)+delta;if(value<=0)map.delete(key);else map.set(key,value)};
+  const count=(event,outcome)=>counts.set(event+':'+outcome,(counts.get(event+':'+outcome)||0)+1);
+  const stats=()=>Object.fromEntries(counts);
+  if(statsIntervalMs>0){
+    const timer=setInterval(()=>{if(counts.size){log('Messaging webhook summary',JSON.stringify(stats()));counts.clear()}},statsIntervalMs);
+    timer.unref();
+  }
+  const configFor=instanceId=>{
+    const hit=configCache.get(String(instanceId));
+    if(hit&&now()-hit.at<configTtlMs)return hit.promise;
+    const promise=Promise.resolve().then(()=>getConfig(instanceId));
+    configCache.set(String(instanceId),{at:now(),promise});
+    promise.catch(()=>{if(configCache.get(String(instanceId))?.promise===promise)configCache.delete(String(instanceId))});
+    return promise;
+  };
+  async function run(job){
+    const {instanceId,event,message,statusKey,rank}=job;
+    try{
+      const config=await configFor(instanceId);
+      if(!config?.enabled||!config.events?.includes(event)){count(event,'skipped');return false}
+      let full=message;
+      if(getMessage&&message?.body===undefined){
+        const stored=await getMessage(instanceId,message.id).catch(()=>null);
+        // Stored row enriches body/name/phone/origin; the event wins,
+        // except nulls (e.g. unresolved LID) never erase known values.
+        if(stored)full={...stored,...Object.fromEntries(Object.entries(message).filter(([,v])=>v!==null&&v!==undefined))};
       }
+      const delivered=await deliverWebhook({config,event,instance_id:instanceId,company_id:config.company_id,message:full,fetchImpl,timeoutMs});
+      count(event,delivered?'delivered':'skipped');
+      return delivered;
+    }catch(e){
+      count(event,'failed');
+      // Forget the coalescing rank so a duplicate ack can retry delivery.
+      if(statusKey&&statusSeen.get(statusKey)?.rank===rank)statusSeen.delete(statusKey);
+      log('Messaging webhook delivery failed',String(instanceId),event,e?.code||e?.name||'error');
+      return false;
+    }
+  }
+  const pump=()=>{
+    while(active<maxConcurrent&&queue.length){
+      // First queued job whose instance is under its own cap; instances at
+      // their cap are skipped, never blocking other companies behind them.
+      const index=queue.findIndex(job=>(activeByInstance.get(String(job.instanceId))||0)<maxConcurrentPerInstance);
+      if(index<0)return;
+      const [job]=queue.splice(index,1);
+      bump(queuedByInstance,String(job.instanceId),-1);
+      active++;bump(activeByInstance,String(job.instanceId),1);
+      run(job).then(job.resolve,job.resolve).finally(()=>{active--;bump(activeByInstance,String(job.instanceId),-1);pump()});
+    }
+  };
+  return {
+    stats,
+    dispatch(instanceId,event,message){
+      let statusKey=null,rank=null;
+      if(event==='message.status'&&message?.id&&Object.hasOwn(statusRank,message.status)){
+        rank=statusRank[message.status];
+        statusKey=String(instanceId)+'|'+message.id;
+        const seen=statusSeen.get(statusKey);
+        if(seen&&seen.rank>=rank){count(event,'coalesced');return Promise.resolve(false)}
+        statusSeen.set(statusKey,{rank,at:now()});
+        if(statusSeen.size>5000)for(const [k,v] of statusSeen){if(now()-v.at>600000||statusSeen.size>5000)statusSeen.delete(k);else break}
+      }
+      return new Promise(resolve=>{
+        const job={instanceId,event,message,statusKey,rank,resolve};
+        const instanceQueued=queuedByInstance.get(String(instanceId))||0;
+        const instanceFull=instanceQueued>=maxQueuePerInstance;
+        const globalFull=queue.length>=maxQueue;
+        if(instanceFull||globalFull){
+          // Overflow: status events are the expendable ones. Prefer
+          // evicting this instance's own queued status; another instance's
+          // status is evicted only when the global queue is full, and a
+          // received/sent event is dropped rather than evicting another
+          // company's received/sent.
+          let evict=-1;
+          if(event!=='message.status'){
+            evict=queue.findIndex(j=>j.event==='message.status'&&String(j.instanceId)===String(instanceId));
+            if(evict<0&&globalFull)evict=queue.findIndex(j=>j.event==='message.status');
+          }
+          if(evict<0){
+            count(event,'dropped');
+            if(statusKey&&statusSeen.get(statusKey)?.rank===rank)statusSeen.delete(statusKey);
+            resolve(false);return;
+          }
+          const [dropped]=queue.splice(evict,1);
+          bump(queuedByInstance,String(dropped.instanceId),-1);
+          count(dropped.event,'dropped');
+          if(dropped.statusKey&&statusSeen.get(dropped.statusKey)?.rank===dropped.rank)statusSeen.delete(dropped.statusKey);
+          dropped.resolve(false);
+        }
+        queue.push(job);bump(queuedByInstance,String(instanceId),1);pump();
+      });
     }
   };
 }

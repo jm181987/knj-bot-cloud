@@ -9,13 +9,14 @@ import {messageIdentity,contactIdentityFields} from '../src/identity.js';
 import {incomingNames,incomingContactName} from '../src/tenant-names.js';
 
 const base='/api/v1/admin';
-const globalToken='a'.repeat(64),readToken='b'.repeat(64),tenantToken='c'.repeat(64),writerToken='d'.repeat(64);
+const globalToken='a'.repeat(64),readToken='b'.repeat(64),tenantToken='c'.repeat(64),writerToken='d'.repeat(64),tenant2Token='e'.repeat(64);
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const config=[
  {id:'global',token_hash:hash(globalToken),scopes:managementScopes},
  {id:'reader',token_hash:hash(readToken),scopes:['messages:read','webhooks:read']},
  {id:'tenant',token_hash:hash(tenantToken),company_id:'1',scopes:managementScopes},
- {id:'writer',token_hash:hash(writerToken),scopes:['messages:write']}
+ {id:'writer',token_hash:hash(writerToken),scopes:['messages:write']},
+ {id:'tenant2',token_hash:hash(tenant2Token),company_id:'2',scopes:managementScopes}
 ];
 
 function fixture(){
@@ -226,6 +227,57 @@ test('webhook delivery signs the raw body and never follows redirects',async()=>
  assert.equal(seen.message.body,'hola');assert.equal(seen.message.status,'read');assert.equal(seen.company_id,'1');
 });
 
+test('webhook dispatcher coalesces duplicate status, caches config and bounds its queue',async()=>{
+ const secret='s'.repeat(32);
+ let configCalls=0;const sent=[];
+ const dispatcher=createWebhookDispatcher({
+  getConfig:async()=>{configCalls++;return {url:'https://crm.example.com/hook',secret,events:['message.status'],enabled:true,company_id:'1'}},
+  getMessage:async()=>({id:'MSG2',direction:'out',body:'hola',status:'sent'}),
+  fetchImpl:async(url,options)=>{sent.push(JSON.parse(options.body).message.status);return {ok:true,status:204}},
+  log:()=>{},statsIntervalMs:0
+ });
+ const status=s=>dispatcher.dispatch('10','message.status',{id:'MSG2',direction:'out',status:s});
+ // Baileys double-reports acks (messages.update + message-receipt.update)
+ // and can regress: only strictly higher statuses are delivered, once.
+ assert.equal(await status('delivered'),true);
+ assert.equal(await status('delivered'),false);
+ assert.equal(await status('sent'),false);
+ assert.equal(await status('read'),true);
+ assert.deepEqual(sent,['delivered','read']);
+ assert.equal(configCalls,1);
+ assert.deepEqual(dispatcher.stats(),{'message.status:delivered':2,'message.status:coalesced':2});
+ // A failed delivery forgets its rank: the duplicate ack can still deliver.
+ let fail=true;
+ const flaky=createWebhookDispatcher({
+  getConfig:async()=>({url:'https://crm.example.com/hook',secret,events:['message.status'],enabled:true,company_id:'1'}),
+  getMessage:async()=>({id:'MSG9',direction:'out',body:'hola',status:'sent'}),
+  fetchImpl:async()=>fail?{ok:false,status:500}:{ok:true,status:204},
+  log:()=>{},statsIntervalMs:0
+ });
+ assert.equal(await flaky.dispatch('10','message.status',{id:'MSG9',direction:'out',status:'delivered'}),false);
+ fail=false;
+ assert.equal(await flaky.dispatch('10','message.status',{id:'MSG9',direction:'out',status:'delivered'}),true);
+ // Bounded queue: overflow drops message.status first, evicting a queued
+ // status to keep message.received/sent.
+ let release;const gate=new Promise(r=>release=r);const delivered=[];
+ const bounded=createWebhookDispatcher({
+  getConfig:async()=>({url:'https://crm.example.com/hook',secret,events:['message.received','message.status'],enabled:true,company_id:'1'}),
+  getMessage:async(id,messageId)=>({id:messageId,direction:'out',body:'hola',status:'sent'}),
+  fetchImpl:async(url,options)=>{await gate;delivered.push(JSON.parse(options.body).message.id);return {ok:true,status:204}},
+  log:()=>{},statsIntervalMs:0,maxConcurrent:1,maxQueue:1
+ });
+ const a=bounded.dispatch('10','message.received',{id:'A',direction:'in',body:'hola',status:'received'});
+ const b=bounded.dispatch('10','message.status',{id:'B',direction:'out',status:'delivered'});
+ const c=bounded.dispatch('10','message.status',{id:'C',direction:'out',status:'delivered'});
+ const d=bounded.dispatch('10','message.received',{id:'D',direction:'in',body:'hola',status:'received'});
+ assert.equal(await c,false);
+ assert.equal(await b,false);
+ release();
+ assert.equal(await a,true);assert.equal(await d,true);
+ assert.deepEqual(delivered,['A','D']);
+ assert.deepEqual(bounded.stats(),{'message.status:dropped':2,'message.received:delivered':2});
+});
+
 test('conversation AI pause/resume: scopes, isolation, validation, pause_ai send',async t=>{
  const f=await system(t);
  const url=base+'/instances/10/conversations/59894920949/ai';
@@ -287,4 +339,64 @@ test('identity resolution: LID to phone, names, ai fields units',()=>{
  assert.equal(incomingContactName({key:{remoteJid:'123456@lid',fromMe:true},pushName:'Owner'}),'');
  assert.deepEqual(conversationAiFields({ai_enabled:false}),{ai_enabled:false,paused_until:null});
  assert.throws(()=>conversationAiFields({ai_enabled:false,paused_until:new Date(Date.now()+31*24*3600*1000).toISOString()}));
+});
+test('two companies are isolated across sync, send, AI pause and webhook config',async t=>{
+ const f=await system(t);
+ // Company 1 (instance 10) vs company 2 (instance 20): every cross-tenant
+ // read/write is 404 (indistinguishable from nonexistent), own access works.
+ for(const [token,own,other] of [[tenantToken,'10','20'],[tenant2Token,'20','10']]){
+  assert.equal((await f.call(base+'/instances/'+own,{token})).status,200);
+  assert.equal((await f.call(base+'/instances/'+other,{token})).status,404);
+  assert.equal((await f.call(base+'/instances/'+other+'/conversations',{token})).status,404);
+  assert.equal((await f.call(base+'/instances/'+other+'/conversations/59894920949/messages',{token})).status,404);
+  assert.equal((await f.call(base+'/instances/'+other+'/messages/MSG3',{token})).status,404);
+  assert.equal((await f.call(base+'/instances/'+other+'/messages',{method:'POST',token,body:{to:'59894920949',type:'text',text:'x'}})).status,404);
+  assert.equal((await f.call(base+'/instances/'+other+'/conversations/59894920949/ai',{token})).status,404);
+  assert.equal((await f.call(base+'/instances/'+other+'/conversations/59894920949/ai',{method:'PATCH',token,body:{ai_enabled:false}})).status,404);
+  assert.equal((await f.call(base+'/instances/'+other+'/webhook',{token})).status,404);
+  assert.equal((await f.call(base+'/instances/'+other+'/webhook',{method:'PUT',token,body:{url:'https://evil.example.com/h',secret:'s'.repeat(32),events:['message.received']}})).status,404);
+  assert.equal((await f.call(base+'/instances/'+other+'/webhook',{method:'DELETE',token})).status,404);
+ }
+ assert.deepEqual(f.sent,[]);
+ // Webhook config set by company 1 is invisible/untouchable to company 2.
+ assert.equal((await f.call(base+'/instances/10/webhook',{method:'PUT',token:tenantToken,body:{url:'https://crm-a.example.com/h',secret:'a'.repeat(32),events:['message.received']}})).status,200);
+ assert.equal((await f.call(base+'/instances/20/webhook',{token:tenant2Token})).body.data.url,null);
+ assert.equal((await f.call(base+'/instances/10/webhook',{token:tenantToken})).body.data.url,'https://crm-a.example.com/h');
+ // Pausing AI in company 1 does not pause the same phone in company 2.
+ assert.equal((await f.call(base+'/instances/10/conversations/59894920949/ai',{method:'PATCH',token:tenantToken,body:{ai_enabled:false}})).status,200);
+ assert.equal((await f.call(base+'/instances/20/conversations/59894920949/ai',{token:tenant2Token})).body.data.ai_enabled,true);
+});
+
+test('webhook dispatcher isolates instances and one slow company cannot starve another',async()=>{
+ const secret='s'.repeat(32);
+ // Same message id + status on two instances: coalescing and config cache
+ // are per instance, both deliveries go to their own company endpoint.
+ const urls=[];let configCalls=0;
+ const isolated=createWebhookDispatcher({
+  getConfig:async id=>{configCalls++;return {url:'https://crm-'+id+'.example.com/h',secret,events:['message.status'],enabled:true,company_id:id==='10'?'1':'2'}},
+  getMessage:async()=>({id:'SAME',direction:'out',body:'hola',status:'sent'}),
+  fetchImpl:async url=>{urls.push(url);return {ok:true,status:204}},
+  log:()=>{},statsIntervalMs:0
+ });
+ assert.equal(await isolated.dispatch('10','message.status',{id:'SAME',direction:'out',status:'delivered'}),true);
+ assert.equal(await isolated.dispatch('20','message.status',{id:'SAME',direction:'out',status:'delivered'}),true);
+ assert.deepEqual(urls.sort(),['https://crm-10.example.com/h','https://crm-20.example.com/h']);
+ assert.equal(configCalls,2);
+ // Fairness: instance 10's endpoint hangs and fills its per-instance slots
+ // and queue; instance 20 still delivers, and 10's overflow drops only 10.
+ let release;const gate=new Promise(r=>release=r);const delivered=[];
+ const fair=createWebhookDispatcher({
+  getConfig:async id=>({url:'https://crm-'+id+'.example.com/h',secret,events:['message.received'],enabled:true,company_id:id==='10'?'1':'2'}),
+  fetchImpl:async(url,options)=>{const body=JSON.parse(options.body);if(body.instance_id==='10')await gate;delivered.push(body.instance_id+':'+body.message.id);return {ok:true,status:204}},
+  log:()=>{},statsIntervalMs:0,maxConcurrentPerInstance:1,maxQueuePerInstance:1
+ });
+ const a1=fair.dispatch('10','message.received',{id:'A1',direction:'in',body:'x',status:'received'});
+ const a2=fair.dispatch('10','message.received',{id:'A2',direction:'in',body:'x',status:'received'});
+ const a3=fair.dispatch('10','message.received',{id:'A3',direction:'in',body:'x',status:'received'});
+ assert.equal(await a3,false);
+ assert.equal(await fair.dispatch('20','message.received',{id:'B1',direction:'in',body:'x',status:'received'}),true);
+ assert.deepEqual(delivered,['20:B1']);
+ release();
+ assert.equal(await a1,true);assert.equal(await a2,true);
+ assert.deepEqual(delivered,['20:B1','10:A1','10:A2']);
 });
