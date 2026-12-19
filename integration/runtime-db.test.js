@@ -679,7 +679,7 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     }
 
     const auditRows=await db.auditList();
-    assert.ok(auditRows.some(a=>a.actor==='api:test-api'&&a.action==='api.bot.create'&&a.target==='bot:'+ba.id));
+    assert.ok(auditRows.some(a=>a.actor==='api:test-api'&&a.action==='api.bot.create'&&a.target==='company:'+ca.id+'/bot:'+ba.id+' fields:company_id,enabled,expires,name,reply_limit,user_limit'));
     assert.ok(!JSON.stringify(auditRows).includes(pass));
     await db.trashChange('bot',ba.id,false);
     await assert.rejects(db.managedBotDuplicate({id:ba.id,name:'Deleted'},'owner@example.invalid'),{status:404});
@@ -711,8 +711,9 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(await keyStore.envRevoked(envHash),true);assert.ok((await keyStore.envRevocations()).has(envHash));
     await assert.rejects(keyStore.revokeEnv('legacy-test',envHash,'owner@example.invalid'),{status:409});
     const requestId=randomUUID();
-    await keyStore.logRequest({key_id:issued.key.id,source:'panel',method:'GET',route:'/bots/{id}',status:200,duration_ms:42,request_id:requestId});
+    await keyStore.logRequest({key_id:issued.key.id,source:'panel',company_id:ca.id,method:'GET',route:'/bots/{id}',status:200,duration_ms:42,request_id:requestId});
     assert.equal((await keyStore.listRequests())[0].request_id,requestId);
+    assert.equal((await keyStore.listRequests())[0].company_id,ca.id);
     await keyStore.expireRequests();assert.equal((await keyStore.listRequests())[0].request_id,requestId);
     const scoped=await keyStore.create({name:'Company key',company_id:cb.id,scopes:['companies:read'],expiryDays:0},'owner@example.invalid');
     assert.equal(scoped.key.expires_at,null);
