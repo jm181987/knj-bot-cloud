@@ -24,7 +24,14 @@ export async function widgetRequest(req,res,url,runtime,json,readJson){
  if(!key)return false;
  const site=url.searchParams.get('site');
  if(!runtime||!/^https:\/\/[a-z0-9.-]+$/.test(site||''))return json(res,403,{message:'Sitio no autorizado.'});
- const cfg=await runtime.widgetConfig(key,site);
+ let cfg=await runtime.widgetConfig(key,site),authorizedSite=site;
+ if(!cfg){
+  // www y apex del mismo dominio son el mismo sitio: si la coincidencia exacta
+  // falla, probar solo la variante con/sin el prefijo www. Sin comodines.
+  const host=site.slice('https://'.length);
+  const variant=host.startsWith('www.')?(host.slice(4).includes('.')?'https://'+host.slice(4):null):(host.includes('.')?'https://www.'+host:null);
+  if(variant){cfg=await runtime.widgetConfig(key,variant);if(cfg)authorizedSite=variant;}
+ }
  if(!cfg)return json(res,403,{message:'Widget no disponible en este sitio.'});
  if(req.method==='GET'&&!url.searchParams.has('messages')){
   res.writeHead(200,{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors "+site});
@@ -33,7 +40,8 @@ export async function widgetRequest(req,res,url,runtime,json,readJson){
  // Only the iframe makes these requests. Never accept direct-chat or panel cookies.
  const session=req.headers['x-knj-visitor'];
  if(!visitorToken(session)||req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')return json(res,403,{message:'Sesión no válida.'});
- const token=digest('widget:'+key+':'+site+':'+session);
+ // El token se deriva del origen autorizado que coincidió: www y apex comparten conversación.
+ const token=digest('widget:'+key+':'+authorizedSite+':'+session);
  if(req.method==='GET')return json(res,200,{messages:await runtime.visitorMessages(cfg,token)});
  if(req.method!=='POST')return json(res,405,{});
  let form;try{form=await readJson(req,24000)}catch{return json(res,400,{message:'Solicitud inválida.'})}

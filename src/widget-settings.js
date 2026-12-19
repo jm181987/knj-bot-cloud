@@ -58,7 +58,7 @@ export function widgetEditor(web,origin,editable,csrf){
  <div class="widget-grid"><fieldset${disabled}>
  <label class="widget-activation"><input type="checkbox" name="widget_enabled" value="yes"${w.enabled?' checked':''}><span>Mostrar en sitios autorizados</span></label>
  <label>Dominios autorizados<textarea name="sites" rows="2" maxlength="3000" placeholder="ejemplo.com&#10;www.ejemplo.com">${esc((w.sites||[]).join('\n'))}</textarea></label>
- <small>Hasta 10 dominios HTTPS. Incluye cada subdominio por separado.</small>
+ <small>Hasta 10 dominios HTTPS. www y sin www se tratan como el mismo sitio; incluye cada otro subdominio por separado.</small>
  <details open><summary>Colores y estilo</summary>
  <div class="widget-presets">${['Original','Océano','Lavanda','Noche'].map((name,i)=>`<button type="button" class="secondary" data-preset="${i}">${name}</button>`).join('')}</div>
  <div class="widget-options">${palette(w)}${select(w,'corners','Esquinas')}${select(w,'font','Tipografía')}${select(w,'size','Texto')}</div>
