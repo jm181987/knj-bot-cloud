@@ -100,7 +100,8 @@ Base: `https://TU-DOMINIO/api/v1/admin`. Cabecera: `Authorization: Bearer <TOKEN
 | GET /instances/{id}/messages/{message_id} | messages:read | Mensaje y estado |
 | GET /instances/{id}/conversations | messages:read | Conversaciones recientes |
 | GET /instances/{id}/conversations/{phone}/messages | messages:read | Historial de una conversación |
-| GET/PATCH /instances/{id}/conversations/{phone}/ai | messages:read/write o settings:read/write | Estado y pausa de IA por conversación (atención humana) |
+| GET/PATCH /instances/{id}/conversations/{phone}/ai | messages:read/write o settings:read/write | Estado y pausa de IA por conversación (atención humana); reactivar atiende el mensaje pendiente |
+| POST /instances/{id}/conversations/{phone}/ai/resume | messages:write o settings:write | Reactivar IA + atender pendiente, idempotente (timer 10 min del CRM) |
 | GET/PUT/DELETE /instances/{id}/webhook | webhooks:read / webhooks:write | Webhook de mensajería firmado |
 
 Los identificadores se devuelven como cadenas decimales para evitar pérdida de precisión. `PATCH` modifica únicamente los campos enviados; se rechazan campos desconocidos. Las listas usan `?limit=50&after=ID`, hasta 100 registros; cuentas usan correo como cursor. Responden con `pagination.next_after` (null al final). Los recursos borrados desde el panel se excluyen. No hay DELETE o borrado permanente mediante esta API. Para suspender, usa cambios de estado/habilitación y para finalizar una sesión usa stop. No se gestionan contenedores Docker por API: cada instancia es una sesión lógica de WhatsApp existente en la plataforma.

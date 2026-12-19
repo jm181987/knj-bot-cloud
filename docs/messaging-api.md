@@ -139,9 +139,40 @@ curl -sS -X PATCH "$BASE/instances/456/conversations/59894920949/ai" \
   pausar por teléfono frena el chat direccionado por LID y viceversa.
 - Pausada: el entrante se guarda igual y llega por `message.received`, pero
   la IA **no responde** y los **followups no se disparan** (ni consumen su
-  envío único). El humano responde por `POST /messages`. Al reactivar, la IA
-  vuelve en el próximo entrante, con el historial completo (incluido lo
-  conversado en pausa) como memoria; no responde retroactivamente.
+  envío único). El humano responde por `POST /messages`.
+- **Reactivación (regla global)**: al reactivar —agente desde el CRM con
+  este PATCH, el panel del operador, o el timer de 10 minutos de abajo— la
+  IA **responde el mensaje pendiente del cliente**, no solo el próximo, con
+  el historial completo (incluido lo conversado en pausa) como memoria.
+  Pendiente = los entrantes posteriores al último saliente (bot, humano o
+  teléfono) cuya respuesta fue frenada por la pausa; si el humano ya
+  respondió o no hay nada esperando, no se envía nada. Tras atender puede
+  transferir a la misma u otra **área activa creada en esa empresa**
+  (`routing_areas`, confianza >=65%), nombrando al agente informado
+  (`routing_agents`) y su área; un área no creada/inactiva nunca se nombra
+  ni genera `routing`. La respuesta del PATCH trae `pending_reply` con el
+  resultado del reclamo: `queued` (respuesta encolada; llega por webhook
+  `message.sent` con `origin:"bot"` y su `routing`), `no_pending`,
+  `disconnected`/`bot_disabled`/`inactive`/`unavailable` (la reactivación
+  quedó guardada igual y el motor atiende el pendiente al reconectar o por
+  la regla de 10 minutos) o `error`. El reclamo del pendiente es atómico e
+  idempotente: reintentar la reactivación, o que coincidan agente + timer
+  del CRM + motor, nunca responde dos veces. Con
+  `"answer_pending":false` el PATCH solo cambia el flag (la IA vuelve en el
+  próximo entrante). `reason` opcional registra quién reactivó:
+  `manual` (agente), `timeout_10min` (timer del CRM), `pause_expired` o
+  `settings`.
+- **10 minutos sin respuesta**: si el cliente espera más de 10 minutos sin
+  ningún saliente, la IA se reactiva automáticamente y atiende el
+  pendiente (luego puede transferir como arriba). Lo hace el motor KNJ en
+  su ciclo de reconciliación (pendientes de hasta 24 h, acotado por
+  instancia) y también puede dispararlo el CRM con su propio timer
+  llamando la acción idempotente de abajo; ambas vías reclaman el mismo
+  pendiente una sola vez. Una pausa con `paused_until` vencido también
+  atiende el pendiente al vencer, sin esperar los 10 minutos.
+- Reactivar el `ai_enabled` global del bot en settings
+  (`PATCH /bots/{id}/settings`) también atiende los pendientes recientes
+  (escaneo acotado, respuesta aditiva `pending_replies:{status,scanned,queued}`).
 - Para evitar doble respuesta, pausa **antes** de responder como humano (o
   usa `pause_ai:true` al enviar): una respuesta IA en curso se aborta en su
   chequeo previo al envío si la pausa ya está guardada.
@@ -151,6 +182,22 @@ curl -sS -X PATCH "$BASE/instances/456/conversations/59894920949/ai" \
   responde automáticamente, aunque la conversación esté activa.
 - Sin pausa previa, el GET devuelve `ai_enabled:true` aunque la conversación
   todavía no exista: se puede pausar antes del primer mensaje.
+
+Acción de reactivación para el timer del CRM (mismos permisos que el PATCH,
+idempotente, segura de reintentar tras timeout):
+
+```bash
+curl -sS -X POST "$BASE/instances/456/conversations/59894920949/ai/resume" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"reason":"timeout_10min"}'
+# cuerpo vacío o {} = reactivación manual; {"answer_pending":false} = solo flag
+```
+
+Devuelve el mismo estado que el PATCH con `ai_enabled:true`, más
+`pending_reply` (ver arriba). El CRM debe llamarla cuando detecte un cliente
+con más de 10 minutos sin respuesta en una conversación pausada (o dejar que
+el motor KNJ lo haga solo); si ya se atendió, responde
+`pending_reply.status:"no_pending"` sin enviar nada.
 
 ## Leer mensajes y conversaciones
 

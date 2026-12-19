@@ -16,6 +16,7 @@ import {messageIdentity,contactIdentityFields,pairFrom,canonicalJid} from './ide
 import {senderIdentityFields} from './messaging-webhook.js';
 import {activeRoutingAreas,detectAreaRouting,ensureAreaTransferReply,matchActiveArea,resolveReplyRouting} from './area-routing.js';
 import {messageText,validContact} from './customer-inbox.js';
+import {AI_REACTIVATION_REASONS,pendingBody,selectPendingBatch} from './ai-reactivation.js';
 import {reactionChange,reactionTimestamp} from './wa-reactions.js';
 import {extractQuotedReply} from './wa-quotes.js';
 import {waTimestamp,plainText,canEditText,editFromUpdate,editFromUpsert} from './wa-edits.js';
@@ -63,6 +64,157 @@ const isManualByAlias=async(id,contact)=>{
  for(const alt of [alias?.pn,alias?.lid])if(alt&&alt!==contact&&await db.runtimeManual(id,alt))return true;
  return false;
 };
+ // --- AI reactivation (global rule) -------------------------------------
+ // Reactivating a conversation answers the customer's pending message, not
+ // only the next one, and may then transfer to the same or another ACTIVE
+ // area created for this bot/company (>=65%, naming the CRM-informed agent;
+ // area validity/agent naming are enforced by area-routing via
+ // tenantTextReply + the pre-send re-check below). The pending batch is
+ // claimed atomically in the DB (reply_status -> 'queued'), so an agent
+ // reactivating in the CRM, the CRM 10-minute timer calling the resume
+ // endpoint, the operator panel and this engine's own 10-minute tick scan
+ // can race each other and still answer exactly once. No pending batch
+ // (already answered by human/bot, or nothing waiting) sends nothing.
+ const resumeLocks=new Map();
+ const resumeIdentity=async(id,contact)=>{
+  const alias=db.runtimeContactAlias?await db.runtimeContactAlias(id,contact).catch(()=>null):null;
+  const jid=contact.endsWith('@s.whatsapp.net')?contact:(alias?.pn||null);
+  const lid=contact.endsWith('@lid')?contact:(alias?.lid||null);
+  return {jid,lid,contacts:[...new Set([contact,jid,lid].filter(Boolean))]};
+ };
+ const claimPending=async(id,contacts,includeErrors)=>{
+  if(db.runtimeClaimPendingReply)return db.runtimeClaimPendingReply(id,contacts,{includeErrors});
+  // Fallback for DB doubles without the atomic claim: select the same
+  // pending batch from merged history and mark it queued. The in-process
+  // resume lock still serializes callers in this process.
+  const rows=[];
+  for(const contact of contacts)rows.push(...await db.runtimeChat(id,contact));
+  const batch=selectPendingBatch(rows,{includeErrors});
+  for(const row of batch)await db.runtimeReplyResult?.(id,row.external_id,'queued');
+  return batch;
+ };
+ const answerClaimed=async(id,r,{destination,identity,contacts,batch,reason})=>{
+  const markAll=async(status,source=null,promptAt=null)=>{
+   for(const row of batch)await db.runtimeReplyResult?.(id,row.external_id,status,source,promptAt).catch(()=>{});
+  };
+  let stopTyping=()=>{};
+  try{
+   if(r.stopped||live.get(String(id))!==r){await markAll('disconnected');return {status:'disconnected',answered:false,reason}}
+   if(!await db.runtimeAllowed(id)){await markAll('subscription');return {status:'inactive',answered:false,reason}}
+   if(await isManual(id,destination,identity)){await markAll('manual');return {status:'still_paused',answered:false,reason}}
+   const cfg=await db.runtimeConfig(id);
+   if(!cfg?.ai_enabled){await markAll('bot_disabled');return {status:'bot_disabled',answered:false,reason}}
+   const body=batch.map(row=>pendingBody(row)).filter(Boolean).join('\n');
+   if(!body){await markAll('skipped');return {status:'no_pending',answered:false,reason}}
+   if(optedOut(body)){await markAll('opted_out');return {status:'opted_out',answered:false,reason}}
+   const firstId=Math.min(...batch.map(row=>Number(row.id)||Infinity));
+   const seen=new Set(),history=[];
+   for(const contact of contacts){
+    for(const row of await db.runtimeChat(id,contact)){
+     const key=row.direction+'|'+row.external_id;
+     if(seen.has(key)||row.wa_revoked_at)continue;
+     seen.add(key);
+     if(Number.isFinite(firstId)?(Number(row.id)||0)<firstId:!batch.some(b=>b.external_id===row.external_id))history.push(row);
+    }
+   }
+   history.sort((a,b)=>(Number(a.id)||0)-(Number(b.id)||0));
+   await markAll('processing',null,cfg.prompt_updated_at);
+   stopTyping=startTyping(r.socket,destination,{isActive:()=>!r.stopped});
+   const result=await db.bookingReply?.(id,'whatsapp:'+destination,body)
+     ??await tenantTextReply({db,id,cfg,body,history,studio:sharedAI,contact:destination,external:batch.at(-1).external_id});
+   if(!result.answer){await markAll(result.status||'skipped');return {status:result.status||'skipped',answered:false,reason}}
+   // Re-check pause/global/prompt after generation: a human who took over
+   // (or an admin who disabled the bot) while the AI was writing must not
+   // be double-answered. The batch goes back to a claimable status.
+   if(r.stopped||live.get(String(id))!==r){await markAll('disconnected');return {status:'disconnected',answered:false,reason}}
+   if(await isManual(id,destination,identity)){await markAll('manual');return {status:'still_paused',answered:false,reason}}
+   const latest=await db.runtimeConfig(id);
+   if(!latest?.ai_enabled){await markAll('bot_disabled');return {status:'bot_disabled',answered:false,reason}}
+   if(latest.prompt!==cfg.prompt){await markAll('skipped');return {status:'changed',answered:false,reason}}
+   if(!await db.runtimeAllowed(id)){await markAll('subscription');return {status:'inactive',answered:false,reason}}
+   const agents=cfg.conversation_settings?.routing_agents;
+   const areas=activeRoutingAreas(cfg.conversation_settings,agents);
+   let routing=(result.routing?.area&&matchActiveArea(result.routing.area,areas)
+     ?{...result.routing,area:matchActiveArea(result.routing.area,areas)}:null)
+     ||resolveReplyRouting(result.answer,body,agents,areas);
+   if(routing&&!(Number(routing.confidence)>=0.65))routing=null;
+   const answer=ensureAreaTransferReply(result.answer,routing,areas);
+   const sent=await r.socket.sendMessage(destination,{text:labeledReply(answer,'bot')});
+   const sentId=sent?.key?.id||randomBytes(16).toString('hex');
+   await db.runtimeMessage(id,destination,sentId,'out',answer,false,'bot');
+   await stampText(id,destination,sent?.key?.id,waTimestamp(sent?.messageTimestamp)??Date.now());
+   await stampSentForward(id,destination,sent,'text');
+   void emitSent(id,destination,{external:sentId,body:answer,type:'text',origin:'bot',identity,routing});
+   await markAll('sent',result.source||'ai',cfg.prompt_updated_at);
+   return {status:'answered',answered:true,reason,message_id:sentId,
+    pending_message_ids:batch.map(row=>row.external_id),routing:routing||null};
+  }catch(e){
+   console.error('AI reactivation reply failed',String(id),String(e?.code||e?.name||'unknown').replace(/[^a-zA-Z0-9_]/g,'').slice(0,80));
+   await markAll('error:RESUME_FAILED');
+   return {status:'error',answered:false,reason};
+  }finally{stopTyping()}
+ };
+ const resumeConversation=async(id,contact,{reason='manual',wait=true}={})=>{
+  id=String(id);
+  if(!AI_REACTIVATION_REASONS.includes(reason))reason='manual';
+  if(!validContact(contact))return {status:'invalid_contact',answered:false,reason};
+  const r=live.get(id);
+  if(!r||r.stopped||r.status!=='connected'||live.get(id)!==r)
+   return {status:'disconnected',answered:false,reason};
+  if(!await db.runtimeAllowed(id))return {status:'inactive',answered:false,reason};
+  const cfg=await db.runtimeConfig(id);
+  if(!cfg?.ai_enabled)return {status:'bot_disabled',answered:false,reason};
+  const identity=await resumeIdentity(id,contact);
+  const lockKey=id+'|'+(identity.jid||identity.lid||contact);
+  const existing=resumeLocks.get(lockKey);
+  if(existing){
+   // Same person (phone or LID) already reactivating: idempotent duplicate,
+   // never a second answer.
+   if(wait)return {...await existing,duplicate:true};
+   return {status:'queued',answered:false,reason,duplicate:true};
+  }
+  const run=(async()=>{
+   // Reactivation is the signal itself (agent, CRM timer, panel, settings):
+   // clear the pause under both identities before claiming, so the
+   // pre-send manual check sees the reactivated state.
+   await db.runtimeSetManual(id,contact,false,null,'ai-reactivation:'+reason);
+   const batch=await claimPending(id,identity.contacts,reason==='manual'||reason==='settings');
+   if(!batch.length)return {result:{status:'no_pending',answered:false,reason},task:null};
+   if((r.pending||0)>=20){
+    for(const row of batch)await db.runtimeReplyResult?.(id,row.external_id,'busy').catch(()=>{});
+    return {result:{status:'busy',answered:false,reason},task:null};
+   }
+   const destination=batch.at(-1).contact||contact;
+   r.pending=(r.pending||0)+1;
+   const task=r.tail.then(()=>answerClaimed(id,r,{destination,identity,contacts:identity.contacts,batch,reason}))
+     .catch(()=>({status:'error',answered:false,reason}))
+     .finally(()=>{r.pending--});
+   r.tail=task.catch(()=>{});
+   return {result:{status:'queued',answered:false,reason,
+     pending_message_ids:batch.map(row=>row.external_id)},task};
+  })().catch(e=>{
+   console.error('AI reactivation failed',id,String(e?.code||e?.name||'unknown').replace(/[^a-zA-Z0-9_]/g,'').slice(0,80));
+   return {result:{status:'error',answered:false,reason},task:null};
+  });
+  const lock=run.then(({result,task})=>task||result);
+  resumeLocks.set(lockKey,lock);
+  lock.finally(()=>{if(resumeLocks.get(lockKey)===lock)resumeLocks.delete(lockKey)});
+  const {result,task}=await run;
+  return wait&&task?await task:result;
+ };
+ const resumePendingForBot=async(id,{reason='settings',limit=20,minAgeMs=0}={})=>{
+  if(!db.runtimeResumeCandidates)return {status:'unavailable',scanned:0,queued:0,results:[]};
+  const candidates=await db.runtimeResumeCandidates(id,{limit,minAgeMs});
+  const seen=new Set(),results=[];
+  for(const candidate of candidates){
+   if(seen.has(candidate.contact))continue;
+   seen.add(candidate.contact);
+   results.push({contact:candidate.contact,
+     ...(await resumeConversation(id,candidate.contact,{reason,wait:false}))});
+  }
+  return {status:'ok',scanned:results.length,
+   queued:results.filter(x=>x.status==='queued').length,results};
+ };
 const phoneOf=contact=>String(contact||'').split('@')[0].split(':')[0];
 const apiStatus=status=>({0:'error',1:'pending',2:'sent',3:'delivered',4:'read',5:'played'})[status]||'sent';const retries = new Map();
 function recordDisconnect(id, code, r) {
@@ -113,7 +265,7 @@ r.ingestTail=r.ingestTail.then(async()=>{
  // bot/human message.sent for the same id supersedes this unknown.
  if(outgoing){if(inserted&&type==='notify')void emitSent(id,contact,{external,body,type:content?.imageMessage?'image':content?.documentMessage?'document':content?.audioMessage?'audio':content?.videoMessage?'video':'text',media:info?{kind:info.kind,mimetype:info.mime,filename:info.name}:null,origin:'unknown',identity});return}if(type==='notify'&&optedOut(body))await db.followupConsent?.(id,contact,false);if(!inserted&&!(type==='notify'&&await db.runtimeClaimLive?.(id,contact,external)))return;
 if(type==='notify'){const contactName=incomingContactName(m)||(db.tenantContactName?await db.tenantContactName(id,contact).catch(()=> ''):'');const inAreas=activeRoutingAreas((await db.runtimeConfig(id).catch(()=>null))?.conversation_settings);emitMessage(id,'message.received',{id:external,...contactIdentityFields(contact,identity.jid,identity.lid),contact_name:contactName||null,...senderIdentityFields({direction:'in',origin:'contact',contact_name:contactName||null}),body,routing:detectAreaRouting(body,inAreas),type:content?.imageMessage?'image':content?.documentMessage?'document':content?.audioMessage?'audio':content?.videoMessage?'video':'text',media:info?{kind:info.kind,mimetype:info.mime,filename:info.name}:null,status:'received',created_at:new Date().toISOString()})}if(!outgoing&&type==='notify'&&db.runtimeStoreAttachment){const archive=archiveMediaInfo(m);if(archive)void archiveLimit(async()=>{if(r.stopped||!await db.runtimeAllowed(id))return;const bytes=await downloadBounded(archive,(raw,kind,options)=>api.downloadMediaMessage(raw,kind,options,{logger,reuploadRequest:socket.updateMediaMessage?.bind(socket)}),attachmentLimit);if(!r.stopped)await db.runtimeStoreAttachment(id,contact,external,'in',{...archive,bytes})}).catch(e=>console.warn('Attachment archive unavailable',id,e?.code||e?.name))}const mark=async(status,source=null,promptAt=null)=>{console.log('Multibot reply status',id,status);await db.runtimeReplyResult?.(id,external,status,source,promptAt)};if(type!=='notify'){await mark('history');if(media)await db.runtimeMediaResult(id,external,'history');return}await mark('queued');if(media)await db.runtimeMediaResult(id,external,'queued');const run=items=>{const combined=items.map(x=>x.body).join('\n');const wasRevoked=()=>items.some(x=>r.revoked.has('in|'+contact+'|'+x.external));const markAll=async(...args)=>{for(const x of items)await x.mark(...args)};if((r.pending||0)>=20){void markAll('busy').catch(()=>{});if(media)void db.runtimeMediaResult(id,external,'busy').catch(()=>{});return}r.pending=(r.pending||0)+1;r.tail=r.tail.then(async()=>{let stopTyping=()=>{};try{if(wasRevoked()){await markAll('skipped');return}if(r.stopped||await isManual(id,contact,identity)){await markAll(r.stopped?'disconnected':'manual');if(media)await db.runtimeMediaResult(id,external,'manual');return}const cfg=await db.runtimeConfig(id);if(!cfg?.ai_enabled||!await db.runtimeAllowed(id)){await markAll(!cfg?.ai_enabled?'bot_disabled':'subscription');if(media)await db.runtimeMediaResult(id,external,'inactive');return}const history=async()=>{const rows=await db.runtimeChat(id,contact),index=rows.findIndex(x=>x.direction==='in'&&x.external_id===external);return (index>=0?rows.slice(0,index):rows.filter(x=>x.external_id!==external).slice(0,-1)).filter(x=>!x.wa_revoked_at)};let answer,source='media',resultRouting=null;await markAll('processing',null,cfg.prompt_updated_at);stopTyping=startTyping(socket,contact,{isActive:()=>!r.stopped});if(media){if(!info){await markAll('media_unsupported');await db.runtimeMediaResult(id,external,'unsupported');return}if(!(info.kind==='audio'?sharedAI?.view().audioEnabled!==false:info.kind==='document'?documentAnalysisAllowed(sharedAI?.view(),cfg.conversation_settings):sharedAI?.view().mediaEnabled)||!sharedAI?.view().enabled||!sharedAI.view().hasKey){await markAll('media_disabled');await db.runtimeMediaResult(id,external,'disabled');return}if(typeof api.downloadMediaMessage!=='function'){await db.runtimeMediaResult(id,external,'error');return}await db.runtimeMediaResult(id,external,'processing');let mediaReserved=false;try{answer=await mediaLimit(async()=>{if(r.stopped||!await db.runtimeAllowed(id)||await isManual(id,contact,identity))return null;if(!await db.runtimeReserve(id)){return {quota:true}}mediaReserved=true;let transcript=null;const result=await analyzeTenantMedia({info,bot:id,download:(raw,type,options)=>api.downloadMediaMessage(raw,type,options,{logger,reuploadRequest:socket.updateMediaMessage?.bind(socket)}),studio:sharedAI,prompt:tenantPrompt(cfg),knowledge:await db.tenantKnowledge(id),history:await history(),caption:body,documentEnabled:info.kind==='document'?documentAnalysisAllowed(sharedAI?.view(),cfg.conversation_settings):undefined,canContinue:async()=>{if(wasRevoked()||r.stopped||!await db.runtimeAllowed(id)||await isManual(id,contact,identity))return false;const latest=await db.runtimeConfig(id);return !!latest?.ai_enabled&&latest.prompt===cfg.prompt&&documentAnalysisAllowed(sharedAI?.view(),latest.conversation_settings)},saveDocument:async doc=>{try{await db.runtimeSaveDocumentText?.(id,contact,external,doc)}catch(e){console.warn('Document text persistence failed',id,e?.code||e?.name)}},memory:info.kind==='audio'&&cfg.conversation_settings?.memoryEnabled&&db.contactMemory?memoryReference(await db.contactMemory(id,contact)):'',saveTranscript:async v=>{transcript=v;await db.runtimeMediaResult(id,external,'processing',v)},transcriptReply:async v=>{if(wasRevoked()||r.stopped||!await db.runtimeAllowed(id)||await isManual(id,contact,identity)||!(await db.runtimeConfig(id))?.ai_enabled)return null;return (await db.bookingReply?.(id,'whatsapp:'+contact,v))?.answer||null}});await db.runtimeMediaResult(id,external,'done',transcript||result);return result});if(answer?.quota){await markAll('quota');await db.runtimeMediaResult(id,external,'quota');return}if(!answer){await markAll('skipped');await db.runtimeMediaResult(id,external,'skipped');return}}catch(e){await db.runtimeMediaResult(id,external,'error:'+String(e?.code||e?.name||'unknown').replace(/[^a-zA-Z0-9_]/g,'').slice(0,80));console.error('Multibot media failed',id,info.kind,String(e?.code||e?.name||'unknown').replace(/[^a-zA-Z0-9_]/g,'').slice(0,80));if(e?.code==='DOC_CANCELLED'){await markAll('skipped');await db.runtimeMediaResult(id,external,'skipped');return}if(info.kind==='document'){if(!mediaReserved){await markAll(e?.code==='MEDIA_QUEUE_FULL'?'busy':'error:MEDIA_FAILED');return}answer=documentFailureMessage(e?.code);source='media'}else if(info.kind==='audio'){answer='No pude interpretar bien tu audio. ¿Podrías enviarlo nuevamente o escribirme tu consulta?';source='media'}else{await markAll('error:MEDIA_FAILED');return}}}else{const result=await db.bookingReply?.(id,'whatsapp:'+contact,combined)??await tenantTextReply({db,id,cfg,body:combined,history:await history(),studio:sharedAI,contact,external,quotedExternal:/^\[Documento\]/.test(quote?.preview||'')?quote.external:null});if(!result.answer){await markAll(result.status);return}answer=result.answer;source=result.source;resultRouting=result.routing||null}if(r.stopped||!await db.runtimeAllowed(id)||await isManual(id,contact,identity)){await markAll('skipped',source,cfg.prompt_updated_at);return}const latest=await db.runtimeConfig(id);if(!latest?.ai_enabled||latest.prompt!==cfg.prompt||!media&&JSON.stringify(latest.visual_flow)!==JSON.stringify(cfg.visual_flow)||info?.kind==='document'&&!documentAnalysisAllowed(sharedAI?.view(),latest.conversation_settings)){await markAll('changed',source,cfg.prompt_updated_at);return}const replyAgents=cfg.conversation_settings?.routing_agents,replyAreas=activeRoutingAreas(cfg.conversation_settings,replyAgents);const routing=(resultRouting?.area&&matchActiveArea(resultRouting.area,replyAreas)?{...resultRouting,area:matchActiveArea(resultRouting.area,replyAreas)}:null)||resolveReplyRouting(answer,combined,replyAgents,replyAreas);answer=ensureAreaTransferReply(answer,routing,replyAreas);let payload={text:labeledReply(answer,'bot')};if((cfg.conversation_settings?.voiceEnabled&&(!cfg.conversation_settings?.voiceOnlyAudio||info?.kind==='audio'))&&sharedAI?.speak){try{payload={audio:await sharedAI.speak(labeledReply(answer,'bot'),cfg.conversation_settings.voice,id,cfg.conversation_settings.voiceSpeed??0.85),mimetype:'audio/ogg; codecs=opus',ptt:true};console.log('Multibot voice generated',id)}catch(e){console.warn('Speech fallback to text',id,e?.code||e?.name)}}if(wasRevoked()||r.stopped||!await db.runtimeAllowed(id)||await isManual(id,contact,identity)) {await markAll('skipped',source,cfg.prompt_updated_at);return}const sent=await socket.sendMessage(contact,payload);const sentId=sent?.key?.id||randomBytes(16).toString('hex');await db.runtimeMessage(id,contact,sentId,'out',answer,false,'bot');if(typeof payload.text==='string')await stampText(id,contact,sent?.key?.id,waTimestamp(sent?.messageTimestamp)??Date.now());else await stampSent(id,contact,sent?.key?.id,waTimestamp(sent?.messageTimestamp)??Date.now());await stampSentForward(id,contact,sent,kindOfPayload(payload));void emitSent(id,contact,{external:sentId,body:answer,type:payload.audio?'audio':'text',media:payload.audio?{kind:'audio',mimetype:'audio/ogg',filename:null}:null,origin:'bot',identity,name:incomingContactName(m)||null,routing});await markAll('sent',source,cfg.prompt_updated_at)}finally{stopTyping()}}).catch(async e=>{console.error('Multibot reply failed',id,String(e?.code||e?.name||'unknown').replace(/[^a-zA-Z0-9_]/g,'').slice(0,80));await markAll('error:'+String(e?.code||e?.name||'unknown').replace(/[^a-zA-Z0-9_]/g,'').slice(0,80)).catch(()=>{});if(media)await db.runtimeMediaResult(id,external,'error').catch(()=>{})}).finally(()=>{r.pending--})};const settings=(await db.runtimeConfig(id))?.conversation_settings||{};if(optedOut(body)){r.batcher.flush(contact);await mark('opted_out');return}if(media){r.batcher.flush(contact);run([{body,external,mark,run}])}else r.batcher.push(contact,{body,external,mark,run},(settings.batchSeconds||0)*1000);}).catch(e=>console.error('Multibot ingestion failed',id,String(e?.code||e?.name||'unknown')))}})}catch(e){if(r.stopped||live.get(id)!==r)return;live.delete(id);r.stopped=true;try{r.socket?.end(undefined)}catch{}console.error('Multibot startup failed',id,String(e?.code||e?.name||'unknown'));await db.runtimeStatus(id,'error',null)}}
-return {ready,async notifyBooking(id,contact,text,role='cliente'){
+return {ready,resumeConversation,resumePendingForBot,async setManual(id,contact,manual){await db.runtimeSetManual(id,contact,manual);if(manual)return {status:'paused',answered:false};return resumeConversation(id,contact,{reason:'manual',wait:false})},async notifyBooking(id,contact,text,role='cliente'){
  const r=live.get(String(id));
  if(!await db.runtimeAllowed(id))throw Error('inactive');
  if(!r||r.stopped||r.status!=='connected'||live.get(String(id))!==r)throw Object.assign(Error('disconnected'),{code:'WA_NOT_CONNECTED'});
@@ -171,7 +323,13 @@ return {ready,async notifyBooking(id,contact,text,role='cliente'){
  return {historySaved:true,archiveSaved};
  },async sendAttachment(id,contact,input){const r=live.get(String(id));if(!validContact(contact))throw Error('invalid_chat');if(!r||r.stopped||r.status!=='connected')throw Error('disconnected');if(!await db.runtimeAllowed(id))throw Error('inactive');const messages=await db.runtimeChat(id,contact);if(!messages.length)throw Error('invalid_chat');const quoteId=input?.quoteId,quoted=quotedMessage(r,contact,messages,quoteId),quoteOptions=quoted?{quoted}:undefined;const {payload,history,archive}=await prepareChatAttachment(input);const forwarded=input?.forwarded===true;
   if(!forwarded&&!payload.audio)payload.caption=labeledReply(payload.caption,'manual');
-  if(forwarded)payload.contextInfo={isForwarded:true,forwardingScore:1};const sourceRevoked=()=>input?.forwardSource&&r.revoked.has(input.forwardSource.direction+'|'+input.forwardSource.contact+'|'+input.forwardSource.external);if(forwarded&&(!input.forwardSource||sourceRevoked()||!(await db.runtimeChat(id,input.forwardSource.contact)).some(m=>String(m.id)===input.forwardSource.id&&!m.wa_revoked_at)))throw Error('forward_unavailable');if(r.stopped||r.status!=='connected'||live.get(String(id))!==r)throw Error('disconnected');if(!await db.runtimeAllowed(id))throw Error('inactive');await db.runtimeSetManual(id,contact,true);if(sourceRevoked())throw Error('forward_unavailable');let sent,preverified=false;if(payload.ptt===true){if(typeof r.getAudioWaveform==='function'){try{const waveform=await r.getAudioWaveform(payload.audio,r.logger);if(waveform?.length)payload.waveform=waveform}catch{console.warn('PTT waveform unavailable',String(id))}}if(r.stopped||r.status!=='connected'||live.get(String(id))!==r||!await db.runtimeAllowed(id))throw Error('disconnected');if(sourceRevoked())throw Error('forward_unavailable');sent=await r.socket.sendMessage(contact,payload,quoteOptions);const audio=sent?.message?.audioMessage;console.log('PTT native send',String(id),JSON.stringify({ptt:audio?.ptt===true,mime:audio?.mimetype,seconds:audio?.seconds,waveformLength:audio?.waveform?.length||0,hasDirectPath:!!audio?.directPath,hasMediaKey:!!audio?.mediaKey,hasStreamingSidecar:!!audio?.streamingSidecar,fileLength:Number(audio?.fileLength)||0}));}else if(archive.kind==='audio'&&typeof r.generateWAMessage==='function'&&typeof r.socket.waUploadToServer==='function'&&typeof r.socket.relayMessage==='function'){for(let attempt=0;attempt<2;attempt++){sent=await r.generateWAMessage(contact,payload,{userJid:r.socket.user?.id,upload:r.socket.waUploadToServer.bind(r.socket),...quoteOptions});preverified=await verifySentAudio(sent,archive.bytes,r.downloadMediaMessage,{timeoutMs:15000});if(preverified)break;}if(!preverified){console.error('Audio upload verification failed before relay',String(id));throw Error('audio_upload_unverified')}if(r.stopped||r.status!=='connected'||live.get(String(id))!==r||!await db.runtimeAllowed(id))throw Error('disconnected');if(sourceRevoked())throw Error('forward_unavailable');await r.socket.relayMessage(contact,sent.message,{messageId:sent.key.id});}else{if(sourceRevoked())throw Error('forward_unavailable');sent=await r.socket.sendMessage(contact,payload,quoteOptions)}if(!sent?.key?.id)throw Error('send_unconfirmed');const verification=archive.kind==='audio'?(preverified?Promise.resolve(true):verifySentAudio(sent,archive.bytes,r.downloadMediaMessage)).then(mediaVerified=>{console.log('Audio media verification',String(id),mediaVerified?'confirmed':'unconfirmed');return {mediaVerified}}):Promise.resolve({});void emitSent(id,contact,{external:sent.key.id,body:history,type:archive.kind,media:{kind:archive.kind,mimetype:archive.mime||null,filename:archive.name||null},origin:'human'});try{await db.runtimeOutgoingAttachment(id,contact,sent.key.id,history);await stampSent(id,contact,sent.key.id,waTimestamp(sent?.messageTimestamp)??Date.now());await stampSentForward(id,contact,sent,kindOfPayload(payload),forwarded)}catch(e){console.error('Attachment history write failed',String(id),e?.code||e?.name);return {historySaved:false,...await verification}}let quoteSaved;if(quoted){try{await db.runtimeSaveQuote(id,contact,sent.key.id,quoteId);quoteSaved=true}catch(e){quoteSaved=false;console.error('Attachment quote write failed',String(id),e?.code||e?.name)}}const quoteResult=quoted?{quoteSaved}:{};try{const archiveSaved=await db.runtimeStoreAttachment(id,contact,sent.key.id,'out',archive);return {historySaved:true,archiveSaved,...quoteResult,...await verification}}catch(e){console.error('Attachment archive write failed',String(id),e?.code||e?.name);return {historySaved:true,archiveSaved:false,...quoteResult,...await verification}}},async tick(){if(ticking||!ready())return;ticking=true;try{const rows=await db.runtimeWanted(),wanted=new Set(rows.map(r=>String(r.id)));for(const id of retries.keys())if(!wanted.has(id))retries.delete(id);for(const [id,r] of live)if(!wanted.has(id)||r.deadline&&Date.now()>r.deadline)await stop(id);for(const row of rows)await start(row);for(const [id,r] of live){if(r.stopped||r.status!=='connected'||!db.followupCandidates)continue;try{const cfg=await db.runtimeConfig(id);if(!cfg?.ai_enabled||!cfg.conversation_settings?.followupEnabled||!sharedAI?.view().enabled)continue;for(const candidate of await db.followupCandidates(id,cfg.conversation_settings.followupHours||24)){if(r.stopped||await isManualByAlias(id,candidate.contact)||!await db.runtimeAllowed(id))continue;if(!await db.claimFollowup(id,candidate.contact,candidate.id))continue;if(!await db.runtimeReserve(id))continue;const body='Hola, ¿sigues interesado en nuestra propuesta? Si necesitas ayuda, estamos a disposición. Si prefieres no recibir seguimientos, responde BAJA.';if(r.stopped||await isManualByAlias(id,candidate.contact)||!await db.runtimeAllowed(id)||!(await db.runtimeConfig(id))?.conversation_settings?.followupEnabled||!await db.followupConsentStatus(id,candidate.contact))continue;const sent=await r.socket.sendMessage(candidate.contact,{text:labeledReply(body,'bot')});const sentId=sent?.key?.id||randomBytes(16).toString('hex');await db.runtimeMessage(id,candidate.contact,sentId,'out',body,false,'bot');void emitSent(id,candidate.contact,{external:sentId,body,origin:'bot'});await stampText(id,candidate.contact,sent?.key?.id,waTimestamp(sent?.messageTimestamp)??Date.now());await stampSentForward(id,candidate.contact,sent,'text')}}catch(e){console.error('Followup failed',id,e?.code||e?.name)}}}finally{ticking=false}},async action(id,action){id=String(id);if(!ready())throw Error('Master key unavailable');if(actions.has(id)||closing.has(id))throw Error('Connection operation in progress');actions.add(id);try{if(['stop','relink'].includes(action))revokeLink(id);if(action==='stop'){await db.runtimeDesired(id,false);retries.delete(id);await stop(id)}else if(['start','restart','relink'].includes(action)){const row=await db.runtimeConfig(id);if(action==='relink'&&!row)throw Error('Unknown local bot');if(action==='relink'&&live.get(id)?.status==='connected')throw Error('Disconnect WhatsApp from your phone first');if(action==='relink'||row?.runtime_status==='logged_out'){await stop(id);await db.runtimeResetAuth(id)}else if(action==='restart')await stop(id);await db.runtimeDesired(id,true);retries.delete(id)}else throw Error('Invalid action')}finally{actions.delete(id)}if(action!=='stop')await this.tick()},async view(id){const row=await db.runtimeConfig(id);if(!row)return null;const r=live.get(String(id));return {...row,ai_secret:undefined,qr:r?.qr&&r.qrExpires>Date.now()&&!r.stopped?r.qr:null,status:r?.status||row.runtime_status,configured:!!(sharedAI?.view().enabled&&sharedAI.view().hasKey),mediaEnabled:!!sharedAI?.view().mediaEnabled,documentPlatformEnabled:sharedAI?.view().documentEnabled!==false,documentAnalysisEnabled:documentAnalysisAllowed(sharedAI?.view(),row.conversation_settings),audioEnabled:!!sharedAI?.view().audioEnabled,transcriptionConfigured:!!sharedAI?.view().transcriptionConfigured}},async saveEnhancements(id,v){const cfg=ready()?await db.runtimeConfig(id):null;if(!cfg)throw Error('Unknown bot');await db.conversationSettingsSave(id,enhancementSettings({...v,documentAnalysisEnabled:v.documentAnalysisEnabled??cfg.conversation_settings?.documentAnalysisEnabled,...(v.routing_agents===undefined&&cfg.conversation_settings?.routing_agents!==undefined?{routing_agents:cfg.conversation_settings.routing_agents}:{})}))},async save(id,v){
+  if(forwarded)payload.contextInfo={isForwarded:true,forwardingScore:1};const sourceRevoked=()=>input?.forwardSource&&r.revoked.has(input.forwardSource.direction+'|'+input.forwardSource.contact+'|'+input.forwardSource.external);if(forwarded&&(!input.forwardSource||sourceRevoked()||!(await db.runtimeChat(id,input.forwardSource.contact)).some(m=>String(m.id)===input.forwardSource.id&&!m.wa_revoked_at)))throw Error('forward_unavailable');if(r.stopped||r.status!=='connected'||live.get(String(id))!==r)throw Error('disconnected');if(!await db.runtimeAllowed(id))throw Error('inactive');await db.runtimeSetManual(id,contact,true);if(sourceRevoked())throw Error('forward_unavailable');let sent,preverified=false;if(payload.ptt===true){if(typeof r.getAudioWaveform==='function'){try{const waveform=await r.getAudioWaveform(payload.audio,r.logger);if(waveform?.length)payload.waveform=waveform}catch{console.warn('PTT waveform unavailable',String(id))}}if(r.stopped||r.status!=='connected'||live.get(String(id))!==r||!await db.runtimeAllowed(id))throw Error('disconnected');if(sourceRevoked())throw Error('forward_unavailable');sent=await r.socket.sendMessage(contact,payload,quoteOptions);const audio=sent?.message?.audioMessage;console.log('PTT native send',String(id),JSON.stringify({ptt:audio?.ptt===true,mime:audio?.mimetype,seconds:audio?.seconds,waveformLength:audio?.waveform?.length||0,hasDirectPath:!!audio?.directPath,hasMediaKey:!!audio?.mediaKey,hasStreamingSidecar:!!audio?.streamingSidecar,fileLength:Number(audio?.fileLength)||0}));}else if(archive.kind==='audio'&&typeof r.generateWAMessage==='function'&&typeof r.socket.waUploadToServer==='function'&&typeof r.socket.relayMessage==='function'){for(let attempt=0;attempt<2;attempt++){sent=await r.generateWAMessage(contact,payload,{userJid:r.socket.user?.id,upload:r.socket.waUploadToServer.bind(r.socket),...quoteOptions});preverified=await verifySentAudio(sent,archive.bytes,r.downloadMediaMessage,{timeoutMs:15000});if(preverified)break;}if(!preverified){console.error('Audio upload verification failed before relay',String(id));throw Error('audio_upload_unverified')}if(r.stopped||r.status!=='connected'||live.get(String(id))!==r||!await db.runtimeAllowed(id))throw Error('disconnected');if(sourceRevoked())throw Error('forward_unavailable');await r.socket.relayMessage(contact,sent.message,{messageId:sent.key.id});}else{if(sourceRevoked())throw Error('forward_unavailable');sent=await r.socket.sendMessage(contact,payload,quoteOptions)}if(!sent?.key?.id)throw Error('send_unconfirmed');const verification=archive.kind==='audio'?(preverified?Promise.resolve(true):verifySentAudio(sent,archive.bytes,r.downloadMediaMessage)).then(mediaVerified=>{console.log('Audio media verification',String(id),mediaVerified?'confirmed':'unconfirmed');return {mediaVerified}}):Promise.resolve({});void emitSent(id,contact,{external:sent.key.id,body:history,type:archive.kind,media:{kind:archive.kind,mimetype:archive.mime||null,filename:archive.name||null},origin:'human'});try{await db.runtimeOutgoingAttachment(id,contact,sent.key.id,history);await stampSent(id,contact,sent.key.id,waTimestamp(sent?.messageTimestamp)??Date.now());await stampSentForward(id,contact,sent,kindOfPayload(payload),forwarded)}catch(e){console.error('Attachment history write failed',String(id),e?.code||e?.name);return {historySaved:false,...await verification}}let quoteSaved;if(quoted){try{await db.runtimeSaveQuote(id,contact,sent.key.id,quoteId);quoteSaved=true}catch(e){quoteSaved=false;console.error('Attachment quote write failed',String(id),e?.code||e?.name)}}const quoteResult=quoted?{quoteSaved}:{};try{const archiveSaved=await db.runtimeStoreAttachment(id,contact,sent.key.id,'out',archive);return {historySaved:true,archiveSaved,...quoteResult,...await verification}}catch(e){console.error('Attachment archive write failed',String(id),e?.code||e?.name);return {historySaved:true,archiveSaved:false,...quoteResult,...await verification}}},async tick(){if(ticking||!ready())return;ticking=true;try{const rows=await db.runtimeWanted(),wanted=new Set(rows.map(r=>String(r.id)));for(const id of retries.keys())if(!wanted.has(id))retries.delete(id);for(const [id,r] of live)if(!wanted.has(id)||r.deadline&&Date.now()>r.deadline)await stop(id);for(const row of rows)await start(row);for(const [id,r] of live){if(r.stopped||r.status!=='connected')continue;try{const cfg=await db.runtimeConfig(id);if(!cfg?.ai_enabled||!sharedAI?.view().enabled)continue;
+ // Automatic AI reactivation: a customer waiting >10 minutes without any
+ // reply (or whose timed pause expired) is answered even if the CRM timer
+ // never calls the resume endpoint. Bounded per bot/tick; the atomic claim
+ // makes CRM-timer vs tick races answer exactly once.
+ if(db.runtimeResumeCandidates&&sharedAI.view().hasKey){try{for(const candidate of await db.runtimeResumeCandidates(id,{limit:5})){if(r.stopped)break;await resumeConversation(id,candidate.contact,{reason:candidate.reason==='pause_expired'?'pause_expired':'timeout_10min',wait:false})}}catch(e){console.error('AI reactivation scan failed',id,e?.code||e?.name)}}
+ if(!cfg.conversation_settings?.followupEnabled||!db.followupCandidates)continue;for(const candidate of await db.followupCandidates(id,cfg.conversation_settings.followupHours||24)){if(r.stopped||await isManualByAlias(id,candidate.contact)||!await db.runtimeAllowed(id))continue;if(!await db.claimFollowup(id,candidate.contact,candidate.id))continue;if(!await db.runtimeReserve(id))continue;const body='Hola, ¿sigues interesado en nuestra propuesta? Si necesitas ayuda, estamos a disposición. Si prefieres no recibir seguimientos, responde BAJA.';if(r.stopped||await isManualByAlias(id,candidate.contact)||!await db.runtimeAllowed(id)||!(await db.runtimeConfig(id))?.conversation_settings?.followupEnabled||!await db.followupConsentStatus(id,candidate.contact))continue;const sent=await r.socket.sendMessage(candidate.contact,{text:labeledReply(body,'bot')});const sentId=sent?.key?.id||randomBytes(16).toString('hex');await db.runtimeMessage(id,candidate.contact,sentId,'out',body,false,'bot');void emitSent(id,candidate.contact,{external:sentId,body,origin:'bot'});await stampText(id,candidate.contact,sent?.key?.id,waTimestamp(sent?.messageTimestamp)??Date.now());await stampSentForward(id,candidate.contact,sent,'text')}}catch(e){console.error('Followup failed',id,e?.code||e?.name)}}}finally{ticking=false}},async action(id,action){id=String(id);if(!ready())throw Error('Master key unavailable');if(actions.has(id)||closing.has(id))throw Error('Connection operation in progress');actions.add(id);try{if(['stop','relink'].includes(action))revokeLink(id);if(action==='stop'){await db.runtimeDesired(id,false);retries.delete(id);await stop(id)}else if(['start','restart','relink'].includes(action)){const row=await db.runtimeConfig(id);if(action==='relink'&&!row)throw Error('Unknown local bot');if(action==='relink'&&live.get(id)?.status==='connected')throw Error('Disconnect WhatsApp from your phone first');if(action==='relink'||row?.runtime_status==='logged_out'){await stop(id);await db.runtimeResetAuth(id)}else if(action==='restart')await stop(id);await db.runtimeDesired(id,true);retries.delete(id)}else throw Error('Invalid action')}finally{actions.delete(id)}if(action!=='stop')await this.tick()},async view(id){const row=await db.runtimeConfig(id);if(!row)return null;const r=live.get(String(id));return {...row,ai_secret:undefined,qr:r?.qr&&r.qrExpires>Date.now()&&!r.stopped?r.qr:null,status:r?.status||row.runtime_status,configured:!!(sharedAI?.view().enabled&&sharedAI.view().hasKey),mediaEnabled:!!sharedAI?.view().mediaEnabled,documentPlatformEnabled:sharedAI?.view().documentEnabled!==false,documentAnalysisEnabled:documentAnalysisAllowed(sharedAI?.view(),row.conversation_settings),audioEnabled:!!sharedAI?.view().audioEnabled,transcriptionConfigured:!!sharedAI?.view().transcriptionConfigured}},async saveEnhancements(id,v){const cfg=ready()?await db.runtimeConfig(id):null;if(!cfg)throw Error('Unknown bot');await db.conversationSettingsSave(id,enhancementSettings({...v,documentAnalysisEnabled:v.documentAnalysisEnabled??cfg.conversation_settings?.documentAnalysisEnabled,...(v.routing_agents===undefined&&cfg.conversation_settings?.routing_agents!==undefined?{routing_agents:cfg.conversation_settings.routing_agents}:{})}))},async save(id,v){
  if(!ready())throw Error('Master key unavailable');
  if(typeof v.prompt!=='string'||v.prompt.includes('\0'))throw Error('Invalid prompt');
  // Browsers serialize textarea line breaks as CRLF, but maxlength counts LF.
@@ -183,5 +341,10 @@ return {ready,async notifyBooking(id,contact,text,role='cliente'){
  const enabled=!!v.enabled&&!activationBlocked;
  const saved=await db.runtimeSave(id,prompt,null,enabled);
  if(saved?.prompt!==prompt||saved.ai_enabled!==enabled)throw Error('Prompt persistence verification failed');
- return {activationBlocked};
+ // Settings reactivation: turning the bot AI back on answers recent
+ // pending conversations (bounded scan) instead of waiting for each
+ // customer to write again.
+ let pendingReplies=null;
+ if(enabled&&!row.ai_enabled)pendingReplies=await resumePendingForBot(id,{reason:'settings',limit:20,minAgeMs:0}).catch(()=>null);
+ return {activationBlocked,pendingReplies};
 }}}
