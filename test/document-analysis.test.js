@@ -108,7 +108,7 @@ test('runtime receives document, stores extraction, and answers follow-up withou
  const socket={ev,end(){},sendPresenceUpdate:async()=>{},sendMessage:async(c,m)=>{sent.push({c,m});return {key:{id:'out'+sent.length}}}};
  const bot=createMultiBot({db,key:'a'.repeat(64),sharedAI:studio,load:async()=>({BufferJSON:{replacer:(k,v)=>v,reviver:(k,v)=>v},initAuthCreds:()=>({}),makeWASocket:()=>socket,downloadMediaMessage:async()=>Readable.from([Buffer.from('Factura: importe 1250 USD')])})});
  await bot.tick();ev.emit('connection.update',{connection:'open'});
- const wait=async(id,status)=>{for(let n=0;n<80&&rows.get(id)?.reply_status!==status;n++)await new Promise(setImmediate);assert.equal(rows.get(id)?.reply_status,status)};
+ const wait=async(id,status)=>{for(let n=0;n<200&&rows.get(id)?.reply_status!==status;n++)await new Promise(r=>setTimeout(r,25));assert.equal(rows.get(id)?.reply_status,status)};
  const send=(id,c,message)=>ev.emit('messages.upsert',{type:'notify',messages:[{key:{remoteJid:c,id},message}]});
  send('doc1','123@lid',{documentMessage:{mimetype:'text/plain',fileName:'factura.txt',caption:'Resume este documento'}});await wait('doc1','sent');
  assert.equal(docs.length,1);assert.match(prompts[0].input.reference,/1250 USD/);assert.equal(prompts[0].kind,'document');

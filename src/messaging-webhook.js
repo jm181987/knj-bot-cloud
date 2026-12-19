@@ -1,5 +1,6 @@
 import {createHmac} from 'node:crypto';
 import {invalid,object} from './management-api-validation.js';
+import {backoffMs,retryAfterMsFromHeaders} from './rate-guard.js';
 
 // Messaging API helpers + outgoing webhook delivery.
 // Delivery is fire-and-forget with NO retries in v1: a failed/timed-out
@@ -243,8 +244,11 @@ export async function deliverWebhook({config,event,instance_id,company_id,messag
     headers:{'Content-Type':'application/json','X-KNJ-Event':event,'X-KNJ-Signature':signWebhook(config.secret,rawBody)},
     body:rawBody
   });
-  if(response.status>=300&&response.status<400)throw Error('webhook_redirect_not_followed');
-  if(!response.ok)throw Error('webhook_http_'+response.status);
+  // Free the keep-alive socket promptly; the body carries nothing we use.
+  await response.body?.cancel?.().catch(()=>{});
+  if(response.status>=300&&response.status<400)throw Object.assign(Error('webhook_redirect_not_followed'),{status:response.status});
+  if(!response.ok)throw Object.assign(Error('webhook_http_'+response.status),
+    {status:response.status,retryAfterMs:retryAfterMsFromHeaders(response.headers)});
   return true;
 }
 
@@ -274,9 +278,17 @@ export async function deliverWebhook({config,event,instance_id,company_id,messag
 //   excess can be attributed (delivered/failed/coalesced/dropped/skipped)
 //   without logging every delivery.
 const statusRank=Object.freeze({error:0,pending:1,sent:2,delivered:3,read:4,played:5});
-export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutMs=10000,log=console.warn,now=Date.now,configTtlMs=2000,maxConcurrent=8,maxQueue=200,maxConcurrentPerInstance=2,maxQueuePerInstance=50,statsIntervalMs=60000}={}){
+export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutMs=10000,log=console.warn,now=Date.now,random=Math.random,configTtlMs=2000,maxConcurrent=8,maxQueue=200,maxConcurrentPerInstance=2,maxQueuePerInstance=50,statsIntervalMs=60000,backoffBaseMs=1000,backoffCapMs=60000}={}){
   const counts=new Map(),configCache=new Map(),statusSeen=new Map(),queue=[];
   const activeByInstance=new Map(),queuedByInstance=new Map();
+  // Per-instance failure cooldown: instanceId -> {failures,until}. A CRM
+  // answering 429/5xx (or timing out) fast would otherwise be hit at full
+  // concurrency rate (2 in flight per instance, ~40/s at 50ms responses)
+  // for every new event. After a failure the instance pauses with
+  // exponential backoff + jitter (Retry-After honored as a floor); queued
+  // events wait in the bounded queue instead of hammering, other
+  // instances are unaffected, and a success resets the backoff.
+  const cooldowns=new Map();let cooldownTimer=null;
   let active=0;
   const bump=(map,key,delta)=>{const value=(map.get(key)||0)+delta;if(value<=0)map.delete(key);else map.set(key,value)};
   const count=(event,outcome)=>counts.set(event+':'+outcome,(counts.get(event+':'+outcome)||0)+1);
@@ -310,10 +322,16 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
           full={...stored,...eventFields}}
       }
       const delivered=await deliverWebhook({config,event,instance_id:instanceId,company_id:config.company_id,message:full,fetchImpl,timeoutMs});
+      if(delivered)cooldowns.delete(String(instanceId));
       count(event,delivered?'delivered':'skipped');
       return delivered;
     }catch(e){
       count(event,'failed');
+      const prior=cooldowns.get(String(instanceId))?.failures||0;
+      const failures=prior+1;
+      const waitMs=backoffMs(failures,{baseMs:backoffBaseMs,capMs:backoffCapMs,retryAfterMs:e?.retryAfterMs??null,random});
+      cooldowns.set(String(instanceId),{failures,until:now()+waitMs});
+      count(event,'backoff');
       // Forget the coalescing rank so a duplicate ack can retry delivery.
       if(statusKey&&statusSeen.get(statusKey)?.rank===rank)statusSeen.delete(statusKey);
       log('Messaging webhook delivery failed',String(instanceId),event,e?.code||e?.name||'error');
@@ -322,10 +340,22 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
   }
   const pump=()=>{
     while(active<maxConcurrent&&queue.length){
-      // First queued job whose instance is under its own cap; instances at
-      // their cap are skipped, never blocking other companies behind them.
-      const index=queue.findIndex(job=>(activeByInstance.get(String(job.instanceId))||0)<maxConcurrentPerInstance);
-      if(index<0)return;
+      // First queued job whose instance is under its own cap and not in
+      // failure cooldown; instances at their cap or cooling down are
+      // skipped, never blocking other companies behind them.
+      const time=now();
+      const index=queue.findIndex(job=>(activeByInstance.get(String(job.instanceId))||0)<maxConcurrentPerInstance
+        &&(cooldowns.get(String(job.instanceId))?.until??0)<=time);
+      if(index<0){
+        // Everything queued is cooling down: wake up when the first
+        // cooldown expires instead of polling.
+        const next=Math.min(...queue.map(job=>cooldowns.get(String(job.instanceId))?.until??Infinity));
+        if(Number.isFinite(next)&&!cooldownTimer){
+          cooldownTimer=setTimeout(()=>{cooldownTimer=null;pump()},Math.max(1,next-time));
+          cooldownTimer.unref?.();
+        }
+        return;
+      }
       const [job]=queue.splice(index,1);
       bump(queuedByInstance,String(job.instanceId),-1);
       active++;bump(activeByInstance,String(job.instanceId),1);

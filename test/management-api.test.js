@@ -17,7 +17,7 @@ const config=[
 function fixture(){
  const companies=new Map([['1',{id:'1',name:'Empresa A'}],['2',{id:'2',name:'Empresa B'}]]);
  const bots=new Map([['10',{id:'10',company_id:'1',name:'Bot A',local_runtime:true,allowed:true,enabled:true,desired_running:true}],['20',{id:'20',company_id:'2',name:'Bot B',local_runtime:true,allowed:true,enabled:true,desired_running:true}],['99',{id:'99',company_id:'1',name:'Externo',local_runtime:false}]]);
- const accounts=new Map(),audit=[],actions=[],settings={id:'10',prompt:'original',ai_enabled:false,conversation_settings:{}};
+ const accounts=new Map(),audit=[],actions=[],scans=[],settings={id:'10',prompt:'original',ai_enabled:false,conversation_settings:{}};
  const get=(map,id,scope)=>{const v=map.get(id);return v&&(scope===null||(v.company_id??v.id)===scope)?v:null};
  const scoped=(map,scope,after,limit)=>[...map.values()].filter(x=>(scope===null||(x.company_id??x.id)===scope)&&BigInt(x.id)>BigInt(after)).slice(0,limit);
  const store={
@@ -37,8 +37,8 @@ function fixture(){
   patchAccount(id,scope,previous,v){const a=accounts.get(previous);if(!a)throw missing();Object.assign(a,v);return a},
   audit:(...v)=>audit.push(v)
  };
- const runtime={ready:()=>true,view:id=>({status:id==='10'?'pairing':'connected',qr:id==='10'?'PRIVATE-QR':null,configured:true,ai_secret:'NEVER-RETURN',prompt:'private prompt',documentAnalysisEnabled:true}),action:async(...v)=>actions.push(v)};
- return {store,runtime,companies,bots,accounts,audit,actions};
+ const runtime={ready:()=>true,resumePendingForBot:async(id,opts)=>{scans.push([id,opts]);return{status:'ok',scanned:2,queued:1}},view:id=>({status:id==='10'?'pairing':'connected',qr:id==='10'?'PRIVATE-QR':null,configured:true,ai_secret:'NEVER-RETURN',prompt:'private prompt',documentAnalysisEnabled:true}),action:async(...v)=>actions.push(v)};
+ return {store,runtime,companies,bots,accounts,audit,actions,scans,settings};
 }
 async function system(t,options={}){
  const f=fixture(),env={SAAS_ADMIN_ENABLED:'true',SAAS_MANAGEMENT_API_KEYS:JSON.stringify(config),...options.env};
@@ -199,7 +199,7 @@ test('messaging keys get a higher bounded quota and concurrency, admin-only keys
  // short Retry-After (a slot frees when a request finishes, not in 60s).
  const held=Array.from({length:8},()=>limiter.acquire(crm));
  assert.equal(held[0].rateLimit.limit,600);
- assert.equal(throws429(()=>limiter.acquire(crm)).retryAfter,1);
+ assert.ok([1,2,3].includes(throws429(()=>limiter.acquire(crm)).retryAfter)); // concurrency: 1-3s jitter
  held.pop().release();
  limiter.acquire(crm).release();
  for(const slot of held)slot.release();
@@ -215,7 +215,7 @@ test('messaging keys get a higher bounded quota and concurrency, admin-only keys
  for(const key of [admin,webhooksOnly]){
   const slots=[limiter.acquire(key),limiter.acquire(key)];
   assert.equal(slots[0].rateLimit.limit,120);
-  assert.equal(throws429(()=>limiter.acquire(key)).retryAfter,1);
+  assert.ok([1,2,3].includes(throws429(()=>limiter.acquire(key)).retryAfter));
   for(const slot of slots)slot.release();
   for(let i=2;i<120;i++)limiter.acquire(key).release();
   assert.equal(throws429(()=>limiter.acquire(key)).rateLimit.remaining,0);
@@ -226,12 +226,12 @@ test('global and authentication concurrency stay bounded above the per-key messa
  const key=id=>({id,source:'panel',scopes:new Set(['messages:read'])});
  const held=[...Array.from({length:8},()=>limiter.acquire(key('crm-a'))),...Array.from({length:8},()=>limiter.acquire(key('crm-b')))];
  assert.equal(held.length,managementRateLimits.globalConcurrent);
- assert.throws(()=>limiter.acquire(key('crm-c')),e=>e.status===429&&e.retryAfter===1);
+ assert.throws(()=>limiter.acquire(key('crm-c')),e=>e.status===429&&e.retryAfter>=1&&e.retryAfter<=3);
  held.pop().release();
  limiter.acquire(key('crm-c')).release();
  for(const slot of held)slot.release();
  const auth=Array.from({length:managementRateLimits.authConcurrent},()=>limiter.acquireAuth());
- assert.throws(()=>limiter.acquireAuth(),e=>e.status===429&&e.retryAfter===1);
+ assert.throws(()=>limiter.acquireAuth(),e=>e.status===429&&e.retryAfter>=1&&e.retryAfter<=3);
  auth.pop()();
  limiter.acquireAuth()();
  for(const release of auth)release();
@@ -287,7 +287,7 @@ test('company-scoped keys share quota and concurrency; other companies keep prog
  // Concurrency: company 1 fills its shared 8 slots across two keys (each
  // key alone is under its own cap); company 2 still acquires.
  const held=[...Array.from({length:4},()=>limiter.acquire(a1)),...Array.from({length:4},()=>limiter.acquire(a2))];
- assert.equal(throws429(()=>limiter.acquire(a2)).retryAfter,1);
+ assert.ok([1,2,3].includes(throws429(()=>limiter.acquire(a2)).retryAfter));
  const other=limiter.acquire(b1);other.release();
  for(const slot of held)slot.release();
  // Minute quota: 600 shared across company 1 keys, company 2 unaffected,
@@ -300,4 +300,23 @@ test('company-scoped keys share quota and concurrency; other companies keep prog
  // Global keys (no company) are not bound by any company bucket.
  const global={id:'root',source:'environment',company_id:null,scopes:new Set(['messages:read'])};
  assert.equal(limiter.acquire(global).rateLimit.remaining,599);
+});
+
+test('settings re-sync with ai_enabled:true does not rescan pending; only the transition does',async t=>{
+ const f=await system(t);
+ // false -> true: one bounded scan, reported additively.
+ const on=await f.call(base+'/bots/10/settings',{method:'PATCH',body:{ai_enabled:true}});
+ assert.equal(on.status,200);
+ assert.deepEqual(on.body.data.pending_replies,{status:'ok',scanned:2,queued:1});
+ assert.equal(f.scans.length,1);
+ // Area/settings re-sync while already on: no new scan (and no clearing
+ // of manual pauses), response shape unchanged without pending_replies.
+ const sync=await f.call(base+'/bots/10/settings',{method:'PATCH',body:{ai_enabled:true,conversation_settings:{routing_areas:['Bazar']}}});
+ assert.equal(sync.status,200);
+ assert.equal(sync.body.data.pending_replies,undefined);
+ assert.equal(f.scans.length,1);
+ // Turning off and on again is a new transition: scans again.
+ await f.call(base+'/bots/10/settings',{method:'PATCH',body:{ai_enabled:false}});
+ await f.call(base+'/bots/10/settings',{method:'PATCH',body:{ai_enabled:true}});
+ assert.equal(f.scans.length,2);
 });

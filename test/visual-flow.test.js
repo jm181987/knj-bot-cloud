@@ -108,7 +108,7 @@ test('live WhatsApp text executes the published graph once, records source and r
  const bot=createMultiBot({db,key:'a'.repeat(64),load:async()=>({BufferJSON:{replacer:(k,v)=>v,reviver:(k,v)=>v},initAuthCreds:()=>({}),makeWASocket:()=>socket})});
  await bot.tick();ev.emit('connection.update',{connection:'open'});
  const send=(id,body)=>{const m={key:{remoteJid:'123@lid',id},message:{conversation:body}};ev.emit('messages.upsert',{type:'notify',messages:[m,m]})};
- const wait=async(id,status)=>{for(let n=0;n<80&&rows.get(id)?.status!==status;n++)await new Promise(setImmediate);assert.equal(rows.get(id)?.status,status)};
+ const wait=async(id,status)=>{for(let n=0;n<160&&rows.get(id)?.status!==status;n++)await new Promise(r=>setTimeout(r,25));assert.equal(rows.get(id)?.status,status)}; // sends are paced 1/s per instance
  send('flow1','precio');await wait('flow1','sent');assert.equal(rows.get('flow1').source,'flow');assert.equal(sent[0].m.text,'Asistente virtual:\n'+cfg.visual_flow.nodes[2].text);
  send('rule1','hola');await wait('rule1','sent');assert.equal(rows.get('rule1').source,'rule');
  manual=true;send('manual','precio');await wait('manual','manual');manual=false;

@@ -3,6 +3,7 @@ import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {vault} from './multibot.js';
 import {tenantTextReply} from './tenant-reply.js';
 import {flowStages} from './visual-flow.js';
+import {sleep} from './rate-guard.js';
 
 const error=(code,message)=>Object.assign(Error(message),{code});
 export const channelKinds=['telegram','webchat'];
@@ -27,19 +28,54 @@ export function telegramIncoming(update){
  if(!m||m.chat?.type!=='private'||m.from?.is_bot||!Number.isSafeInteger(m.chat.id)||m.chat.id<1||!Number.isSafeInteger(update.update_id)||update.update_id<0||!Number.isSafeInteger(m.message_id)||m.message_id<1||typeof m.text!=='string')return null;
  try{return {peer:String(m.chat.id),name:safeName([m.from?.first_name,m.from?.last_name].filter(Boolean).join(' '))||safeName(m.from?.username)||'Contacto de Telegram',external:'update:'+update.update_id,body:channelMessage(m.text)}}catch{return null}
 }
-export function createTelegramClient({request=fetch}={}){
- return async(token,method,body={})=>{
-  if(!telegramToken(token)||!['getMe','getWebhookInfo','setWebhook','sendMessage'].includes(method))throw error('CHANNEL_TELEGRAM_TOKEN','Token de Telegram inválido.');
-  let result;try{
+export function createTelegramClient({request=fetch,now=Date.now,wait=sleep,minIntervalMs=1100}={}){
+ // sendMessage pacing per bot-token+chat (Telegram: ~1 msg/s to the same
+ // chat). Jobs are claimed up to 4 at a time across bots/threads, so the
+ // same thread could otherwise receive bursts and collect 429s. A 429 is
+ // retried once after parameters.retry_after (rejected = not delivered,
+ // so no duplicate); network failures are never retried.
+ const lanes=new Map();
+ const call=async(token,method,body)=>{
+  let result;
+  try{
    const response=await request('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
-   if(!response.ok)throw error('CHANNEL_TELEGRAM_HTTP','Telegram rechazó la solicitud. Verifica el token, los permisos y la conexión.');
-   result=await response.json();
+   result=await response.json().catch(()=>null);
+   if(!response.ok){
+     const retryAfter=Number(result?.parameters?.retry_after);
+     throw Object.assign(error('CHANNEL_TELEGRAM_HTTP','Telegram rechazó la solicitud. Verifica el token, los permisos y la conexión.'),
+       {status:response.status,retryAfterMs:response.status===429&&Number.isFinite(retryAfter)&&retryAfter>0?Math.min(retryAfter*1000,65000):null});
+   }
   }catch(e){if(e.code==='CHANNEL_TELEGRAM_HTTP')throw e;throw error('CHANNEL_TELEGRAM_HTTP','No se pudo confirmar la conexión con Telegram.')}
   if(result?.ok!==true)throw error('CHANNEL_TELEGRAM_HTTP','Telegram rechazó la solicitud. Verifica el token y la conexión.');
   return result.result;
  };
+ return async(token,method,body={})=>{
+  if(!telegramToken(token)||!['getMe','getWebhookInfo','setWebhook','sendMessage'].includes(method))throw error('CHANNEL_TELEGRAM_TOKEN','Token de Telegram inválido.');
+  if(method!=='sendMessage')return call(token,method,body);
+  const laneKey=digest(token)+'|'+String(body.chat_id??'');
+  let lane=lanes.get(laneKey);
+  if(!lane){lane={tail:Promise.resolve(),lastAt:0,cooldownUntil:0,queued:0};lanes.set(laneKey,lane)}
+  if(lane.queued>=50)throw error('CHANNEL_TELEGRAM_HTTP','Demasiados mensajes en cola para este chat.');
+  lane.queued++;
+  const run=async()=>{
+   try{
+    for(let attempt=0;;attempt++){
+      const spacing=Math.max(lane.lastAt+minIntervalMs,lane.cooldownUntil)-now();
+      if(spacing>0)await wait(spacing);
+      lane.lastAt=now();
+      try{return await call(token,method,body)}
+      catch(e){
+        if(e.status===429&&e.retryAfterMs){lane.cooldownUntil=now()+e.retryAfterMs;if(attempt===0)continue}
+        throw e;
+      }
+    }
+   }finally{lane.queued--;if(!lane.queued&&lanes.get(laneKey)===lane)lanes.delete(laneKey)}
+  };
+  const task=lane.tail.then(run,run);
+  lane.tail=task.catch(()=>{});
+  return task;
+ };
 }
-
 export function createChannels({db,store=db.channels,studio,key,baseUrl='',telegram=createTelegramClient(),warn=console.warn}){
  const origin=channelBaseUrl(baseUrl),keyReady=/^[a-f0-9]{64}$/i.test(key||''),configuring=new Set();let active=0,ticking=false;
  const webhookUrl=k=>origin+'/channels/telegram/'+k;
