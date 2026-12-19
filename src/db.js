@@ -8,6 +8,7 @@ import {attachmentLimit,safeAttachmentName,inlineAttachmentMime} from './chat-at
 import {canonicalJid} from './identity.js';
 import {searchRuntimeMessages} from './chat-search.js';
 import {starredMessages,pinnedMessage,applyMessageMark} from './message-marks.js';
+import {databasePoolMax} from './pool-config.js';
 import pg from 'pg';
 const {Pool}=pg;
 async function mergeProfiles(c,alias,pn){
@@ -45,7 +46,7 @@ export function createDatabase(url=process.env.DATABASE_URL){
   if(!['verify-full','require'].includes(mode))throw new Error('Invalid DATABASE_TLS_MODE');
   const ca=process.env.DATABASE_CA_BASE64?Buffer.from(process.env.DATABASE_CA_BASE64,'base64').toString('utf8'):undefined;
   if(mode==='require')console.warn('Database TLS encryption enabled without certificate verification; use verify-full for production');
-  const pool=new Pool({connectionString:parsed.toString(),ssl:{rejectUnauthorized:mode==='verify-full',...(ca?{ca}:{})},max:4,connectionTimeoutMillis:5000,idleTimeoutMillis:30000,statement_timeout:10000});
+  const pool=new Pool({connectionString:parsed.toString(),ssl:{rejectUnauthorized:mode==='verify-full',...(ca?{ca}:{})},max:databasePoolMax(),connectionTimeoutMillis:5000,idleTimeoutMillis:30000,statement_timeout:10000});
   pool.on('error',()=>console.error('Database idle connection error'));
   return {
     ...bookingStore(pool),channels:createChannelStore(pool),

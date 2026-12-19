@@ -279,3 +279,25 @@ test('activity-log insert does not hold the rate-limit slot; counts include 429 
   'reader|GET|/companies|200':2
  });
 });
+test('company-scoped keys share quota and concurrency; other companies keep progressing',()=>{
+ const limiter=createManagementRateLimiter(()=>1700000000000);
+ const messaging=(id,company_id)=>({id,source:'panel',company_id,scopes:new Set(['messages:read','messages:write'])});
+ const a1=messaging('a1','1'),a2=messaging('a2','1'),b1=messaging('b1','2');
+ const throws429=fn=>{try{fn()}catch(e){assert.equal(e.status,429);return e}assert.fail('expected 429')};
+ // Concurrency: company 1 fills its shared 8 slots across two keys (each
+ // key alone is under its own cap); company 2 still acquires.
+ const held=[...Array.from({length:4},()=>limiter.acquire(a1)),...Array.from({length:4},()=>limiter.acquire(a2))];
+ assert.equal(throws429(()=>limiter.acquire(a2)).retryAfter,1);
+ const other=limiter.acquire(b1);other.release();
+ for(const slot of held)slot.release();
+ // Minute quota: 600 shared across company 1 keys, company 2 unaffected,
+ // and company 1 standard-tier keys keep their separate 120 bucket.
+ for(let i=0;i<296;i++){limiter.acquire(a1).release();limiter.acquire(a2).release()} // +8 from the concurrency phase = 600
+ assert.equal(throws429(()=>limiter.acquire(a1)).rateLimit.remaining,0);
+ assert.equal(limiter.acquire(b1).rateLimit.remaining,598); // 1 from the concurrency phase + this one
+ const standard={id:'a-admin',source:'panel',company_id:'1',scopes:new Set(['companies:read'])};
+ assert.equal(limiter.acquire(standard).rateLimit.limit,120);
+ // Global keys (no company) are not bound by any company bucket.
+ const global={id:'root',source:'environment',company_id:null,scopes:new Set(['messages:read'])};
+ assert.equal(limiter.acquire(global).rateLimit.remaining,599);
+});

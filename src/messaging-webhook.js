@@ -187,6 +187,12 @@ export async function deliverWebhook({config,event,instance_id,company_id,messag
 //   drops message.status first (receivers reconcile via the read endpoints,
 //   as documented for lost deliveries), never message.received/sent if a
 //   queued status can be evicted instead.
+// - Multi-company fairness/isolation: config cache, status coalescing,
+//   concurrency and queue caps are all keyed per instance, and each
+//   instance may hold only part of the global delivery slots/queue, so one
+//   company's slow or noisy webhook cannot starve or evict another
+//   company's events. The scheduler skips instances at their cap instead
+//   of blocking behind them (no head-of-line blocking).
 // - The webhook config is cached per instance for configTtlMs (default 2s),
 //   so a burst does not cost one DB lookup per event; a config change
 //   (URL/secret/enabled/events) applies to events within that window.
@@ -194,9 +200,11 @@ export async function deliverWebhook({config,event,instance_id,company_id,messag
 //   excess can be attributed (delivered/failed/coalesced/dropped/skipped)
 //   without logging every delivery.
 const statusRank=Object.freeze({error:0,pending:1,sent:2,delivered:3,read:4,played:5});
-export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutMs=10000,log=console.warn,now=Date.now,configTtlMs=2000,maxConcurrent=8,maxQueue=200,statsIntervalMs=60000}={}){
+export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutMs=10000,log=console.warn,now=Date.now,configTtlMs=2000,maxConcurrent=8,maxQueue=200,maxConcurrentPerInstance=2,maxQueuePerInstance=50,statsIntervalMs=60000}={}){
   const counts=new Map(),configCache=new Map(),statusSeen=new Map(),queue=[];
+  const activeByInstance=new Map(),queuedByInstance=new Map();
   let active=0;
+  const bump=(map,key,delta)=>{const value=(map.get(key)||0)+delta;if(value<=0)map.delete(key);else map.set(key,value)};
   const count=(event,outcome)=>counts.set(event+':'+outcome,(counts.get(event+':'+outcome)||0)+1);
   const stats=()=>Object.fromEntries(counts);
   if(statsIntervalMs>0){
@@ -236,8 +244,14 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
   }
   const pump=()=>{
     while(active<maxConcurrent&&queue.length){
-      const job=queue.shift();active++;
-      run(job).then(job.resolve,job.resolve).finally(()=>{active--;pump()});
+      // First queued job whose instance is under its own cap; instances at
+      // their cap are skipped, never blocking other companies behind them.
+      const index=queue.findIndex(job=>(activeByInstance.get(String(job.instanceId))||0)<maxConcurrentPerInstance);
+      if(index<0)return;
+      const [job]=queue.splice(index,1);
+      bump(queuedByInstance,String(job.instanceId),-1);
+      active++;bump(activeByInstance,String(job.instanceId),1);
+      run(job).then(job.resolve,job.resolve).finally(()=>{active--;bump(activeByInstance,String(job.instanceId),-1);pump()});
     }
   };
   return {
@@ -254,20 +268,32 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
       }
       return new Promise(resolve=>{
         const job={instanceId,event,message,statusKey,rank,resolve};
-        if(active>=maxConcurrent&&queue.length>=maxQueue){
-          // Overflow: status events are the expendable ones.
-          const evict=event==='message.status'?-1:queue.findIndex(j=>j.event==='message.status');
+        const instanceQueued=queuedByInstance.get(String(instanceId))||0;
+        const instanceFull=instanceQueued>=maxQueuePerInstance;
+        const globalFull=queue.length>=maxQueue;
+        if(instanceFull||globalFull){
+          // Overflow: status events are the expendable ones. Prefer
+          // evicting this instance's own queued status; another instance's
+          // status is evicted only when the global queue is full, and a
+          // received/sent event is dropped rather than evicting another
+          // company's received/sent.
+          let evict=-1;
+          if(event!=='message.status'){
+            evict=queue.findIndex(j=>j.event==='message.status'&&String(j.instanceId)===String(instanceId));
+            if(evict<0&&globalFull)evict=queue.findIndex(j=>j.event==='message.status');
+          }
           if(evict<0){
             count(event,'dropped');
             if(statusKey&&statusSeen.get(statusKey)?.rank===rank)statusSeen.delete(statusKey);
             resolve(false);return;
           }
           const [dropped]=queue.splice(evict,1);
+          bump(queuedByInstance,String(dropped.instanceId),-1);
           count(dropped.event,'dropped');
           if(dropped.statusKey&&statusSeen.get(dropped.statusKey)?.rank===dropped.rank)statusSeen.delete(dropped.statusKey);
           dropped.resolve(false);
         }
-        queue.push(job);pump();
+        queue.push(job);bump(queuedByInstance,String(instanceId),1);pump();
       });
     }
   };

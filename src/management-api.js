@@ -18,9 +18,18 @@ const unavailable=()=>new ManagementError(503,'unavailable','Servicio temporalme
 // but still bounded quota; keys without it (admin/auth only) stay strict.
 // Concurrency is capped per key and per process either way, and scopes and
 // authentication are unchanged: a messaging key gains throughput, not access.
+//
+// Multi-company fairness: a company-scoped key also shares its tier's
+// per-minute quota and a company concurrency cap with every other key of
+// the same company, so issuing more keys cannot multiply one company's
+// throughput or starve other companies out of the process-wide slots.
+// Single-key behavior is unchanged (the company bucket equals the key
+// bucket). Global keys (company_id null, platform admin) have no company
+// bucket; they remain bounded per key and per process.
 export const managementRateLimits=Object.freeze({
   standard:Object.freeze({perMinute:120,concurrent:2}),
   messaging:Object.freeze({perMinute:600,concurrent:8}),
+  companyConcurrent:8,
   globalConcurrent:16,
   // Authentication runs before the key (and its tier) is known, so its gate
   // must not pre-empt the per-key concurrency above; it stays bounded to
@@ -34,8 +43,9 @@ const limited=(retryAfter=60,rateLimit=null)=>{
   return error;
 };
 export function createManagementRateLimiter(now=Date.now){
-  const usage=new Map();let active=0,authActive=0;
-  const tierFor=key=>key.scopes.has('messages:read')||key.scopes.has('messages:write')?managementRateLimits.messaging:managementRateLimits.standard;
+  const usage=new Map(),companies=new Map();let active=0,authActive=0;
+  const tierNameFor=key=>key.scopes.has('messages:read')||key.scopes.has('messages:write')?'messaging':'standard';
+  const windowFor=(bucket,time)=>{if(time-bucket.start>=60000){bucket.start=time;bucket.count=0}return bucket};
   return {
     acquireAuth(){
       if(authActive>=managementRateLimits.authConcurrent)throw limited(1);
@@ -43,19 +53,30 @@ export function createManagementRateLimiter(now=Date.now){
       return ()=>{authActive--};
     },
     acquire(key){
-      const time=now(),id=key.source+':'+key.id,tier=tierFor(key);
+      const time=now(),id=key.source+':'+key.id,tierName=tierNameFor(key),tier=managementRateLimits[tierName];
       if(usage.size>128)for(const [k,v] of usage)if(v.active===0&&time-v.start>=60000)usage.delete(k);
-      const current=usage.get(id)||{start:time,count:0,active:0};
-      if(time-current.start>=60000){current.start=time;current.count=0}
-      const rateLimit={limit:tier.perMinute,remaining:Math.max(0,tier.perMinute-current.count),reset:Math.ceil((current.start+60000)/1000)};
+      if(companies.size>128)for(const [k,v] of companies)if(v.active===0&&time-v.messaging.start>=60000&&time-v.standard.start>=60000)companies.delete(k);
+      const current=windowFor(usage.get(id)||{start:time,count:0,active:0},time);
+      // Company bucket: shared per-minute quota per tier plus a shared
+      // concurrency cap across all of the company's keys (see above).
+      let company=null,companyWindow=null;
+      if(key.company_id!=null){
+        company=companies.get(String(key.company_id))||{active:0,messaging:{start:time,count:0},standard:{start:time,count:0}};
+        companyWindow=windowFor(company[tierName],time);
+      }
+      const binding=companyWindow&&companyWindow.count>current.count?companyWindow:current;
+      const rateLimit={limit:tier.perMinute,remaining:Math.max(0,tier.perMinute-binding.count),reset:Math.ceil((binding.start+60000)/1000)};
       // Minute quota exhausted: Retry-After is the real time left in the
       // fixed window. Concurrency exhausted: a slot frees as soon as an
       // in-flight request finishes, so ask for a short retry instead of 60s.
       if(current.count>=tier.perMinute)throw limited((current.start+60000-time)/1000,rateLimit);
-      if(current.active>=tier.concurrent||active>=managementRateLimits.globalConcurrent)throw limited(1,rateLimit);
+      if(companyWindow&&companyWindow.count>=tier.perMinute)throw limited((companyWindow.start+60000-time)/1000,rateLimit);
+      if(current.active>=tier.concurrent||(company&&company.active>=managementRateLimits.companyConcurrent)||active>=managementRateLimits.globalConcurrent)throw limited(1,rateLimit);
       current.count++;current.active++;active++;usage.set(id,current);
-      rateLimit.remaining=tier.perMinute-current.count;
-      return {rateLimit,release:()=>{current.active--;active--}};
+      if(company){companyWindow.count++;company.active++;companies.set(String(key.company_id),company)}
+      rateLimit.remaining=tier.perMinute-Math.max(current.count,companyWindow?.count??0);
+      let released=false;
+      return {rateLimit,release:()=>{if(released)return;released=true;current.active--;active--;if(company)company.active--}};
     }
   };
 }
@@ -375,8 +396,13 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       // concurrent slots during a DB round-trip manufactures concurrency
       // 429s (Retry-After: 1), which a syncing CRM retries immediately.
       const acquiredSlot=!!release;release?.();release=undefined;
-      const countKey=(authenticated?.id??'unauthenticated')+'|'+(['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER')+'|'+managementRoute(path)+'|'+res.statusCode;
-      if(counts.size<512||counts.has(countKey))counts.set(countKey,(counts.get(countKey)||0)+1);
+      const methodLabel=['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER';
+      let countKey=(authenticated?.id??'unauthenticated')+'|'+methodLabel+'|'+managementRoute(path)+'|'+res.statusCode;
+      // Bounded cardinality with many companies/keys: combinations past the
+      // cap aggregate under 'other' (method/route/status stay exact) instead
+      // of being silently uncounted.
+      if(counts.size>=512&&!counts.has(countKey))countKey='other|'+methodLabel+'|'+managementRoute(path)+'|'+res.statusCode;
+      counts.set(countKey,(counts.get(countKey)||0)+1);
       try{
         if(authenticated&&keyStore&&acquiredSlot)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,method:['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
       }catch{console.warn('Management API activity logging failed')}
