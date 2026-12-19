@@ -291,11 +291,45 @@ historial GET sin duplicar: al actualizar por `id`, un `origin` conocido
 envío del bot puede llegar como `unknown` justo antes que su
 `message.sent` definitivo con el mismo `id`). Una respuesta de voz de la IA
 llega como `type:"audio"` con el texto en `body`. Todo payload webhook trae
-siempre `direction` (`in`/`out`), `from_me`, `origin`, `sender_type` y, cuando se detecta un sector, `routing:{area,confidence}` para que Zarko asigne el responsable del área con confianza >=65%: en `message.sent` manda el sector que la respuesta del bot nombra, nunca un área genérica por keywords del entrante (precio → Ventas solo si la respuesta no nombra sector; ej. una TV → `{"area":"Electrónicos","confidence":0.92}`). **El bot solo deriva a áreas activas creadas por el usuario en esa empresa** (ver `routing_areas` abajo): un sector que no está en la lista activa de ese bot (ej. «cosméticos» si nunca se creó) no genera `routing` ni se nombra al cliente — la respuesta confirma la derivación genérica a nuestro equipo sin nombrar sector; también
+siempre `direction` (`in`/`out`), `from_me`, `origin`, `sender_type` y, cuando se detecta un sector o un pedido de humano, `routing` para que Zarko asigne con confianza >=65% (ver «Señal `routing`» abajo); también
 `sender_name`; en un `message.status` cuya fila aún no está guardada,
 `body`/`type`/`created_at`/`contact_name` pueden ser `null` y el origen
 `unknown`, nunca campos ausentes.
 
+
+### Señal `routing`: área, pedido explícito y humano
+
+`message.received` y el `message.sent` del bot traen `routing` (o `null`)
+con una de estas formas exactas:
+
+- Área: `{"area":"Bazar","confidence":0.95}` (con `agent_name`/`agent_id`
+  solo si el CRM los informó, ver abajo). `area` es un **hint que el CRM
+  valida** contra las áreas activas creadas por el usuario para esa
+  empresa: si la lista sincronizada está vacía/vieja el hint viaja igual
+  y el CRM asigna si el área existe y está activa; si no existe (ej.
+  «cosméticos» en una empresa que nunca la creó) el CRM la rechaza y el
+  bot **nunca la nombra al cliente** (confirma la derivación genérica a
+  nuestro equipo).
+- Humano: `{"human":true,"confidence":0.95}` **sin `area`**, cuando el
+  cliente pide hablar con una persona/humano/asesor («quiero hablar con
+  una persona») o pessoa/atendente («quero falar com um atendente»). El
+  CRM debe asignar una persona y pausar la IA; la respuesta del bot
+  confirma la derivación genérica a nuestro equipo sin nombrar sector ni
+  agente.
+
+Precedencia de detección (entrante y respuesta): 1) pedido explícito del
+cliente es/pt — «quiero que me transfieran a Bazar», «transferime/pasame/
+derivame a Bazar», «quiero hablar con Bazar», «me transfiram para o
+bazar», «me passa para o bazar», «quero falar com o bazar» — o pedido de
+humano; 2) sector que la respuesta del bot nombra; 3) área activa válida
+nombrada directamente («precio en Bazar» gana sobre precio → Ventas);
+4) `keywords` sincronizadas por área (ver `routing_areas`); 5) léxicos de
+producto conocidos (una olla → Bazar, un labial → Cosméticos/Perfumería
+según el área creada, una TV → `{"area":"Electrónicos","confidence":0.92}`)
+y sectores genéricos (precio → Ventas) solo si nada de lo anterior
+aplica. Tras reactivar la IA (manual o a los 10 min) la misma detección
+corre sobre el mensaje pendiente/siguiente: puede transferir a la misma
+o a otra área válida, o emitir la señal humana.
 
 ### Agente responsable en la derivación (`routing.agent_name`/`agent_id`)
 
@@ -314,7 +348,7 @@ curl -sS -X PATCH "$BASE/bots/456/settings" \
   -d '{"conversation_settings":{"routing_agents":[{"area":"Bazar","agent_name":"Ana","agent_id":"42"}]}}'
 ```
 
-- `routing_agents`: lista de `{area, agent_name, agent_id?}` (máx. 50,
+- `routing_agents`: lista de `{area, agent_name, agent_id?, keywords?}` (máx. 50,
   un responsable por área; si se repite un área vale la primera). El
   matching de área es insensible a mayúsculas y acentos
   (`electronicos` = `Electrónicos`).
@@ -341,21 +375,28 @@ curl -sS -X PATCH "$BASE/bots/456/settings" \
 ```
 
 - `routing_areas`: lista (máx. 50) de nombres exactos o de
-  `{area, active?}`/`{name, enabled?}`; las entradas con
-  `active:false`/`enabled:false` se descartan. Re-sincronizar sin un
-  área (desactivada/borrada en el CRM) o con `[]` la saca del bot.
-  La lista es por bot/empresa: las áreas de una empresa nunca se mezclan
-  con las de otra.
+  `{area, active?, keywords?}`/`{name, enabled?, keywords?}`; las
+  entradas con `active:false`/`enabled:false` se descartan.
+  Re-sincronizar sin un área (desactivada/borrada en el CRM) o con `[]`
+  la saca del bot. La lista es por bot/empresa: las áreas de una empresa
+  nunca se mezclan con las de otra. `keywords` (máx. 30 por área, también
+  admitidas en `routing_agents`) mapea productos/términos de esa empresa
+  a su área: `{"area":"Bazar","keywords":["yerba mate"]}` rutea «¿tienen
+  yerba mate?» a Bazar con confianza 0.9, solo si Bazar está en la lista
+  activa.
 - Si `routing_areas` nunca se sincronizó, las áreas informadas en
-  `routing_agents` son la lista válida. Sin ninguna lista cargada, el
-  bot no deriva a ningún sector ni nombra ninguno.
+  `routing_agents` son la lista válida. Con la lista vacía/vieja el
+  `routing.area` viaja igual como hint y el CRM valida (asigna solo si
+  el área existe y está activa en esa empresa); el bot no nombra al
+  cliente ningún sector fuera de la lista sincronizada.
 - Si el tema detectado no corresponde a un área activa (ej. cosméticos
-  en una empresa que no creó ese área), no se emite `routing` a esa área
-  y la respuesta al cliente no la nombra: confirma la derivación
-  genérica («Te derivo con nuestro equipo para que continúe tu
-  atención.») o pide una aclaración. Bazar/Electrónicos/Ventas/etc.
-  solo se usan si están en la lista activa recibida, con el nombre
-  exacto creado (matching insensible a mayúsculas/acentos).
+  en una empresa que no creó ese área), el hint viaja para que el CRM lo
+  rechace/encole con motivo y la respuesta al cliente no nombra esa
+  área: confirma la derivación genérica («Te derivo con nuestro equipo
+  para que continúe tu atención.») o pide una aclaración. Cuando el área
+  está en la lista activa se usa el nombre exacto creado (matching
+  insensible a mayúsculas/acentos, incluidas variantes es/pt como
+  Vendas/Eletrônicos/Perfumería si así se creó).
 
 Cabeceras: `X-KNJ-Event: message.received` y
 `X-KNJ-Signature: sha256=<HMAC_SHA256(secret, cuerpo_crudo)>` en hex.

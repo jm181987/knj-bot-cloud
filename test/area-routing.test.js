@@ -215,3 +215,135 @@ test('active areas of two companies/bots never mix', async () => {
   assert.deepEqual(b.routing,{area:'Cosméticos',confidence:0.95,agent_name:'Luis'});
   assert.match(b.answer,/Te derivo con Luis, de Cosméticos, que continúa tu atención\./);
 });
+
+test('explicit customer transfer request es/pt routes to the named valid area, beating generic keywords', async () => {
+  const {detectAreaRouting,detectCustomerTransferRequest,resolveReplyRouting,ensureAreaTransferReply} = await import('../src/area-routing.js');
+  const areas=['Bazar','Electrónicos','Ventas','Perfumería'];
+  for(const text of [
+    'quiero que me transfieran a Bazar',
+    'transferime a bazar por favor',
+    'pasame a Bazar, quiero el precio',
+    'derivame al sector de bazar',
+    'quiero hablar con Bazar',
+    'me transfiram para o bazar',
+    'me passa para o bazar por favor',
+    'quero falar com o bazar',
+    'podem me transferir para o setor de bazar',
+    'quero ser transferido para o bazar',
+  ])assert.deepEqual(detectAreaRouting(text,areas),{area:'Bazar',confidence:0.95},text);
+  // Exact CRM spelling for a multiword area; known sector hint when the
+  // synced list has not caught up (CRM validates, #48).
+  assert.deepEqual(detectAreaRouting('quiero hablar con atencion al cliente',['Atención al Cliente','Ventas']),
+    {area:'Atención al Cliente',confidence:0.95});
+  assert.deepEqual(detectAreaRouting('necesito hablar con soporte',areas),{area:'Soporte',confidence:0.95});
+  assert.deepEqual(detectAreaRouting('pasame a Bazar',[]),{area:'Bazar',confidence:0.95}); // stale/empty list: hint survives
+  // Not transfer requests: objects/money never become area hints.
+  assert.deepEqual(detectAreaRouting('pasame el precio',areas),{area:'Ventas',confidence:0.86});
+  assert.equal(detectCustomerTransferRequest('quiero transferir dinero a otra cuenta',areas),null);
+  assert.equal(detectAreaRouting('quiero transferir dinero a otra cuenta',areas),null);
+  // The customer's explicit area wins over a sector the bot named, and
+  // the reply names the CRM-informed agent+area only.
+  const agents=[{area:'Bazar',agent_name:'Ana',agent_id:'42'}];
+  const routing=resolveReplyRouting('Te derivo al sector de Ventas.','quiero que me transfieran a Bazar',agents,areas);
+  assert.deepEqual(routing,{area:'Bazar',confidence:0.95,agent_name:'Ana',agent_id:'42'});
+  assert.equal(ensureAreaTransferReply('Te derivo al sector de Ventas.',routing,areas),
+    'Te derivo con Ana, de Bazar, que continúa tu atención.');
+  // No agent informed for that area: sector confirmation, no invented name.
+  const noAgent=resolveReplyRouting('Claro.','pasame a Bazar',[{area:'Ventas',agent_name:'Marta'}],areas);
+  assert.deepEqual(noAgent,{area:'Bazar',confidence:0.95});
+  assert.match(ensureAreaTransferReply('Claro.',noAgent,areas),/Te derivo al sector de Bazar/);
+  assert.doesNotMatch(ensureAreaTransferReply('Claro.',noAgent,areas),/Marta/);
+});
+
+test('human request es/pt emits routing:{human:true,confidence:0.95} with no area, in received and sent payloads', async () => {
+  const {detectAreaRouting,resolveReplyRouting,ensureAreaTransferReply} = await import('../src/area-routing.js');
+  const areas=['Bazar','Electrónicos','Ventas'];
+  for(const text of [
+    'quiero hablar con una persona',
+    'quiero hablar con un humano',
+    'necesito hablar con un asesor',
+    'pasame con una persona',
+    'quiero hablar con Ana',
+    'que me atienda una persona',
+    'no quiero hablar con un bot',
+    'quero falar com uma pessoa',
+    'quero falar com um atendente',
+    'não quero falar com robô',
+  ])assert.deepEqual(detectAreaRouting(text,areas),{human:true,confidence:0.95},text);
+  // Webhook boundary preserves the human signal (and drops junk routing).
+  assert.deepEqual(normalizeWebhookMessage('message.received',{body:'quiero hablar con una persona',routing:{human:true,confidence:0.95}}).routing,
+    {human:true,confidence:0.95});
+  assert.deepEqual(normalizeWebhookMessage('message.sent',{body:'x',routing:{human:true,confidence:0.95}}).routing,
+    {human:true,confidence:0.95});
+  assert.equal(normalizeWebhookMessage('message.sent',{body:'x',routing:{human:'yes'}}).routing,undefined);
+  assert.equal(normalizeWebhookMessage('message.sent',{body:'x',routing:null}).routing,null);
+  // Bot reply carries the same signal and confirms a person/team
+  // continues, without naming a sector or an uninformed agent — even
+  // when the bot named an invented sector (Barão cosméticos).
+  const routing=resolveReplyRouting('Te derivo al sector de cosméticos.','quiero hablar con una persona',null,areas);
+  assert.deepEqual(routing,{human:true,confidence:0.95});
+  const answer=ensureAreaTransferReply('Te derivo al sector de cosméticos.',routing,areas);
+  assert.equal(answer,'Te derivo con nuestro equipo para que continúe tu atención.');
+  assert.doesNotMatch(answer,/cosméticos/i);
+  // An explicit area in the same breath is more specific than human.
+  assert.deepEqual(detectAreaRouting('quiero hablar con Bazar, una persona de ahí',areas),{area:'Bazar',confidence:0.95});
+});
+
+test('valid area named directly and product of another active area beat generic Ventas; synced keywords route', async () => {
+  const {detectAreaRouting,resolveReplyRouting,sanitizeRoutingAreas,sanitizeRoutingAgents} = await import('../src/area-routing.js');
+  const areas=['Bazar','Electrónicos','Ventas','Perfumería'];
+  // Area válida nombrada gana sobre precio -> Ventas.
+  assert.deepEqual(detectAreaRouting('quiero el precio en Bazar',areas),{area:'Bazar',confidence:0.9});
+  // Producto de otra área activa, sin que la IA nombre el sector.
+  assert.deepEqual(detectAreaRouting('quiero el precio de una olla',areas),{area:'Bazar',confidence:0.88});
+  assert.deepEqual(resolveReplyRouting('Claro, te confirmo el stock.','quiero una olla grande',null,areas),
+    {area:'Bazar',confidence:0.88});
+  assert.deepEqual(detectAreaRouting('quanto custa uma panela?',['Bazar','Vendas']),{area:'Bazar',confidence:0.88});
+  // Equivalent created area wins with its exact spelling (pt variants).
+  assert.deepEqual(detectAreaRouting('quiero un labial, ¿precio?',areas),{area:'Perfumería',confidence:0.88});
+  assert.deepEqual(detectAreaRouting('quanto custa uma televisão?',['Bazar','Eletrônicos','Vendas']),
+    {area:'Eletrônicos',confidence:0.92});
+  assert.deepEqual(detectAreaRouting('quiero una remera',['Indumentaria','Ventas']),{area:'Indumentaria',confidence:0.88});
+  // Keywords sincronizadas por el CRM (routing_areas / routing_agents).
+  assert.deepEqual(sanitizeRoutingAreas([{area:'Bazar',keywords:['yerba mate']},'Ventas']),
+    [{area:'Bazar',keywords:['yerba mate']},'Ventas']);
+  assert.deepEqual(sanitizeRoutingAgents([{area:'Bazar',agent_name:'Ana',keywords:['olla']}]),
+    [{area:'Bazar',agent_name:'Ana',keywords:['olla']}]);
+  assert.throws(()=>sanitizeRoutingAreas([{area:'Bazar',keywords:'yerba'}]));
+  assert.throws(()=>sanitizeRoutingAgents([{area:'Bazar',agent_name:'Ana',keywords:[42]}]));
+  assert.deepEqual(detectAreaRouting('¿tienen yerba mate? precio',
+    {routing_areas:[{area:'Bazar',keywords:['yerba mate']},'Ventas']}),{area:'Bazar',confidence:0.9});
+  assert.deepEqual(detectAreaRouting('¿tienen olla?',null,[{area:'Bazar',agent_name:'Ana',keywords:['olla']}]),
+    {area:'Bazar',confidence:0.9});
+  // Synced keyword for an area outside the valid list never routes there.
+  assert.deepEqual(detectAreaRouting('¿tienen yerba mate?',
+    {routing_areas:['Ventas'],routing_agents:[{area:'Bazar',agent_name:'Ana',keywords:['yerba mate']}]}),null);
+});
+
+test('explicit request to a nonexistent area (Barão cosméticos): hint for CRM, never named to the customer', async () => {
+  const {detectAreaRouting,resolveReplyRouting,ensureAreaTransferReply} = await import('../src/area-routing.js');
+  const areas=['Bazar','Electrónicos','Ventas']; // no Cosméticos created
+  assert.deepEqual(detectAreaRouting('quiero que me transfieran a Cosméticos',areas),{area:'Cosméticos',confidence:0.95});
+  assert.deepEqual(detectAreaRouting('me transfiram para cosméticos',areas),{area:'Cosméticos',confidence:0.95});
+  const routing=resolveReplyRouting('Claro.','quiero que me transfieran a Cosméticos',null,areas);
+  const answer=ensureAreaTransferReply('Claro.',routing,areas);
+  assert.doesNotMatch(answer,/cosméticos/i);
+  assert.match(answer,/Te derivo con nuestro equipo/);
+});
+
+test('reactivated AI can transfer to the same or another valid area (pending explicit/human request)', async () => {
+  const {tenantTextReply} = await import('../src/tenant-reply.js');
+  const db={tenantRules:async()=>[],runtimeReserve:async()=>true,tenantKnowledge:async()=>''};
+  const studio={view:()=>({enabled:true,hasKey:true}),replyFor:async()=>'Claro, sigo con tu consulta.'};
+  const cfg={prompt:'x',conversation_settings:{routing_areas:['Bazar','Electrónicos','Ventas'],
+    routing_agents:[{area:'Bazar',agent_name:'Ana',agent_id:'42'}]}};
+  // Pending message after reactivation asks for another area.
+  const other=await tenantTextReply({db,id:'7',cfg,body:'quiero que me transfieran a Bazar',studio});
+  assert.deepEqual(other.routing,{area:'Bazar',confidence:0.95,agent_name:'Ana',agent_id:'42'});
+  assert.match(other.answer,/Te derivo con Ana, de Bazar, que continúa tu atención\./);
+  // Pending message asks for a person: human signal, generic confirmation.
+  const human=await tenantTextReply({db,id:'7',cfg,body:'quiero hablar con una persona',studio});
+  assert.deepEqual(human.routing,{human:true,confidence:0.95});
+  assert.match(human.answer,/Te derivo con nuestro equipo/);
+  assert.doesNotMatch(human.answer,/Ana|Bazar/);
+});

@@ -12,8 +12,11 @@ export async function tenantTextReply({db,id,cfg,body,history=[],studio,kind='te
   // the routing_agents areas when no list was synced); with none loaded
   // the bot routes nowhere and names no sector.
   const agents=routingAgents??cfg.conversation_settings?.routing_agents??cfg.routing_agents??null;
-  const areas=activeRoutingAreas(routingAreas??cfg.conversation_settings??cfg,agents);
-  const routed=answer=>{const routing=resolveReplyRouting(answer,body,agents,areas);return {routing,answer:ensureAreaTransferReply(answer,routing,areas)}};
+  // Keep the raw source (entries may carry synced keywords) for routing;
+  // the plain name list gates what may be named to the customer.
+  const areaSource=routingAreas??cfg.conversation_settings??cfg;
+  const areas=activeRoutingAreas(areaSource,agents);
+  const routed=answer=>{const routing=resolveReplyRouting(answer,body,agents,areaSource);return {routing,answer:ensureAreaTransferReply(answer,routing,areas)}};
   if(cfg.visual_flow){const stage=contact&&cfg.visual_flow.nodes.some(n=>n.type==='condition'&&n.mode==='stage')?await db.visualFlowContactStage(id,contact):'nuevo';const flow=evaluateFlow(cfg.visual_flow,{body,stage});if(flow.answer){if(!await db.runtimeReserve(id))return {status:'quota'};return {status:'generated',source:'flow',...routed(flow.answer)}}}
   const rule=matchRule(await db.tenantRules(id),body);
   if(!rule&&(!studio?.view().enabled||!studio.view().hasKey))return {status:'gateway_disabled'};

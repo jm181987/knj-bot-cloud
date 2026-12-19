@@ -39,6 +39,23 @@ export function senderIdentityFields({direction,origin,contact_name,sender_name}
   return {direction:dir,origin:org,from_me:dir==='out',sender_type,
     sender_name:sender_type==='customer'?(contact_name||null):(typeof sender_name==='string'&&sender_name?sender_name:null)};
 }
+
+// Routing signal at the delivery boundary: {area,confidence,agent_name?,
+// agent_id?} for an area transfer, or {human:true,confidence} when the
+// customer asked for a person (no area: the CRM assigns a human and
+// pauses the AI). Anything else is dropped, never forwarded raw.
+function normalizeRouting(routing){
+  if(routing===null)return {routing:null};
+  if(!routing||typeof routing!=='object')return {};
+  const confidence=routing.confidence===null||routing.confidence===undefined?null:Number.isFinite(Number(routing.confidence))?Number(routing.confidence):null;
+  const human=routing.human===true?{human:true}:{};
+  if(typeof routing.area!=='string'||!routing.area.trim()){
+    return routing.human===true?{routing:{human:true,confidence}}:{};
+  }
+  return {routing:{area:routing.area.slice(0,60),confidence,...human,
+    ...(typeof routing.agent_name==='string'&&routing.agent_name.trim()?{agent_name:routing.agent_name.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,80)}:{}),
+    ...((typeof routing.agent_id==='string'&&routing.agent_id.trim())||Number.isSafeInteger(routing.agent_id)?{agent_id:String(routing.agent_id).trim().slice(0,64)}:{})}};
+}
 // Guarantee the full documented webhook shape at the delivery boundary, so
 // no emitter (or a message.status whose stored row is not found yet) can
 // send a payload without direction/origin/sender identity. Unknown values
@@ -47,10 +64,11 @@ export function normalizeWebhookMessage(event,message={}){
   const m=message&&typeof message==='object'?message:{};
   const direction=m.direction==='in'||m.direction==='out'?m.direction:(event==='message.received'?'in':'out');
   const identity=senderIdentityFields({...m,direction});
-  return {...m,
+  const {routing:_rawRouting,...rest}=m;
+  return {...rest,
     contact:m.contact??m.phone??null,phone:m.phone??null,jid:m.jid??null,lid:m.lid??null,
     contact_name:m.contact_name??null,...identity,
-    body:m.body??null,type:m.type??null,media:m.media??null,...(m.routing&&typeof m.routing==='object'&&typeof m.routing.area==='string'?{routing:{area:m.routing.area.slice(0,60),confidence:m.routing.confidence===null||m.routing.confidence===undefined?null:Number.isFinite(Number(m.routing.confidence))?Number(m.routing.confidence):null,...(typeof m.routing.agent_name==='string'&&m.routing.agent_name.trim()?{agent_name:m.routing.agent_name.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,80)}:{}),...((typeof m.routing.agent_id==='string'&&m.routing.agent_id.trim())||Number.isSafeInteger(m.routing.agent_id)?{agent_id:String(m.routing.agent_id).trim().slice(0,64)}:{})}}:{}),
+    body:m.body??null,type:m.type??null,media:m.media??null,...normalizeRouting(m.routing),
     status:m.status??(direction==='in'?'received':'sent'),created_at:m.created_at??null};
 }
 
