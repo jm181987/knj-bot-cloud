@@ -58,15 +58,29 @@ let widgetOpen=false,visitor='';
 const web=$('webchat-app');
 if(web){
  const form=$('webchat-form'),input=$('webchat-input'),send=$('webchat-send'),status=$('webchat-status'),log=$('webchat-log');let polling=false,sending=false,last='',pending=null;
+ const welcomeStatus=status.textContent;
+ function deliveryNotice(messages){
+  const latest=messages.at(-1);
+  if(!latest)return welcomeStatus;
+  if(latest.direction==='out')return '';
+  switch(latest.status){
+   case 'queued':case 'processing':return 'Mensaje recibido. Esperando respuesta.';
+   case 'manual':return 'Mensaje recibido. La conversación está en atención humana.';
+   case 'uncertain':return 'Mensaje recibido. No se pudo confirmar la respuesta automática.';
+   case 'sent':return '';
+   default:return 'Mensaje recibido. La respuesta automática no está disponible en este momento.';
+  }
+ }
+ let revision=0;
  const embedded=!!web.dataset.site,endpoint=location.pathname+(embedded?location.search:'');
  const options=()=>embedded?{credentials:'omit',headers:{'X-KNJ-Visitor':visitor}}:{credentials:'same-origin',headers:{}};
- const read=async()=>{if(polling||document.hidden||(embedded&&!widgetOpen))return;polling=true;try{const data=await responseData(await fetch(endpoint+(embedded?'&':'?')+'messages=1',{cache:'no-store',...options()}));const value=JSON.stringify(data.messages);if(last!==value){drawMessages(log,data.messages,true);last=value}}catch(e){if(!sending)status.textContent=e.message}finally{polling=false}};
+ const read=async()=>{if(polling||document.hidden||(embedded&&!widgetOpen))return;polling=true;const started=revision;try{const data=await responseData(await fetch(endpoint+(embedded?'&':'?')+'messages=1',{cache:'no-store',...options()}));if(started!==revision)return;const value=JSON.stringify(data.messages);if(!pending)status.textContent=deliveryNotice(data.messages);if(last!==value){drawMessages(log,data.messages,true);last=value}}catch(e){if(!sending&&!pending&&started===revision)status.textContent=e.message}finally{polling=false}};
  form.addEventListener('submit',async e=>{e.preventDefault();if(sending||!input.value.trim()||(embedded&&!visitor))return;
   const text=input.value.trim();if(!pending||pending.body!==text)pending={body:text,external:globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)};
   sending=true;send.disabled=true;input.disabled=true;status.textContent='Enviando…';
   try{
    await responseData(await fetch(endpoint,{...options(),method:'POST',headers:{...options().headers,'Content-Type':'application/json'},body:JSON.stringify({...pending,csrf:web.dataset.csrf})}));
-   input.value='';pending=null;status.textContent='Mensaje recibido. Esperando respuesta.';await read();
+   revision++;input.value='';pending=null;status.textContent='Mensaje recibido. Esperando respuesta.';await read();
   }catch(e){status.textContent=e.message}finally{sending=false;send.disabled=false;input.disabled=false;input.focus()}
  });
  input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();form.requestSubmit()}});
