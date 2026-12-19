@@ -101,6 +101,7 @@ Base: `https://TU-DOMINIO/api/v1/admin`. Cabecera: `Authorization: Bearer <TOKEN
 | GET /instances/{id}/messages/{message_id} | messages:read | Mensaje y estado |
 | GET /instances/{id}/conversations | messages:read | Conversaciones recientes |
 | GET /instances/{id}/conversations/{phone}/messages | messages:read | Historial de una conversación |
+| GET /instances/{id}/conversations/{phone}/profile-photo | messages:read | Foto de perfil de WhatsApp (preview, bytes jpeg/png/webp; 404 sin foto/privacidad). `phone` también acepta JID LID URL-encoded (`123456%40lid`). Cache interna 5 min/90 s negativo: el consumidor debe cachear y no pedirla en cada render/polling |
 | GET/PATCH /instances/{id}/conversations/{phone}/ai | messages:read/write o settings:read/write | Estado y pausa de IA por conversación (atención humana); reactivar atiende el mensaje pendiente |
 | POST /instances/{id}/conversations/{phone}/ai/resume | messages:write o settings:write | Reactivar IA + atender pendiente, idempotente (timer 10 min del CRM) |
 | GET/PUT/DELETE /instances/{id}/webhook | webhooks:read / webhooks:write | Webhook de mensajería firmado |

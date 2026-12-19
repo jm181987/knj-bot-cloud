@@ -254,6 +254,7 @@ export function managementRoute(path){
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+\/actions$/.test(tail))return '/instances/{id}/messages/{message_id}/actions';
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+$/.test(tail))return '/instances/{id}/messages/{message_id}';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/messages$/.test(tail))return '/instances/{id}/conversations/{phone}/messages';
+  if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/profile-photo$/.test(tail))return '/instances/{id}/conversations/{phone}/profile-photo';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/ai$/.test(tail))return '/instances/{id}/conversations/{phone}/ai';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/ai\/resume$/.test(tail))return '/instances/{id}/conversations/{phone}/ai/resume';
   return '/unknown';
@@ -570,6 +571,24 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         const {after,limit}=cursorPagination(query(url,['after','limit']));
         await limitBotDestination(id);
         return json(200,cursorPage(await store.listConversationMessages(id,scope,phoneToJid(phone),after,limit+1),limit));
+      }
+      if(resource==='instances'&&sub==='conversations'&&parts.length===5&&parts[4]==='profile-photo'){
+        // WhatsApp profile photo (preview) for CRM avatars. Bytes only,
+        // never the expiring WhatsApp CDN URL. Baileys returns no photo
+        // when the contact hides it (privacy) or has none: that is a 404,
+        // and the CRM falls back to initials. The runtime caches per
+        // session+contact (5 min positive / 90 s negative, bounded queue),
+        // so a CRM that also caches does not hammer WhatsApp.
+        method(req,res,['GET']);query(url);requireScope(key,'messages:read');
+        const segment=decodePart(extra);
+        const contactJid=/^\d{5,20}@lid$/.test(segment)?segment:phoneToJid(normalizePhone(segment));
+        await limitBotDestination(id);
+        if(typeof runtime.profilePhoto!=='function')throw unavailable();
+        let photo=null;
+        try{photo=await runtime.profilePhoto(id,contactJid,'preview')}catch{photo=null}
+        if(!photo||!Buffer.isBuffer(photo.content)||!['image/jpeg','image/png','image/webp'].includes(photo.mime))throw missing();
+        res.writeHead(200,{'Content-Type':photo.mime,'Content-Length':photo.content.length,'Content-Disposition':'inline','Content-Security-Policy':"default-src 'none'; sandbox",'Cross-Origin-Resource-Policy':'same-origin'});
+        res.end(photo.content);return true;
       }
       if(resource==='instances'&&sub==='conversations'&&parts.length===5&&parts[4]==='ai'){
         method(req,res,['GET','PATCH']);query(url);

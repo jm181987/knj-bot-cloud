@@ -1492,6 +1492,67 @@
         }
       }
     },
+    "/instances/{id}/conversations/{phone}/profile-photo": {
+      "get": {
+        "summary": "Foto de perfil de WhatsApp del contacto (preview, bytes de imagen)",
+        "description": "Permiso: messages:read. phone: dígitos con código de país, o JID LID (dígitos@lid, URL-encoded) para contactos conocidos solo por LID. Devuelve la imagen preview (jpeg/png/webp, máx. 256 KiB), nunca la URL CDN de WhatsApp. 404 si el contacto no tiene foto, la oculta por privacidad, no existe en la instancia o la instancia no está conectada. Cache interna por sesión+contacto (5 min / 90 s negativo): el consumidor debe cachear también y no pedirla en cada render/polling.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          },
+          {
+            "name": "phone",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^(\\+?[0-9]{8,15}|[0-9]{5,20}@lid)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Imagen de perfil",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/instances/{id}/conversations/{phone}/ai": {
       "get": {
         "summary": "Estado de IA de una conversación",
