@@ -2658,6 +2658,34 @@
               "null"
             ],
             "description": "Nombre de quien escribió: el del cliente en entrantes; null en bot/human/unknown. contact_name es SIEMPRE el cliente, también en salientes: no usarlo como remitente."
+          },
+          "routing": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Señal de transferencia/asignación (message.received y message.sent del bot), o null. Área: {area,confidence,agent_name?,agent_id?} — area es un hint que el CRM valida contra sus áreas activas creadas por el usuario para esa empresa (confianza >=0.65 asigna; un área no creada/inactiva se rechaza y nunca se nombra al cliente); agent_name/agent_id solo si el CRM los informó vía routing_agents. Humano: {human:true,confidence:0.95} sin area cuando el cliente pide hablar con una persona/humano/asesor (es) o pessoa/atendente (pt): el CRM asigna una persona y pausa la IA. El pedido explícito del cliente (transferime/pasame a <área>, me transfiram para o <área>, quiero hablar con <área>) manda sobre keywords genéricas.",
+            "properties": {
+              "area": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "human": {
+                "type": "boolean"
+              },
+              "agent_name": {
+                "type": "string"
+              },
+              "agent_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         }
       },
@@ -2812,6 +2840,34 @@
               "null"
             ],
             "description": "Nombre de quien escribió: el del cliente en entrantes; null en bot/human/unknown. contact_name es SIEMPRE el cliente, también en salientes: no usarlo como remitente."
+          },
+          "routing": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Señal de transferencia/asignación (message.received y message.sent del bot), o null. Área: {area,confidence,agent_name?,agent_id?} — area es un hint que el CRM valida contra sus áreas activas creadas por el usuario para esa empresa (confianza >=0.65 asigna; un área no creada/inactiva se rechaza y nunca se nombra al cliente); agent_name/agent_id solo si el CRM los informó vía routing_agents. Humano: {human:true,confidence:0.95} sin area cuando el cliente pide hablar con una persona/humano/asesor (es) o pessoa/atendente (pt): el CRM asigna una persona y pausa la IA. El pedido explícito del cliente (transferime/pasame a <área>, me transfiram para o <área>, quiero hablar con <área>) manda sobre keywords genéricas.",
+            "properties": {
+              "area": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "human": {
+                "type": "boolean"
+              },
+              "agent_name": {
+                "type": "string"
+              },
+              "agent_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         }
       },
@@ -3212,6 +3268,34 @@
               "null"
             ],
             "description": "Nombre de quien escribió: el del cliente en entrantes; null en bot/human/unknown. contact_name es SIEMPRE el cliente, también en salientes: no usarlo como remitente."
+          },
+          "routing": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Señal de transferencia/asignación (message.received y message.sent del bot), o null. Área: {area,confidence,agent_name?,agent_id?} — area es un hint que el CRM valida contra sus áreas activas creadas por el usuario para esa empresa (confianza >=0.65 asigna; un área no creada/inactiva se rechaza y nunca se nombra al cliente); agent_name/agent_id solo si el CRM los informó vía routing_agents. Humano: {human:true,confidence:0.95} sin area cuando el cliente pide hablar con una persona/humano/asesor (es) o pessoa/atendente (pt): el CRM asigna una persona y pausa la IA. El pedido explícito del cliente (transferime/pasame a <área>, me transfiram para o <área>, quiero hablar con <área>) manda sobre keywords genéricas.",
+            "properties": {
+              "area": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "human": {
+                "type": "boolean"
+              },
+              "agent_name": {
+                "type": "string"
+              },
+              "agent_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         }
       },
