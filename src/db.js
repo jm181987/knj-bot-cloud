@@ -17,6 +17,24 @@ async function mergeProfiles(c,alias,pn){
  for(const table of ['knj_crm_tasks','knj_quotes','knj_crm_activity'])if((await c.query("SELECT to_regclass($1) AS t",['public.'+table])).rows[0].t)await c.query("UPDATE public."+table+" SET contact_id=$2 WHERE contact_id=$1",[alias,pn]);
  if((await c.query("SELECT to_regclass('public.knj_crm_owners') AS t")).rows[0].t)await c.query("INSERT INTO public.knj_crm_owners(contact_id,owner_email,value_cents,currency) SELECT $2,owner_email,value_cents,currency FROM public.knj_crm_owners WHERE contact_id=$1 ON CONFLICT DO NOTHING",[alias,pn]);
 }
+// Manual (AI paused) state for one person may live under two identities:
+// the phone JID and the WhatsApp LID. Rows are written from different
+// surfaces (CRM API by phone, operator inbox by LID thread, human sends),
+// and an alias row may only be learned after a pause was recorded under
+// the other identity. The most recent explicit write across identities
+// wins; a bool_or over both rows made a resume by phone unable to clear
+// an older LID pause, so the AI never answered again after reactivating.
+export function resolveManualState(rows,now=Date.now()){
+ const list=(Array.isArray(rows)?rows:[]).filter(r=>r&&typeof r.manual==='boolean');
+ if(!list.length)return false;
+ const at=r=>{const t=r.updated_at instanceof Date?r.updated_at.getTime():Date.parse(r.updated_at||'');return Number.isFinite(t)?t:0};
+ list.sort((a,b)=>at(b)-at(a)||Number(a.manual)-Number(b.manual));
+ const latest=list[0];
+ if(!latest.manual)return false;
+ if(!latest.paused_until)return true;
+ const until=latest.paused_until instanceof Date?latest.paused_until.getTime():Date.parse(latest.paused_until);
+ return !Number.isFinite(until)||until>now;
+}
 export function createDatabase(url=process.env.DATABASE_URL){
   if(!url) throw new Error('DATABASE_URL is required');
   const parsed=new URL(url);
@@ -329,8 +347,17 @@ export function createDatabase(url=process.env.DATABASE_URL){
       LEFT JOIN public.knj_runtime_attachments qa ON qa.message_id=q.id ORDER BY recent.id`,[id,contact])).rows},
     // Manual (AI paused) is alias-aware: pausing by phone JID also pauses the
     // same person's LID chat and vice versa. paused_until NULL = indefinite.
-    async runtimeManual(id,contact){return (await pool.query("SELECT bool_or(manual AND (paused_until IS NULL OR paused_until>now())) AS manual FROM public.knj_runtime_chat_modes WHERE bot_id=$1 AND (contact=$2 OR contact=(SELECT pn FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND lid=$2) OR contact=(SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=$2))",[id,contact])).rows[0]?.manual===true},
-    async runtimeSetManual(id,contact,manual,pausedUntil=null,updatedBy=null){await pool.query("INSERT INTO public.knj_runtime_chat_modes(bot_id,contact,manual,paused_until,updated_at,updated_by) VALUES($1,$2,$3,$4,now(),$5) ON CONFLICT(bot_id,contact) DO UPDATE SET manual=excluded.manual,paused_until=excluded.paused_until,updated_at=now(),updated_by=excluded.updated_by",[id,contact,manual,manual?pausedUntil:null,updatedBy])},
+    // Latest explicit write across identities wins (see resolveManualState),
+    // so resuming by phone clears an older pause recorded under the LID.
+    async runtimeManual(id,contact){return resolveManualState((await pool.query("SELECT contact,manual,paused_until,updated_at FROM public.knj_runtime_chat_modes WHERE bot_id=$1 AND (contact=$2 OR contact=(SELECT pn FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND lid=$2) OR contact=(SELECT lid FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND pn=$2))",[id,contact])).rows)},
+    async runtimeSetManual(id,contact,manual,pausedUntil=null,updatedBy=null){
+      // Write both identities when the alias is known, keeping the phone
+      // and LID rows in sync no matter which surface toggled the pause.
+      const alias=(await pool.query("SELECT lid,pn FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND (lid=$2 OR pn=$2) LIMIT 1",[id,contact]).catch(()=>({rows:[]}))).rows[0];
+      const contacts=[...new Set([contact,alias?.lid,alias?.pn].filter(Boolean))];
+      for(const target of contacts)
+        await pool.query("INSERT INTO public.knj_runtime_chat_modes(bot_id,contact,manual,paused_until,updated_at,updated_by) VALUES($1,$2,$3,$4,now(),$5) ON CONFLICT(bot_id,contact) DO UPDATE SET manual=excluded.manual,paused_until=excluded.paused_until,updated_at=now(),updated_by=excluded.updated_by",[id,target,manual,manual?pausedUntil:null,updatedBy]);
+    },
     async runtimeContactAliasSave(id,lid,pn){if(!/^\d+@lid$/.test(lid||'')||!/^\d+@s\.whatsapp\.net$/.test(pn||''))return;await pool.query("INSERT INTO public.knj_runtime_contact_aliases(bot_id,lid,pn) VALUES($1,$2,$3) ON CONFLICT(bot_id,lid) DO UPDATE SET pn=excluded.pn,updated_at=now() WHERE knj_runtime_contact_aliases.pn=excluded.pn",[id,lid,pn])},
     async runtimeContactAlias(id,contact){const r=(await pool.query("SELECT lid,pn FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND (lid=$2 OR pn=$2) LIMIT 1",[id,contact])).rows[0];return r||null},
     async runtimeHistory(id){return (await pool.query("SELECT contact,direction,body,created_at FROM public.knj_runtime_messages WHERE bot_id=$1 ORDER BY id DESC LIMIT 100",[id])).rows},

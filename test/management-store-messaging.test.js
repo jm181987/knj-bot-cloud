@@ -73,3 +73,11 @@ test('setConversationAi pauses phone and LID identities and audits',async()=>{
  // tenant isolation: bot outside scope -> 404, no writes
  await assert.rejects(()=>store.getConversationAi('99','2','59894920949'),e=>e.status===404||/no encontrado/i.test(e.message));
 });
+
+test('conversation AI state uses latest write across phone/LID identities',async()=>{
+ const {store,calls}=fixture();
+ await store.getConversationAi('10','1','59894920949');
+ const select=calls.find(([sql])=>sql.includes('b.ai_enabled AS global_ai_enabled')&&!sql.includes('DISTINCT ON'))[0];
+ assert.match(select,/ORDER BY updated_at DESC,manual ASC LIMIT 1/);
+ assert.doesNotMatch(select,/bool_or\(manual/);
+});
