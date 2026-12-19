@@ -28,7 +28,7 @@ const samples={
  'PATCH /bots/{id}/accounts/{email}':{enabled:false},
  'POST /instances/{id}/actions':{action:'start'},
  'POST /instances/{id}/messages':{to:'59894920949',type:'text',text:'Hola'},
- 'PUT /instances/{id}/webhook':{url:'https://example.com/knj-webhook',secret:'CAMBIAR-ESTE-SECRETO',events:['message.received','message.sent','message.status'],enabled:true}
+ 'PUT /instances/{id}/webhook':{url:'https://example.com/knj-webhook',secret:'CAMBIAR-ESTE-SECRETO',events:['message.received','message.sent','message.status','message.reaction','message.edited','message.deleted'],enabled:true}
 };
 const endpoints=Object.entries(spec.paths).flatMap(([path,operations])=>Object.entries(operations).map(([method,v])=>({method:method.toUpperCase(),path:path==='/'?prefix:prefix+path,key:method.toUpperCase()+' '+path,summary:v.summary,permission:v.description?.replace(/^Permiso: /,'').replace(/\.$/,'')||'Cualquier clave',body:samples[method.toUpperCase()+' '+path]||null})));
 export const validManagementTab=v=>tabs.some(t=>t[0]===v)?v:'keys';

@@ -128,7 +128,7 @@ test('send text and media, validation, scope and tenant isolation',async t=>{
  // validation 400
  for(const body of [
   {to:'123',type:'text',text:'x'},
-  {to:'59894920949',type:'video',media_url:'https://cdn.example.com/v.mp4'},
+  {to:'59894920949',type:'video'},
   {to:'59894920949',type:'text'},
   {to:'59894920949',type:'text',text:'x',media_url:'https://cdn.example.com/a.jpg'},
   {to:'59894920949',type:'image',media_url:'http://cdn.example.com/a.jpg'},
@@ -174,7 +174,7 @@ test('webhook CRUD never returns the secret',async t=>{
  assert.equal((await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook',events:['message.received'],enabled:true}})).status,400);
  assert.equal((await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://localhost/hook',secret:'s'.repeat(20),events:[]}})).status,400);
  assert.equal((await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook',secret:'short',events:[]}})).status,400);
- assert.equal((await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook',secret:'s'.repeat(20),events:['message.deleted']}})).status,400);
+ assert.equal((await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook',secret:'s'.repeat(20),events:['message.unknown']}})).status,400);
  const secret='super-secret-value-123';
  const put=await f.call(base+'/instances/10/webhook',{method:'PUT',body:{url:'https://crm.example.com/hook',secret,events:['message.received','message.sent','message.status'],enabled:true}});
  assert.equal(put.status,200);
@@ -322,7 +322,7 @@ test('conversation AI pause/resume: scopes, isolation, validation, pause_ai send
 });
 
 test('identity resolution: LID to phone, names, ai fields units',()=>{
- assert.deepEqual(webhookEvents,['message.received','message.sent','message.status']);
+ assert.deepEqual(webhookEvents,['message.received','message.sent','message.status','message.reaction','message.edited','message.deleted']);
  const byAlt=messageIdentity({remoteJid:'123456@lid',remoteJidAlt:'59894920949@s.whatsapp.net'});
  assert.equal(byAlt.phone,'59894920949');assert.equal(byAlt.lid,'123456@lid');assert.equal(byAlt.contact,'123456@lid');
  assert.equal(messageIdentity({remoteJid:'123456@lid',senderPn:'59894920949'}).phone,'59894920949');

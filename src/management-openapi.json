@@ -1833,6 +1833,119 @@
           }
         }
       }
+    },
+    "/instances/{id}/messages/{message_id}/actions": {
+      "post": {
+        "summary": "Acción sobre un mensaje (editar/eliminar/reenviar/leído/escribiendo)",
+        "description": "Permiso: messages:write. edit: solo texto propio <=15 min (409 edit_expired). delete: solo propio <=48 h (409 revoke_expired). forward: to = teléfono destino con conversación existente; pause_ai pausa el destino. read: marca leído un entrante. typing: presencia composing|recording|paused en el chat del mensaje. Ver docs/messaging-api.md.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "edit",
+                      "delete",
+                      "forward",
+                      "read",
+                      "typing"
+                    ]
+                  },
+                  "text": {
+                    "type": "string",
+                    "maxLength": 4000,
+                    "description": "Solo edit."
+                  },
+                  "to": {
+                    "type": "string",
+                    "description": "Solo forward: teléfono destino."
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "composing",
+                      "recording",
+                      "paused"
+                    ],
+                    "description": "Solo typing."
+                  },
+                  "pause_ai": {
+                    "type": "boolean",
+                    "description": "Solo forward."
+                  },
+                  "paused_until": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Acción aplicada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/429/503 según el caso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2525,7 +2638,12 @@
               "text",
               "image",
               "document",
-              "audio"
+              "audio",
+              "video",
+              "sticker",
+              "location",
+              "contact",
+              "reaction"
             ]
           },
           "text": {
@@ -2542,7 +2660,7 @@
           "caption": {
             "type": "string",
             "maxLength": 1024,
-            "description": "Solo image/document."
+            "description": "Solo image/video/document."
           },
           "filename": {
             "type": "string",
@@ -2565,6 +2683,81 @@
             ],
             "format": "date-time",
             "description": "Solo con pause_ai:true. Fin de la pausa (máx. 30 días); null = indefinido."
+          },
+          "quoted_message_id": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Responder citando ese mensaje (id externo, misma instancia y conversación). 404 quoted_message_not_found si no existe ahí; 409 quote_unavailable si es media ya no cacheada. No en reaction."
+          },
+          "reaction": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "Solo type=reaction: un emoji, o \"\" para quitar la reacción."
+          },
+          "target_message_id": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Solo type=reaction: mensaje destino (misma instancia y conversación)."
+          },
+          "location": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "latitude",
+              "longitude"
+            ],
+            "properties": {
+              "latitude": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              },
+              "longitude": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "address": {
+                "type": "string",
+                "maxLength": 300
+              }
+            },
+            "description": "Solo type=location."
+          },
+          "contact": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "phone": {
+                "type": "string"
+              },
+              "vcard": {
+                "type": "string",
+                "maxLength": 4000
+              }
+            },
+            "description": "Solo type=contact: {name,phone} o {vcard}."
+          },
+          "vcard": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Solo type=contact, alternativa a contact."
+          },
+          "ptt": {
+            "type": "boolean",
+            "description": "Solo type=audio: true envía nota de voz (ptt). El audio debe ser OGG/Opus."
+          },
+          "voice": {
+            "type": "boolean",
+            "description": "Alias de ptt."
           }
         }
       },
@@ -2600,7 +2793,12 @@
               "text",
               "image",
               "document",
-              "audio"
+              "audio",
+              "video",
+              "sticker",
+              "location",
+              "contact",
+              "reaction"
             ]
           },
           "status": {
@@ -2686,6 +2884,90 @@
               }
             },
             "additionalProperties": false
+          },
+          "quoted_message_id": {
+            "type": "string"
+          },
+          "quoted_preview": {
+            "type": "string"
+          },
+          "reaction": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "emoji": {
+                "type": "string"
+              },
+              "target_message_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from_me": {
+                "type": "boolean"
+              }
+            }
+          },
+          "location": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "latitude": {
+                "type": "number"
+              },
+              "longitude": {
+                "type": "number"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "live": {
+                "type": "boolean"
+              }
+            }
+          },
+          "contact_card": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "phone": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "ptt": {
+            "type": "boolean"
+          },
+          "edited": {
+            "type": "boolean"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "forwarded": {
+            "type": "boolean"
+          },
+          "target_message_id": {
+            "type": "string"
           }
         }
       },
@@ -2762,7 +3044,7 @@
           },
           "type": {
             "type": "string",
-            "description": "text|image|document|audio|video (best-effort en historial)."
+            "description": "text|image|document|audio|video|sticker|location|contact (best-effort en historial antiguo)."
           },
           "media": {
             "type": [
@@ -2868,6 +3150,87 @@
               }
             },
             "additionalProperties": false
+          },
+          "quoted_message_id": {
+            "type": "string"
+          },
+          "quoted_preview": {
+            "type": "string"
+          },
+          "reaction": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "emoji": {
+                "type": "string"
+              },
+              "target_message_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from_me": {
+                "type": "boolean"
+              }
+            }
+          },
+          "location": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "latitude": {
+                "type": "number"
+              },
+              "longitude": {
+                "type": "number"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "live": {
+                "type": "boolean"
+              }
+            }
+          },
+          "contact_card": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "phone": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "ptt": {
+            "type": "boolean"
+          },
+          "edited": {
+            "type": "boolean"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "forwarded": {
+            "type": "boolean"
           }
         }
       },
@@ -3325,7 +3688,10 @@
               "enum": [
                 "message.received",
                 "message.sent",
-                "message.status"
+                "message.status",
+                "message.reaction",
+                "message.edited",
+                "message.deleted"
               ]
             },
             "uniqueItems": true,
@@ -3364,7 +3730,10 @@
               "enum": [
                 "message.received",
                 "message.sent",
-                "message.status"
+                "message.status",
+                "message.reaction",
+                "message.edited",
+                "message.deleted"
               ]
             }
           },

@@ -1,7 +1,7 @@
 import {newBotToken,tokenHash} from './entitlements.js';
 import {enhancementSettings} from './conversation-enhancements.js';
 import {conflict,missing,invalid} from './management-api-validation.js';
-import {messageStatus,phoneToJid,senderIdentityFields} from './messaging-webhook.js';
+import {messageStatus,phoneToJid,senderIdentityFields,parityFields} from './messaging-webhook.js';
 import {contactIdentityFields} from './identity.js';
 
 // Projections intentionally exclude token_hash, ai_secret, runtime_qr and credential tables.
@@ -42,15 +42,29 @@ async function assertAccountLimit(q,b,role,oldEmail){
 // (unknown = outgoing stored before origin tracking or sent from the phone).
 const aliasJoin='LEFT JOIN public.knj_runtime_contact_aliases al ON al.bot_id=m.bot_id AND (al.lid=m.contact OR al.pn=m.contact)';
 const nameSelect="coalesce(nullif((SELECT name FROM public.knj_tenant_contacts WHERE bot_id=m.bot_id AND contact IN (m.contact,al.pn,al.lid) AND name<>'' ORDER BY CASE WHEN contact=m.contact THEN 0 ELSE 1 END LIMIT 1),''),(SELECT name FROM public.knj_tenant_names WHERE bot_id=m.bot_id AND contact IN (m.contact,al.pn,al.lid) ORDER BY CASE source WHEN 'saved' THEN 1 WHEN 'verified' THEN 2 ELSE 3 END LIMIT 1),'') AS contact_name";
-const messageSelect="m.external_id AS id,m.contact,m.direction,m.body,m.created_at,m.wa_status,m.origin,coalesce(a.kind,'text') AS type,a.mime AS media_mime,a.filename AS media_filename,al.pn AS alias_pn,al.lid AS alias_lid,"+nameSelect;
+const messageSelect="m.external_id AS id,m.contact,m.direction,m.body,m.created_at,m.wa_status,m.origin,coalesce(m.wa_type,a.kind,'text') AS type,a.mime AS media_mime,a.filename AS media_filename,m.wa_payload,m.quoted_external_id,m.quoted_preview,m.own_reaction,m.contact_reaction,m.wa_edited_at,m.wa_revoked_at,m.wa_forwarded,al.pn AS alias_pn,al.lid AS alias_lid,"+nameSelect;
 const messageFrom='public.knj_runtime_messages m JOIN public.knj_managed_bots b ON b.id=m.bot_id JOIN public.knj_companies c ON c.id=b.company_id LEFT JOIN public.knj_runtime_attachments a ON a.message_id=m.id '+aliasJoin;
-const messageType=r=>r.type!=='text'?r.type:({'[image]':'image','[document]':'document','[audio]':'audio','[video]':'video'})[r.body]||'text';
+const messageType=r=>r.type!=='text'?r.type:({'[image]':'image','[document]':'document','[audio]':'audio','[video]':'video','[sticker]':'sticker','[Sticker]':'sticker'})[r.body]||'text';
+// Parity projection shared by GET message/history and webhook enrichment:
+// quoted ref, location/contact payload, ptt, reactions, edited/deleted.
+const messageParity=r=>{
+  const payload=r.wa_payload&&typeof r.wa_payload==='object'?r.wa_payload:{};
+  return parityFields({
+    quoted_message_id:r.quoted_external_id||undefined,quoted_preview:r.quoted_preview||undefined,
+    location:payload.location,contact_card:payload.contact_card,ptt:payload.ptt===true,
+    edited:r.wa_edited_at!=null,deleted:r.wa_revoked_at!=null,forwarded:r.wa_forwarded===true,
+    ...(r.own_reaction||r.contact_reaction?{reaction:{
+      emoji:r.own_reaction||r.contact_reaction,target_message_id:r.id,from_me:!!r.own_reaction}}:{})
+  });
+};
 const messageResult=(instanceId,r)=>{
  if(!r)return null;
  const type=messageType(r);
  return {id:r.id,instance_id:String(instanceId),...contactIdentityFields(r.contact,r.alias_pn,r.alias_lid),
   contact_name:r.contact_name||null,body:r.body,type,
-  media:type==='text'?null:{kind:type,mimetype:r.media_mime||null,filename:r.media_filename||null},
+  media:['image','video','audio','document','sticker'].includes(type)
+    ?{kind:type,mimetype:r.media_mime||(type==='sticker'?'image/webp':null),filename:r.media_filename||null}:null,
+  ...messageParity(r),
   ...senderIdentityFields({direction:r.direction,origin:r.origin,contact_name:r.contact_name||null}),
   status:messageStatus(r.wa_status,r.direction),created_at:r.created_at};
 };
@@ -82,6 +96,7 @@ export function createManagementStore(pool){
   await pool.query("CREATE TABLE IF NOT EXISTS public.knj_runtime_chat_modes(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id),contact text NOT NULL,manual boolean NOT NULL DEFAULT false,PRIMARY KEY(bot_id,contact))");
   await pool.query("ALTER TABLE public.knj_runtime_chat_modes ADD COLUMN IF NOT EXISTS paused_until timestamptz, ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(), ADD COLUMN IF NOT EXISTS updated_by text");
   await pool.query("ALTER TABLE public.knj_runtime_messages ADD COLUMN IF NOT EXISTS origin text");
+  await pool.query("ALTER TABLE public.knj_runtime_messages ADD COLUMN IF NOT EXISTS wa_type text, ADD COLUMN IF NOT EXISTS wa_payload jsonb, ADD COLUMN IF NOT EXISTS quoted_external_id text, ADD COLUMN IF NOT EXISTS quoted_preview text, ADD COLUMN IF NOT EXISTS own_reaction text, ADD COLUMN IF NOT EXISTS contact_reaction text, ADD COLUMN IF NOT EXISTS wa_edited_at bigint, ADD COLUMN IF NOT EXISTS wa_revoked_at bigint, ADD COLUMN IF NOT EXISTS wa_forwarded boolean NOT NULL DEFAULT false");
   await pool.query("CREATE TABLE IF NOT EXISTS public.knj_runtime_contact_aliases(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,lid text NOT NULL,pn text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(bot_id,lid))");
   await pool.query("CREATE INDEX IF NOT EXISTS knj_runtime_contact_aliases_pn_idx ON public.knj_runtime_contact_aliases(bot_id,pn)");
   await pool.query("CREATE TABLE IF NOT EXISTS public.knj_tenant_names(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id),contact text NOT NULL,source text NOT NULL,name text NOT NULL,PRIMARY KEY(bot_id,contact,source))");

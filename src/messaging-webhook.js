@@ -1,14 +1,18 @@
 import {createHmac} from 'node:crypto';
 import {invalid,object} from './management-api-validation.js';
 import {backoffMs,retryAfterMsFromHeaders} from './rate-guard.js';
+import {buildVcard,parseVcard} from './wa-content.js';
 
 // Messaging API helpers + outgoing webhook delivery.
 // Delivery is fire-and-forget with NO retries in v1: a failed/timed-out
 // delivery is logged by the caller and lost. Receivers must reconcile via
 // the read endpoints (see docs/messaging-api.md).
 
-export const webhookEvents=Object.freeze(['message.received','message.sent','message.status']);
-export const messageTypes=Object.freeze(['text','image','document','audio']);
+// message.reaction/edited/deleted are opt-in like message.sent: a webhook
+// created before they existed does not receive them until the CRM adds
+// them with PUT (history GETs always carry the reconciled state).
+export const webhookEvents=Object.freeze(['message.received','message.sent','message.status','message.reaction','message.edited','message.deleted']);
+export const messageTypes=Object.freeze(['text','image','document','audio','video','sticker','location','contact','reaction']);
 
 // wa_status (Baileys WAMessageStatus) -> API status. null depends on direction.
 export function messageStatus(waStatus,direction){
@@ -57,6 +61,40 @@ function normalizeRouting(routing){
     ...(typeof routing.agent_name==='string'&&routing.agent_name.trim()?{agent_name:routing.agent_name.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,80)}:{}),
     ...((typeof routing.agent_id==='string'&&routing.agent_id.trim())||Number.isSafeInteger(routing.agent_id)?{agent_id:String(routing.agent_id).trim().slice(0,64)}:{})}};
 }
+
+// Parity fields (quoted/reaction/location/contact/ptt/edited/deleted/
+// forwarded) travel additively on webhook + history payloads. They are
+// re-validated here so no emitter can forward raw Baileys structures.
+const cleanText=(value,max=300)=>typeof value==='string'&&value.trim()
+  ?value.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,max):null;
+function parityFields(m){
+  const out={};
+  if(typeof m.quoted_message_id==='string'&&m.quoted_message_id)out.quoted_message_id=m.quoted_message_id.slice(0,256);
+  const preview=cleanText(m.quoted_preview,180);
+  if(preview)out.quoted_preview=preview;
+  if(m.reaction&&typeof m.reaction==='object'){
+    const emoji=typeof m.reaction.emoji==='string'?m.reaction.emoji.slice(0,16):'';
+    const target=typeof m.reaction.target_message_id==='string'?m.reaction.target_message_id.slice(0,256):null;
+    out.reaction={emoji,target_message_id:target,from_me:m.reaction.from_me===true};
+  }
+  if(m.location&&typeof m.location==='object'){
+    const latitude=Number(m.location.latitude),longitude=Number(m.location.longitude);
+    if(Number.isFinite(latitude)&&Number.isFinite(longitude)&&latitude>=-90&&latitude<=90&&longitude>=-180&&longitude<=180)
+      out.location={latitude,longitude,name:cleanText(m.location.name,200),address:cleanText(m.location.address,300),
+        ...(m.location.live===true?{live:true}:{})};
+  }
+  if(m.contact_card&&typeof m.contact_card==='object'){
+    const name=cleanText(m.contact_card.name,120);
+    const phone=typeof m.contact_card.phone==='string'&&/^\d{8,15}$/.test(m.contact_card.phone)?m.contact_card.phone:null;
+    if(name||phone)out.contact_card={name,phone};
+  }
+  if(m.ptt===true)out.ptt=true;
+  if(m.edited===true)out.edited=true;
+  if(m.deleted===true)out.deleted=true;
+  if(m.forwarded===true)out.forwarded=true;
+  return out;
+}
+export {parityFields};
 // Guarantee the full documented webhook shape at the delivery boundary, so
 // no emitter (or a message.status whose stored row is not found yet) can
 // send a payload without direction/origin/sender identity. Unknown values
@@ -65,11 +103,11 @@ export function normalizeWebhookMessage(event,message={}){
   const m=message&&typeof message==='object'?message:{};
   const direction=m.direction==='in'||m.direction==='out'?m.direction:(event==='message.received'?'in':'out');
   const identity=senderIdentityFields({...m,direction});
-  const {routing:_rawRouting,...rest}=m;
+  const {routing:_rawRouting,quoted_message_id:_q,quoted_preview:_qp,reaction:_r,location:_l,contact_card:_c,ptt:_p,edited:_e,deleted:_d,forwarded:_f,...rest}=m;
   return {...rest,
     contact:m.contact??m.phone??null,phone:m.phone??null,jid:m.jid??null,lid:m.lid??null,
     contact_name:m.contact_name??null,...identity,
-    body:m.body??null,type:m.type??null,media:m.media??null,...normalizeRouting(m.routing),
+    body:m.body??null,type:m.type??null,media:m.media??null,...parityFields(m),...normalizeRouting(m.routing),
     status:m.status??(direction==='in'?'received':'sent'),created_at:m.created_at??null};
 }
 
@@ -159,8 +197,56 @@ export function conversationAiResumeFields(v){
     ...(Object.hasOwn(v,'answer_pending')?{answer_pending:v.answer_pending}:{})};
 }
 
+const messageIdField=(v,key)=>{
+  const value=v[key];
+  if(typeof value!=='string'||!value.trim()||value.length>256||/[\u0000-\u001f\u007f]/.test(value))
+    throw invalid('Campo inválido: '+key+'.');
+  return value.trim();
+};
+// One emoji (grapheme-ish: ZWJ sequences and skin tones allowed), or ''
+// to remove our reaction. ASCII text is not an emoji.
+function reactionEmoji(value){
+  if(value==='')return '';
+  if(typeof value!=='string'||value.length>16||/[\u0000-\u001f\u007fA-Za-z0-9\s]/.test(value)
+    ||!/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2764}\u{2B50}\u{203C}\u{2049}]/u.test(value))
+    throw invalid('Campo inválido: reaction (un emoji, o "" para quitarla).');
+  return value;
+}
+function locationFields(value){
+  object(value,['latitude','longitude','name','address']);
+  const {latitude,longitude}=value;
+  if(typeof latitude!=='number'||!Number.isFinite(latitude)||latitude<-90||latitude>90
+    ||typeof longitude!=='number'||!Number.isFinite(longitude)||longitude<-180||longitude>180)
+    throw invalid('Campo inválido: location (latitude -90..90, longitude -180..180).');
+  const out={latitude,longitude};
+  for(const key of ['name','address']){
+    const text=optionalString(value,key,key==='name'?200:300);
+    if(text!==undefined){if(!text.trim())throw invalid('Campo inválido: location.'+key+'.');out[key]=text.trim()}
+  }
+  return out;
+}
+function contactCardFields(v){
+  // {contact:{name,phone}} | {contact:{vcard}} | {vcard:"BEGIN:VCARD..."}
+  const source=Object.hasOwn(v,'contact')?v.contact:{vcard:v.vcard};
+  object(source,['name','phone','vcard']);
+  if(Object.hasOwn(source,'vcard')){
+    if(Object.hasOwn(source,'name')||Object.hasOwn(source,'phone'))
+      throw invalid('contact: usa name+phone o vcard, no ambos.');
+    if(typeof source.vcard!=='string'||source.vcard.length>4000||!/^BEGIN:VCARD/i.test(source.vcard.trim())
+      ||!/END:VCARD/i.test(source.vcard))throw invalid('Campo inválido: vcard.');
+    const parsed=parseVcard(source.vcard);
+    if(!parsed.name&&!parsed.phone)throw invalid('vcard sin FN ni TEL utilizable.');
+    return {vcard:source.vcard.trim(),name:parsed.name,phone:parsed.phone};
+  }
+  const name=optionalString(source,'name',120);
+  if(!name||!name.trim())throw invalid('Campo inválido: contact.name.');
+  const phone=normalizePhone(source.phone);
+  return {name:name.trim(),phone,vcard:buildVcard({name:name.trim(),phone})};
+}
+
 export function messageFields(v){
-  object(v,['to','type','text','media_url','caption','filename','mimetype','pause_ai','paused_until']);
+  object(v,['to','type','text','media_url','caption','filename','mimetype','pause_ai','paused_until',
+    'quoted_message_id','reaction','target_message_id','location','contact','vcard','ptt','voice']);
   const to=normalizePhone(v.to);
   if(!messageTypes.includes(v.type))throw invalid('Campo inválido: type.');
   const out={to,type:v.type};
@@ -175,18 +261,60 @@ export function messageFields(v){
     if(!out.pause_ai)throw invalid('paused_until requiere pause_ai: true.');
     out.paused_until=pausedUntil(v.paused_until);
   }
+  // Reply/quote: the runtime validates the quoted message exists in this
+  // instance+chat (404 quoted_message_not_found) and that its content is
+  // still quotable (409 quote_unavailable for media no longer cached).
+  if(Object.hasOwn(v,'quoted_message_id')){
+    if(v.type==='reaction')throw invalid('Una reacción no admite quoted_message_id; usa target_message_id.');
+    out.quoted_message_id=messageIdField(v,'quoted_message_id');
+  }
+  const reject=(keys,what)=>{if(keys.some(k=>Object.hasOwn(v,k)))throw invalid(what)};
+  if(v.type==='reaction'){
+    reject(['text','media_url','caption','filename','mimetype','location','contact','vcard','ptt','voice'],
+      'Una reacción solo admite to, target_message_id y reaction.');
+    out.target_message_id=messageIdField(v,'target_message_id');
+    if(!Object.hasOwn(v,'reaction'))throw invalid('Campo inválido: reaction.');
+    out.reaction=reactionEmoji(v.reaction);
+    return out;
+  }
+  reject(['reaction','target_message_id'],'reaction/target_message_id solo aplican a type: reaction.');
+  if(v.type==='location'){
+    reject(['text','media_url','caption','filename','mimetype','contact','vcard','ptt','voice'],
+      'Una ubicación solo admite to, location y quoted_message_id.');
+    out.location=locationFields(v.location);
+    return out;
+  }
+  reject(['location'],'location solo aplica a type: location.');
+  if(v.type==='contact'){
+    reject(['text','media_url','caption','filename','mimetype','ptt','voice'],
+      'Un contacto solo admite to, contact/vcard y quoted_message_id.');
+    out.contact_card=contactCardFields(v);
+    return out;
+  }
+  reject(['contact','vcard'],'contact/vcard solo aplican a type: contact.');
+  if(Object.hasOwn(v,'ptt')||Object.hasOwn(v,'voice')){
+    if(v.type!=='audio')throw invalid('ptt/voice solo aplican a type: audio.');
+    for(const key of ['ptt','voice'])
+      if(Object.hasOwn(v,key)&&typeof v[key]!=='boolean')throw invalid('Campo inválido: '+key+'.');
+    if(Object.hasOwn(v,'ptt')&&Object.hasOwn(v,'voice')&&v.ptt!==v.voice)
+      throw invalid('ptt y voice se contradicen.');
+    out.ptt=v.ptt??v.voice;
+  }
   if(v.type==='text'){
-    if(['media_url','caption','filename','mimetype'].some(k=>Object.hasOwn(v,k)))throw invalid('Un mensaje de texto no admite media_url, caption, filename ni mimetype.');
+    reject(['media_url','caption','filename','mimetype'],
+      'Un mensaje de texto no admite media_url, caption, filename ni mimetype.');
     const text=optionalString(v,'text',8000);
     if(!text||!text.trim())throw invalid('Campo inválido: text.');
     out.text=text;
     return out;
   }
+  // Media by URL: image | video | document | audio | sticker (webp).
   if(Object.hasOwn(v,'text'))throw invalid('Para media usa caption, no text.');
   out.media_url=validateHttpsUrl(v.media_url,'media_url');
   const caption=optionalString(v,'caption',1024);
   if(caption!==undefined){
-    if(v.type==='audio')throw invalid('Un audio no admite caption.');
+    if(!['image','video','document'].includes(v.type))
+      throw invalid('caption solo aplica a image, video y document.');
     out.caption=caption;
   }
   const filename=optionalString(v,'filename',255);
@@ -199,17 +327,73 @@ export function messageFields(v){
     if(!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(mimetype))throw invalid('Campo inválido: mimetype.');
     out.mimetype=mimetype.toLowerCase();
   }
+  if(v.type==='sticker'){
+    if(out.mimetype&&out.mimetype!=='image/webp')
+      throw invalid('Un sticker debe ser image/webp.');
+    out.mimetype='image/webp';
+  }
+  if(v.type==='audio'&&out.ptt&&!out.mimetype)out.mimetype='audio/ogg';
   return out;
 }
 
 // Baileys sendMessage payload for validated fields. Media is by URL only;
-// Baileys downloads it, so the URL must stay reachable until WhatsApp accepts it.
+// Baileys downloads it, so the URL must stay reachable until WhatsApp
+// accepts it. Reaction key.fromMe/remoteJid are resolved by the runtime
+// against the stored target; the payload here carries the target id.
 export function baileysPayload(fields){
   if(fields.type==='text')return {text:fields.text};
+  if(fields.type==='reaction')
+    return {react:{text:fields.reaction,key:{id:fields.target_message_id,remoteJid:phoneToJid(fields.to),fromMe:false}}};
+  if(fields.type==='location')return {location:{
+    degreesLatitude:fields.location.latitude,degreesLongitude:fields.location.longitude,
+    ...(fields.location.name?{name:fields.location.name}:{}),
+    ...(fields.location.address?{address:fields.location.address}:{})}};
+  if(fields.type==='contact')return {contacts:{
+    displayName:fields.contact_card.name||fields.contact_card.phone||'Contacto',
+    contacts:[{displayName:fields.contact_card.name||'',vcard:fields.contact_card.vcard}]}};
   const media={url:fields.media_url};
   if(fields.type==='image')return {image:media,...(fields.caption!==undefined?{caption:fields.caption}:{}),...(fields.mimetype?{mimetype:fields.mimetype}:{})};
-  if(fields.type==='audio')return {audio:media,...(fields.mimetype?{mimetype:fields.mimetype}:{})};
+  if(fields.type==='video')return {video:media,...(fields.caption!==undefined?{caption:fields.caption}:{}),...(fields.mimetype?{mimetype:fields.mimetype}:{})};
+  if(fields.type==='sticker')return {sticker:media,mimetype:'image/webp'};
+  if(fields.type==='audio')return {audio:media,...(fields.ptt?{ptt:true,mimetype:'audio/ogg; codecs=opus'}
+    :fields.mimetype?{mimetype:fields.mimetype}:{})};
   return {document:media,fileName:fields.filename||'documento',...(fields.caption!==undefined?{caption:fields.caption}:{}),...(fields.mimetype?{mimetype:fields.mimetype}:{})};
+}
+
+// POST .../messages/{message_id}/actions body. edit/delete/forward/read
+// act on that message; typing acts on its chat (presence). pause_ai only
+// applies to forward (destination conversation takeover).
+export const messageActions=Object.freeze(['edit','delete','forward','read','typing']);
+export function messageActionFields(v){
+  object(v,['action','text','to','state','pause_ai','paused_until']);
+  if(!messageActions.includes(v.action))throw invalid('Campo inválido: action.');
+  const out={action:v.action};
+  const reject=(keys,what)=>{if(keys.some(k=>Object.hasOwn(v,k)))throw invalid(what)};
+  if(v.action==='edit'){
+    reject(['to','state','pause_ai','paused_until'],'edit solo admite text.');
+    const text=optionalString(v,'text',4000);
+    if(!text||!text.trim())throw invalid('Campo inválido: text.');
+    out.text=text.trim();
+  }else if(v.action==='forward'){
+    reject(['text','state'],'forward solo admite to y pause_ai.');
+    out.to=normalizePhone(v.to);
+    if(Object.hasOwn(v,'pause_ai')){
+      if(typeof v.pause_ai!=='boolean')throw invalid('Campo inválido: pause_ai.');
+      out.pause_ai=v.pause_ai;
+    }
+    if(Object.hasOwn(v,'paused_until')){
+      if(!out.pause_ai)throw invalid('paused_until requiere pause_ai: true.');
+      out.paused_until=pausedUntil(v.paused_until);
+    }
+  }else if(v.action==='typing'){
+    reject(['text','to','pause_ai','paused_until'],'typing solo admite state.');
+    const state=v.state??'composing';
+    if(!['composing','recording','paused'].includes(state))throw invalid('Campo inválido: state.');
+    out.state=state;
+  }else{
+    reject(['text','to','state','pause_ai','paused_until'],v.action+' no admite campos extra.');
+  }
+  return out;
 }
 
 export function webhookFields(v){
