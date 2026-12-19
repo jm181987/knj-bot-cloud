@@ -244,7 +244,7 @@ historial GET sin duplicar: al actualizar por `id`, un `origin` conocido
 envío del bot puede llegar como `unknown` justo antes que su
 `message.sent` definitivo con el mismo `id`). Una respuesta de voz de la IA
 llega como `type:"audio"` con el texto en `body`. Todo payload webhook trae
-siempre `direction` (`in`/`out`), `from_me`, `origin`, `sender_type` y
+siempre `direction` (`in`/`out`), `from_me`, `origin`, `sender_type` y, cuando se detecta un sector, `routing:{area,confidence}` (ej. una TV → `{"area":"Electrónicos","confidence":0.92}`) para que Zarko asigne el responsable del área; también
 `sender_name`; en un `message.status` cuya fila aún no está guardada,
 `body`/`type`/`created_at`/`contact_name` pueden ser `null` y el origen
 `unknown`, nunca campos ausentes.
