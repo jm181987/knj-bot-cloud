@@ -465,3 +465,47 @@ test('password inbox ignores bot/company commercial state entirely',async()=>{
   assert.equal((await badOrigin.json()).code,'extension_origin');
  }finally{close()}
 });
+
+test('real Chrome side panel headers: POST login has Origin, GET inbox and badge do not',async()=>{
+ // Con host_permissions, Chrome manda Origin: chrome-extension://<id> en el
+ // POST de login, pero NO manda Origin en los GET de la bandeja y el badge.
+ // Exigirlo en el GET dejaba el panel en «Solicitud no autorizada desde
+ // esta extensión.» después de entrar con la contraseña correcta.
+ const {base,close}=await fixture({allowed:false,managedBotsMode:'empty'});
+ try{
+  const ok=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'});
+  assert.equal(ok.status,200,'el POST con Origin de extensión entra');
+  const {token}=await ok.json();
+  const inbox=await fetch(base+'/channel-inbox?operator=2&bot=7',
+   {headers:{'X-Extension-Session':token,'X-KNJ-Extension':'1'}});
+  assert.equal(inbox.status,200,'el GET sin Origin de Chrome debe abrir la bandeja');
+  assert.equal((await inbox.json()).threads.length,1);
+  // La v3.2.3 instalada tampoco manda el header propio en el GET: con el
+  // token válido igual entra tras el deploy, sin esperar a redescargar.
+  assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=7',
+   {headers:{'X-Extension-Session':token}})).status,200);
+  const badge=await fetch(base+'/channel-inbox?operator=2&badge=1&bot=7',
+   {headers:{'X-Extension-Session':token,'X-KNJ-Extension':'1'}});
+  assert.equal(badge.status,200,'el GET del badge sin Origin debe responder');
+  // Una página web sí manda su Origin: sigue rechazada aunque tenga el token.
+  const web=await fetch(base+'/channel-inbox?operator=2&bot=7',
+   {headers:{Origin:'https://example.com','X-Extension-Session':token,'X-KNJ-Extension':'1'}});
+  assert.equal(web.status,403);
+  assert.equal((await web.json()).code,'extension_origin');
+  // Con token inválido no hay bandeja, venga o no el Origin.
+  assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=7',
+   {headers:{'X-Extension-Session':'f'.repeat(64),'X-KNJ-Extension':'1'}})).status,401);
+  // Login: origen web rechazado aunque copie el header propio; sin Origin
+  // pero con el header de la extensión entra (la contraseña y el bloqueo
+  // por intentos son la autorización, no el Origin).
+  const webLogin=await fetch(base+'/extension-session',{method:'POST',
+   headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:'https://example.com','X-KNJ-Extension':'1'},
+   body:new URLSearchParams({action:'password',password:'clave-del-equipo-1',bot:'7'})});
+  assert.equal(webLogin.status,403);
+  assert.equal((await webLogin.json()).code,'extension_origin');
+  const headerLogin=await fetch(base+'/extension-session',{method:'POST',
+   headers:{'Content-Type':'application/x-www-form-urlencoded','X-KNJ-Extension':'1'},
+   body:new URLSearchParams({action:'password',password:'clave-del-equipo-1',bot:'7'})});
+  assert.equal(headerLogin.status,200);
+ }finally{close()}
+});

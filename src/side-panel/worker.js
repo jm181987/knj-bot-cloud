@@ -22,7 +22,7 @@ async function refresh(){
   if(!token){if(request===revision)await show(0);return}
   const r=await fetch(origin+'/channel-inbox?operator=2&badge=1&bot='+encodeURIComponent(bot),{
    credentials:'omit',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
-   headers:token?{'X-Extension-Session':token}:{}
+   headers:token?{'X-Extension-Session':token,'X-KNJ-Extension':'1'}:{'X-KNJ-Extension':'1'}
   });
   if(token&&r.status===401){
    // Solo se borra si sigue guardado el token que falló: si el usuario ya
