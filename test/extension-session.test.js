@@ -4,6 +4,7 @@ import {createServer} from 'node:http';
 import {createExtensionSessions,extensionSessionTtl} from '../src/extension-session.js';
 import {createAdmin} from '../src/admin.js';
 import {hashPassword} from '../src/access.js';
+import {readFileSync} from 'node:fs';
 
 test('extension sessions expire, revoke and stay scoped to one bot',()=>{
  let now=1000000;
@@ -30,9 +31,11 @@ async function fixture(){
  const commercial={
   ready:()=>true,
   portalCandidates:async email=>email==='agente@example.com'
-   ?[{bot_id:7,enabled:true,role:'agent',revision:3,password_hash:agentHash}]:[],
+   ?[{bot_id:7,enabled:true,role:'agent',revision:3,password_hash:agentHash}]
+   :email.toLowerCase()==='mathias'
+   ?[{bot_id:7,enabled:true,role:'owner',revision:5,password_hash:agentHash,email:'Mathias'}]:[],
   portalBots:async(email,ids)=>ids.map(String).includes('7')
-   ?[{bot_id:7,role:'agent',revision:3,name:'Soporte',company_name:'Empresa',local_runtime:true,allowed:true}]:[],
+   ?[{bot_id:7,role:email.toLowerCase()==='mathias'?'owner':'agent',revision:email.toLowerCase()==='mathias'?5:3,name:'Soporte',company_name:'Empresa',local_runtime:true,allowed:true}]:[],
   managedBots:async()=>[{id:7,name:'Soporte',company_name:'Empresa',local_runtime:true}]
  };
  const runtime={origin:'https://chat.example.com',operatorThreads:async()=>[],thread:async()=>null,history:async()=>[]};
@@ -114,5 +117,26 @@ test('central owner can log in to the extension and failures lock out',async()=>
   for(let i=0;i<5;i++)
    assert.equal((await login(base,{email:'agente@example.com',password:'clave-equivocada-1',bot:'7'})).status,401);
   assert.equal((await login(base,{email:'agente@example.com',password:'clave-agente-larga-1',bot:'7'})).status,429);
+ }finally{close()}
+});
+
+test('extension login accepts a client username without @ and any capitalization',async()=>{
+ // Regresión Mathias: la cuenta histórica del cliente es un usuario
+ // («mathias», guardado «Mathias»), no un correo. El panel lo bloqueaba
+ // con type=email y la búsqueda en DB era exacta en capitalización.
+ const db=readFileSync(new URL('../src/db.js',import.meta.url),'utf8');
+ assert.match(db,/portalCandidates[\s\S]{0,400}lower\(btrim\(a\.email\)\)=lower\(\$1\)/);
+ assert.match(db,/portalBots[\s\S]{0,700}lower\(btrim\(a\.email\)\)=lower\(\$1\)/);
+ const {base,close}=await fixture();
+ try{
+  const ok=await login(base,{email:'Mathias',password:'clave-agente-larga-1',bot:'7'});
+  assert.equal(ok.status,200);
+  const {token,role}=await ok.json();
+  assert.equal(role,'owner');
+  assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=7',
+   {headers:{Origin:extOrigin,'X-Extension-Session':token}})).status,200);
+  // Sin grant en otro bot sigue rechazado con el mismo mensaje genérico.
+  const noGrant=await login(base,{email:'mathias',password:'clave-agente-larga-1',bot:'8'});
+  assert.equal(noGrant.status,401);
  }finally{close()}
 });
