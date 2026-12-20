@@ -33,6 +33,16 @@ function fixture(){
   {id:'MSG1',instance_id:'10',contact:'59811111111',direction:'in',body:'precio?',type:'text',status:'received',created_at:'2026-12-18T10:01:00.000Z',cursor:'1'}
  ];
  const webhooks=new Map(),sent=[],audit=[],aiStates=new Map();
+ const audioBytes=Buffer.concat([Buffer.from('OggS'),Buffer.from([0,2,3,4,5,6,7,8])]);
+ const videoBytes=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypisom'),Buffer.from([9,10,11,12])]);
+ const attachments=new Map([
+  ['10:59894920949@s.whatsapp.net:AUD1',{filename:'nota de voz.ogg',mime:'audio/ogg',kind:'audio',content:audioBytes}],
+  ['10:59894920949@s.whatsapp.net:VID1',{filename:'video.mp4',mime:'video/mp4',kind:'video',content:videoBytes}],
+  ['10:59894920949@s.whatsapp.net:IMG1',{filename:'../../foto "x".jpg',mime:'image/jpeg',kind:'image',content:Buffer.from([0xff,0xd8,0xff,0xe0,1,2])}],
+  ['10:59894920949@s.whatsapp.net:DOC1',{filename:'evil.html',mime:'text/html',kind:'document',content:Buffer.from('<html><script>1</script>')}],
+  ['10:59894920949@s.whatsapp.net:OLD1',{expired:true}],
+  ['10:59894920949@s.whatsapp.net:QUOTA1',{unavailable:true}]
+ ]);
  const store={
   bot:(id,scope)=>inScope(id,scope),
   audit:(...v)=>audit.push(v),
@@ -49,6 +59,12 @@ function fixture(){
    if(!inScope(id,scope))throw missing();
    const phone=contactJid.split('@')[0];
    return messages.filter(m=>m.instance_id===id&&m.contact===phone&&(after===null||BigInt(m.cursor)<BigInt(after))).slice(0,limit);
+  },
+  getMessageAttachment:(id,scope,contactJid,messageId)=>{
+   if(!inScope(id,scope))return null;
+   // Alias-aware like the real store: the LID thread is the same person.
+   const contact=contactJid==='123456@lid'?'59894920949@s.whatsapp.net':contactJid;
+   return attachments.get(id+':'+contact+':'+messageId)||null;
   },
   getConversationAi:(id,scope,phone)=>{
    if(!inScope(id,scope)?.local_runtime)throw missing();
@@ -87,7 +103,7 @@ function fixture(){
    return contactJid==='59894920949@s.whatsapp.net'||contactJid==='123456@lid'
     ?{content:Buffer.from([0xff,0xd8,0xff,0xd9]),mime:'image/jpeg'}:null}
  };
- return {store,runtime,bots,webhooks,sent,audit,aiStates};
+ return {store,runtime,bots,webhooks,sent,audit,aiStates,audioBytes,videoBytes};
 }
 
 async function system(t){
@@ -100,8 +116,8 @@ async function system(t){
   const r=await fetch('http://127.0.0.1:'+server.address().port+path,{method,headers:{Authorization:'Bearer '+token,...(body!==undefined?{'Content-Type':'application/json'}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
   return {status:r.status,body:await r.json()};
  };
- const callRaw=async(path,{method='GET',token=globalToken}={})=>{
-  const r=await fetch('http://127.0.0.1:'+server.address().port+path,{method,headers:{Authorization:'Bearer '+token}});
+ const callRaw=async(path,{method='GET',token=globalToken,headers={}}={})=>{
+  const r=await fetch('http://127.0.0.1:'+server.address().port+path,{method,headers:{Authorization:'Bearer '+token,...headers}});
   return {status:r.status,headers:r.headers,body:Buffer.from(await r.arrayBuffer())};
  };
  return {...f,call,callRaw};
@@ -459,4 +475,91 @@ test('profile photo: bytes, LID, scope, tenant isolation and 404 fallback',async
  // Tenant key of company 2 cannot read company 1 instance photos.
  const cross=await f.callRaw(base+'/instances/10/conversations/59894920949/profile-photo',{token:tenant2Token});
  assert.equal(cross.status,404);
+});
+
+test('message attachment: audio/video/image bytes, Range seeking, HEAD, scope and tenant isolation',async t=>{
+ const f=await system(t);
+ const url=mid=>base+'/instances/10/conversations/59894920949/messages/'+mid+'/attachment';
+ const json=r=>JSON.parse(r.body.toString());
+ // Audio inline with safe MIME, private no-store and a safe filename.
+ const audio=await f.callRaw(url('AUD1'),{token:readToken});
+ assert.equal(audio.status,200);
+ assert.equal(audio.headers.get('content-type'),'audio/ogg');
+ assert.equal(audio.headers.get('content-length'),String(f.audioBytes.length));
+ assert.equal(audio.headers.get('accept-ranges'),'bytes');
+ assert.equal(audio.headers.get('cache-control'),'private, no-store');
+ assert.equal(audio.headers.get('x-content-type-options'),'nosniff');
+ assert.match(audio.headers.get('content-disposition'),/^inline; filename=archivo; filename\*=UTF-8''nota%20de%20voz\.ogg$/);
+ assert.deepEqual(audio.body,f.audioBytes);
+ // Range: closed, open-ended and suffix forms all seek (206).
+ const part=await f.callRaw(url('AUD1'),{token:readToken,headers:{Range:'bytes=2-5'}});
+ assert.equal(part.status,206);
+ assert.equal(part.headers.get('content-range'),'bytes 2-5/'+f.audioBytes.length);
+ assert.equal(part.headers.get('content-length'),'4');
+ assert.deepEqual(part.body,f.audioBytes.subarray(2,6));
+ const open=await f.callRaw(url('VID1'),{token:tenantToken,headers:{Range:'bytes=8-'}});
+ assert.equal(open.status,206);
+ assert.equal(open.headers.get('content-type'),'video/mp4');
+ assert.deepEqual(open.body,f.videoBytes.subarray(8));
+ const suffix=await f.callRaw(url('VID1'),{token:readToken,headers:{Range:'bytes=-3'}});
+ assert.equal(suffix.status,206);
+ assert.deepEqual(suffix.body,f.videoBytes.subarray(f.videoBytes.length-3));
+ // Unsatisfiable and multi-range requests are a JSON 416 with the total.
+ for(const range of ['bytes=999-','bytes=0-1,3-4','bytes=5-2']){
+  const bad=await f.callRaw(url('AUD1'),{token:readToken,headers:{Range:range}});
+  assert.equal(bad.status,416,range);
+  assert.equal(bad.headers.get('content-range'),'bytes */'+f.audioBytes.length);
+  assert.equal(json(bad).error.code,'range_not_satisfiable');
+ }
+ // HEAD: same headers, no body.
+ const head=await f.callRaw(url('VID1'),{method:'HEAD',token:readToken});
+ assert.equal(head.status,200);
+ assert.equal(head.headers.get('content-type'),'video/mp4');
+ assert.equal(head.headers.get('content-length'),String(f.videoBytes.length));
+ assert.equal(head.body.length,0);
+ // Image: path traversal / quotes in the archived name never reach the header raw.
+ const image=await f.callRaw(url('IMG1'),{token:tenantToken});
+ assert.equal(image.status,200);
+ assert.equal(image.headers.get('content-type'),'image/jpeg');
+ assert.match(image.headers.get('content-disposition'),/filename\*=UTF-8''foto%20%22x%22\.jpg$/);
+ assert.doesNotMatch(image.headers.get('content-disposition'),/\.\./);
+ // A document whose declared type is not inline-safe degrades to octet-stream.
+ const doc=await f.callRaw(url('DOC1'),{token:readToken});
+ assert.equal(doc.status,200);
+ assert.equal(doc.headers.get('content-type'),'application/octet-stream');
+ // The LID segment addresses the same conversation (alias-aware store).
+ const lid=await f.callRaw(base+'/instances/10/conversations/123456%40lid/messages/AUD1/attachment',{token:tenantToken});
+ assert.equal(lid.status,200);
+ assert.deepEqual(lid.body,f.audioBytes);
+ // Writer-only key has no messages:read.
+ const denied=await f.callRaw(url('AUD1'),{token:writerToken});
+ assert.equal(denied.status,403);
+ assert.equal(json(denied).error.code,'forbidden');
+ // Another company's key gets the generic 404: no existence leak, no bytes.
+ const cross=await f.callRaw(url('AUD1'),{token:tenant2Token});
+ assert.equal(cross.status,404);
+ assert.equal(json(cross).error.code,'not_found');
+ assert.doesNotMatch(cross.body.toString(),/nota|OggS/);
+ // No attachment / wrong conversation: attachment_not_found.
+ for(const path of [url('MSG2'),base+'/instances/10/conversations/59811111111/messages/AUD1/attachment']){
+  const none=await f.callRaw(path,{token:readToken});
+  assert.equal(none.status,404,path);
+  assert.equal(json(none).error.code,'attachment_not_found');
+ }
+ // Expired archive and never-archived content are distinct clear 404s.
+ const expired=await f.callRaw(url('OLD1'),{token:readToken});
+ assert.equal(expired.status,404);
+ assert.equal(json(expired).error.code,'attachment_expired');
+ const unavailable=await f.callRaw(url('QUOTA1'),{token:readToken});
+ assert.equal(unavailable.status,404);
+ assert.equal(json(unavailable).error.code,'attachment_unavailable');
+ // Method and message-id validation.
+ const post=await f.callRaw(url('AUD1'),{method:'POST',token:readToken});
+ assert.equal(post.status,405);
+ assert.equal(post.headers.get('allow'),'GET, HEAD');
+ assert.equal((await f.callRaw(url('a%2Fb'),{token:readToken})).status,400);
+ // OpenAPI documents both methods.
+ const spec=await f.call(base+'/openapi.json');
+ const path=spec.body.paths['/instances/{id}/conversations/{phone}/messages/{message_id}/attachment'];
+ assert.ok(path?.get&&path?.head);
 });
