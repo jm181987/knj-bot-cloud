@@ -16,7 +16,30 @@ export function enhancementSettings(v={}){
  // areas the bot may transfer to. Both kept only when explicitly provided
  // so existing settings shapes are unchanged; re-syncing without an area
  // (deactivated/deleted in the CRM) or [] removes it from the bot.
- return {batchSeconds:wait,voiceEnabled:v.voiceEnabled===true,voiceOnlyAudio:v.voiceOnlyAudio===true,voice,voiceSpeed:voiceSpeed(v.voiceSpeed??0.85),memoryEnabled:v.memoryEnabled===true,...(typeof v.documentAnalysisEnabled==='boolean'?{documentAnalysisEnabled:v.documentAnalysisEnabled}:{}),followupEnabled:v.followupEnabled===true,followupConsentDefault:v.followupConsentDefault===true,followupHours:hours,...(v.routing_agents!==undefined?{routing_agents:sanitizeRoutingAgents(v.routing_agents)}:{}),...(v.routing_areas!==undefined?{routing_areas:sanitizeRoutingAreas(v.routing_areas)}:{})};
+ return {batchSeconds:wait,voiceEnabled:v.voiceEnabled===true||v.voiceOnlyAudio===true,voiceOnlyAudio:v.voiceOnlyAudio===true,voice,voiceSpeed:voiceSpeed(v.voiceSpeed??0.85),memoryEnabled:v.memoryEnabled===true,...(typeof v.documentAnalysisEnabled==='boolean'?{documentAnalysisEnabled:v.documentAnalysisEnabled}:{}),followupEnabled:v.followupEnabled===true,followupConsentDefault:v.followupConsentDefault===true,followupHours:hours,...(v.routing_agents!==undefined?{routing_agents:sanitizeRoutingAgents(v.routing_agents)}:{}),...(v.routing_areas!==undefined?{routing_areas:sanitizeRoutingAreas(v.routing_areas)}:{})};
 }
 export function memoryReference(rows=[]){return rows.filter(r=>r.direction==='in'&&typeof r.body==='string'&&r.body.trim()).map(r=>r.body.slice(0,350)).join('\n').slice(-3000)}
 export const optedOut=text=>/^(?:stop|baja|cancelar|no me (?:escribas|contactes)(?: más)?|no quiero recibir mensajes)[.!\s]*$/i.test(String(text).trim());
+
+// "Responder con voz solo cuando el cliente envía audio" is itself the
+// switch Jorge turns on: it must imply voice replies even when the
+// general "Responder con notas de voz" box was left unchecked (settings
+// saved that way answered audios with text). Existing saved settings are
+// honoured at runtime too, without needing a re-save.
+export function shouldReplyWithVoice(settings,kind){
+ const voiceOnlyAudio=settings?.voiceOnlyAudio===true;
+ const voiceEnabled=settings?.voiceEnabled===true||voiceOnlyAudio;
+ return voiceEnabled&&(!voiceOnlyAudio||kind==='audio');
+}
+// Build the WhatsApp payload for a bot reply: voice note when the voice
+// settings say so for this incoming kind, text otherwise. A TTS failure
+// falls back to text but is reported through onError with its reason, so
+// it never fails silently.
+export async function voiceReplyPayload({settings,kind,text,speak,bot=null,onError=()=>{}}){
+ if(!shouldReplyWithVoice(settings,kind)||typeof speak!=='function')return {text};
+ try{
+  const audio=await speak(text,settings.voice,bot,settings.voiceSpeed??0.85);
+  if(!Buffer.isBuffer(audio)||audio.length<4||audio.subarray(0,4).toString()!=='OggS')throw Object.assign(Error('Invalid voice audio'),{code:'VOICE_INVALID_AUDIO'});
+  return {audio,mimetype:'audio/ogg; codecs=opus',ptt:true};
+ }catch(e){onError(e);return {text}}
+}
