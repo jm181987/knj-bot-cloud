@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {createMultiBot} from '../src/multibot.js';
 
-function setup(overrides = {}) {
+function setup(overrides = {}, random = () => 0) {
  let time = 0, running = true, status, resets = 0;
  const sockets = [];
  const db = {
@@ -24,7 +24,7 @@ function setup(overrides = {}) {
    return socket;
   }
  };
- const bot = createMultiBot({db,key:'a'.repeat(64),load:async()=>lib,now:()=>time});
+ const bot = createMultiBot({db,key:'a'.repeat(64),load:async()=>lib,now:()=>time,random});
  async function event(code) {
   sockets.at(-1).ev.emit('connection.update', code ?
    {connection:'close', lastDisconnect:{error:{output:{statusCode:code}}}} :
@@ -75,4 +75,31 @@ test('stop during credential persistence cannot create an orphan socket', async 
  resolve();
  await Promise.all([starting,stopping]);
  assert.equal(sockets.length,0);
+});
+
+test('428 tras conexion larga espera el jitter antes de reconectar', async () => {
+ // random 0.5 => jitter de 5000 ms sobre el cooldown 0 del primer 428.
+ const {bot,sockets,event,advance} = setup({}, () => 0.5);
+ await bot.tick(); await event(); advance(10000000); await event(428);
+ advance(4999); await bot.tick(); assert.equal(sockets.length,1);
+ advance(1); await bot.tick(); assert.equal(sockets.length,2);
+});
+
+test('mensajes no directos se filtran sin loguear; otros motivos si', async () => {
+ const {bot,sockets} = setup();
+ await bot.tick();
+ const logs = [], original = console.log;
+ console.log = (...args) => logs.push(args.join(' '));
+ try {
+  const ev = sockets[0].ev;
+  // Grupo: unsupported_address, filtrado en silencio.
+  ev.emit('messages.upsert', {type:'notify', messages:[
+   {key:{remoteJid:'120363000000000000@g.us', id:'g1'}, message:{conversation:'hola'}},
+   {key:{remoteJid:'status@broadcast', id:'s1'}, message:{conversation:'hola'}}]});
+  // Directo sin id: missing_id, sigue visible en el log.
+  ev.emit('messages.upsert', {type:'notify', messages:[
+   {key:{remoteJid:'59800000000@s.whatsapp.net'}, message:{conversation:'hola'}}]});
+ } finally { console.log = original; }
+ assert.ok(!logs.some(line => line.includes('unsupported_address')), logs.join('\n'));
+ assert.ok(logs.some(line => line.includes('missing_id')), logs.join('\n'));
 });

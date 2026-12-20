@@ -39,7 +39,7 @@ test('Baileys disconnect alerts do not block reconnect, ignore pairing and manua
  const lib={BufferJSON:{replacer:(k,v)=>v,reviver:(k,v)=>v},initAuthCreds:()=>({registered}),makeWASocket:()=>{const s={ev:new EventEmitter(),end(){s.ev.emit('connection.update',{connection:'close'})}};sockets.push(s);return s}};
  let release;const slow=new Promise(r=>{release=r});
  const notify=createRuntimeTelegram({env,send:async(e,msg)=>{events.push(msg);if(events.length===1)await slow}});
- const bot=createMultiBot({db,key:'a'.repeat(64),load:async()=>lib,notifyConnection:notify});
+ const bot=createMultiBot({db,key:'a'.repeat(64),load:async()=>lib,notifyConnection:notify,random:()=>0});
  const close=async(code)=>{sockets.at(-1).ev.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:code}}}});await flush()};
  const open=async()=>{sockets.at(-1).ev.emit('connection.update',{connection:'open'});await flush()};
  await bot.tick();await close(515);assert.equal(events.length,0);
