@@ -56,13 +56,13 @@ export function settingsFields(v){
   if(Object.hasOwn(v,'prompt'))out.prompt=string(v.prompt,'prompt',PROMPT_MAX_LENGTH,{empty:true});
   if(Object.hasOwn(v,'ai_enabled'))out.ai_enabled=bool(v.ai_enabled,'ai_enabled');
   if(Object.hasOwn(v,'conversation_settings')){
-    const c=object(v.conversation_settings,[...booleanSettings,'batchSeconds','voice','voiceSpeed','followupHours','routing_agents','routing_areas']);
+    const c=object(v.conversation_settings,[...booleanSettings,'batchSeconds','voice','voiceSpeed','followupHours','routing_agents','routing_areas','owner_alert']);
     for(const key of booleanSettings)if(Object.hasOwn(c,key))bool(c[key],key);
     if(Object.hasOwn(c,'batchSeconds'))integer(c.batchSeconds,'batchSeconds',0,10);
     if(Object.hasOwn(c,'followupHours'))integer(c.followupHours,'followupHours',24,168);
     if(Object.hasOwn(c,'voice')&&(typeof c.voice!=='string'||!/^[a-zA-Z0-9_-]{1,40}$/.test(c.voice)))throw invalid('Voz inválida.');
     if(Object.hasOwn(c,'voiceSpeed')&&(typeof c.voiceSpeed!=='number'||!Number.isFinite(c.voiceSpeed)||c.voiceSpeed<0.65||c.voiceSpeed>1.25))throw invalid('Velocidad inválida.');
-    try{const sanitized=enhancementSettings(c);if(c.routing_agents!==undefined)c.routing_agents=sanitized.routing_agents;if(c.routing_areas!==undefined)c.routing_areas=sanitized.routing_areas}catch{throw invalid('Configuración de conversación inválida.')}
+    try{const sanitized=enhancementSettings(c);if(c.routing_agents!==undefined)c.routing_agents=sanitized.routing_agents;if(c.routing_areas!==undefined)c.routing_areas=sanitized.routing_areas;if(c.owner_alert!==undefined)c.owner_alert=sanitized.owner_alert}catch{throw invalid('Configuración de conversación inválida.')}
     out.conversation_settings=c;
   }
   return out;

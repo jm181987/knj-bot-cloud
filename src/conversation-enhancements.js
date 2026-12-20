@@ -1,5 +1,6 @@
 import {voiceSpeed} from './voice-picker.js';
 import {sanitizeRoutingAgents,sanitizeRoutingAreas} from './area-routing.js';
+import {sanitizeOwnerAlert} from './owner-alerts.js';
 // Per-contact batching, bounded by time, message count and total characters.
 export function createBatcher({delay=3000,maxWait=10000,maxItems=8,maxChars=4000,emit}){
  const pending=new Map();
@@ -16,7 +17,7 @@ export function enhancementSettings(v={}){
  // areas the bot may transfer to. Both kept only when explicitly provided
  // so existing settings shapes are unchanged; re-syncing without an area
  // (deactivated/deleted in the CRM) or [] removes it from the bot.
- return {batchSeconds:wait,voiceEnabled:v.voiceEnabled===true||v.voiceOnlyAudio===true,voiceOnlyAudio:v.voiceOnlyAudio===true,voice,voiceSpeed:voiceSpeed(v.voiceSpeed??0.85),memoryEnabled:v.memoryEnabled===true,...(typeof v.documentAnalysisEnabled==='boolean'?{documentAnalysisEnabled:v.documentAnalysisEnabled}:{}),followupEnabled:v.followupEnabled===true,followupConsentDefault:v.followupConsentDefault===true,followupHours:hours,...(v.routing_agents!==undefined?{routing_agents:sanitizeRoutingAgents(v.routing_agents)}:{}),...(v.routing_areas!==undefined?{routing_areas:sanitizeRoutingAreas(v.routing_areas)}:{})};
+ return {batchSeconds:wait,voiceEnabled:v.voiceEnabled===true||v.voiceOnlyAudio===true,voiceOnlyAudio:v.voiceOnlyAudio===true,voice,voiceSpeed:voiceSpeed(v.voiceSpeed??0.85),memoryEnabled:v.memoryEnabled===true,...(typeof v.documentAnalysisEnabled==='boolean'?{documentAnalysisEnabled:v.documentAnalysisEnabled}:{}),followupEnabled:v.followupEnabled===true,followupConsentDefault:v.followupConsentDefault===true,followupHours:hours,...(v.routing_agents!==undefined?{routing_agents:sanitizeRoutingAgents(v.routing_agents)}:{}),...(v.routing_areas!==undefined?{routing_areas:sanitizeRoutingAreas(v.routing_areas)}:{}),...(v.owner_alert!==undefined?{owner_alert:sanitizeOwnerAlert(v.owner_alert)}:{})};
 }
 export function memoryReference(rows=[]){return rows.filter(r=>r.direction==='in'&&typeof r.body==='string'&&r.body.trim()).map(r=>r.body.slice(0,350)).join('\n').slice(-3000)}
 export const optedOut=text=>/^(?:stop|baja|cancelar|no me (?:escribas|contactes)(?: más)?|no quiero recibir mensajes)[.!\s]*$/i.test(String(text).trim());
