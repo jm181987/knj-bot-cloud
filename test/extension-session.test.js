@@ -91,6 +91,14 @@ test('extension login issues a bot-scoped token without opening the portal',asyn
   assert.equal(out.status,200);
   assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=7',
    {headers:{Origin:extOrigin,'X-Extension-Session':token}})).status,401);
+  // Y volver a entrar con las mismas credenciales emite un token nuevo válido:
+  // el logout no deja la cuenta bloqueada ni cuenta como intento fallido.
+  const again=await login(base,{email:'agente@example.com',password:'clave-agente-larga-1',bot:'7'});
+  assert.equal(again.status,200);
+  const second=(await again.json()).token;
+  assert.notEqual(second,token);
+  assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=7',
+   {headers:{Origin:extOrigin,'X-Extension-Session':second}})).status,200);
  }finally{close()}
 });
 

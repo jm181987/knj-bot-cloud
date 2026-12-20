@@ -25,13 +25,13 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  }
  const manifest=JSON.parse(files.get('manifest.json'));
  assert.deepEqual(manifest.permissions,['sidePanel','alarms','storage']);
- assert.equal(manifest.version,'3.1.1');
+ assert.equal(manifest.version,'3.1.2');
  assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
  assert.deepEqual(JSON.parse(files.get('config.json')),{origin,bot:'7',name:'Atención · Soporte'});
  assert.ok(!zip.includes(key));
- assert.match(files.get('panel.js'),/credentials:extToken\?'omit':'include'/);
+ assert.match(files.get('panel.js'),/credentials:usedToken\?'omit':'include'/);
  assert.match(files.get('panel.js'),/chrome\?\.storage\?\.local/);
  assert.match(files.get('panel.html'),/id="login-form"/);
  assert.doesNotMatch(files.get('panel.html'),/Abrir el portal|href="[^"]*\/login"/);
@@ -122,9 +122,36 @@ test('background unread badge survives a closed panel and clears on read or sign
  alarm=null;await events.start();assert.ok(alarm);
 });
 
+test('background badge 401 for an old token does not delete a newer stored session',async()=>{
+ const events={};
+ const event=name=>({addListener:cb=>{events[name]=cb}});
+ const url=path=>'chrome-extension://'+'a'.repeat(32)+'/'+path;
+ let saved={token:'old-token',bot:'7',origin,expiresAt:Date.now()+86400000},release;
+ const chrome={
+  runtime:{getManifest:()=>({action:{default_title:'Equipo'}}),getURL:url,onInstalled:event('install'),onStartup:event('start'),onMessage:event('message')},
+  action:{setBadgeText(){},setBadgeBackgroundColor(){},setBadgeTextColor(){},setTitle(){}},
+  sidePanel:{setPanelBehavior(){}},
+  alarms:{get:async()=>({name:'operator-unread'}),create(){},onAlarm:event('alarm')},
+  storage:{local:{get:async key=>({[key]:saved}),remove:async()=>{saved=null}}}
+ };
+ const fetch=async(path,opts)=>{
+  if(path===url('config.json'))return {json:async()=>({origin,bot:'7'})};
+  assert.equal(opts.headers['X-Extension-Session'],'old-token');
+  await new Promise(resolve=>{release=resolve});
+  return {ok:false,status:401,headers:{get:()=>'application/json'},json:async()=>({message:'Tu sesión venció.'})};
+ };
+ runInNewContext(readFileSync(new URL('../src/side-panel/worker.js',import.meta.url),'utf8'),
+  {chrome,fetch,AbortSignal,navigator:{userAgent:'Chrome/130.0'}});
+ const inflight=events.alarm({name:'operator-unread'});await flush();
+ // Mientras el badge consultaba con el token viejo, Jorge volvió a entrar.
+ saved={token:'new-token',bot:'7',origin,expiresAt:Date.now()+86400000};
+ release();await inflight;await flush();
+ assert.equal(saved?.token,'new-token','el 401 del token viejo no debe borrar la sesión nueva');
+});
+
 function panelHarness({stored=null,inbox,login}={}){
  const nodes={},calls=[];
- let saved=stored;
+ let saved=stored,tick;
  function node(key){
   return nodes[key]??={value:'',dataset:{},children:[],hidden:false,disabled:false,type:key==='login-password'?'password':'',
    scrollHeight:40,clientHeight:50,scrollTop:0,textContent:'',
@@ -141,8 +168,8 @@ function panelHarness({stored=null,inbox,login}={}){
   return inbox(url,opts);
  };
  const ready=runInNewContext(readFileSync(new URL('../src/side-panel/panel.js',import.meta.url),'utf8'),
-  {document,fetch,chrome,URLSearchParams,AbortSignal,setInterval:()=>{}});
- return {nodes,node,calls,ready,get saved(){return saved}};
+  {document,fetch,chrome,URLSearchParams,AbortSignal,setInterval:cb=>{tick=cb}});
+ return {nodes,node,calls,ready,tick:()=>tick(),get saved(){return saved}};
 }
 const inboxOk=async()=>({ok:true,headers:{get:()=>'application/json'},json:async()=>({token:'op',write:true,threads:[],thread:null,messages:[]})});
 
@@ -174,6 +201,52 @@ test('panel logs in inside the extension, stores only the session token and logs
  assert.equal(h.saved,null);
  assert.equal(h.nodes.access.hidden,false);
  assert.match(h.nodes['login-notice'].textContent,/Sesión cerrada/);
+});
+
+test('panel login after logout survives a stale in-flight refresh answering 401',async()=>{
+ // Regresión 3.1.1: el refresh periódico (cada 3,5 s) podía seguir en vuelo
+ // con el token viejo mientras Jorge cerraba sesión y volvía a entrar; al
+ // responder 401, el panel borraba la sesión NUEVA y lo devolvía al formulario
+ // como si las credenciales no sirvieran.
+ let seq=0,hold=null;
+ const valid=new Set();
+ const json=(body,status=200)=>({ok:status<300,status,headers:{get:()=>'application/json'},json:async()=>body});
+ const h=panelHarness({
+  inbox:async(url,opts)=>{
+   const token=opts.headers?.['X-Extension-Session'];
+   if(hold){const gate=hold;hold=null;await gate}
+   if(token&&valid.has(token))return json({token:'op-'+token,write:true,threads:[],thread:null,messages:[]});
+   if(token)return json({message:'Tu sesión venció. Inicia sesión de nuevo.'},401);
+   return {type:'opaqueredirect',headers:{get:()=>null}};
+  },
+  login:async(url,opts)=>{
+   if(opts.body.get('action')==='logout'){valid.delete(opts.headers['X-Extension-Session']);return json({ok:true})}
+   assert.equal(opts.body.get('password'),'una-clave-larga-123');
+   const token='ext-token-'+(++seq);valid.add(token);
+   return json({token,email:'agente@example.com',expiresAt:Date.now()+86400000});
+  }});
+ const signIn=async()=>{
+  h.node('login-email').value='agente@example.com';
+  h.node('login-password').value='una-clave-larga-123';
+  await h.nodes['login-form'].onsubmit({preventDefault(){}});await flush();await flush();
+ };
+ await h.ready;await flush();
+ await signIn();
+ assert.equal(h.saved.token,'ext-token-1');
+ assert.equal(h.nodes.access.hidden,true);
+ // Refresh en vuelo con el token viejo, todavía sin responder.
+ let release;hold=new Promise(resolve=>{release=resolve});
+ const inflight=h.tick();await flush();
+ await h.nodes.logout.onclick();await flush();
+ assert.equal(h.saved,null);
+ assert.equal(h.nodes.access.hidden,false);
+ await signIn();
+ assert.equal(h.saved.token,'ext-token-2');
+ // Recién ahora responde el refresh viejo: su token ya fue revocado.
+ release();await inflight;await flush();await flush();
+ assert.equal(h.saved?.token,'ext-token-2','la respuesta vieja no debe borrar la sesión nueva');
+ assert.equal(h.nodes.access.hidden,true,'debe seguir dentro de la bandeja');
+ assert.doesNotMatch(h.nodes['login-notice'].textContent,/venció/);
 });
 
 test('panel restores a stored session without asking for login again',async()=>{
