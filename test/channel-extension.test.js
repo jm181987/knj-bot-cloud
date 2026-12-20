@@ -25,7 +25,7 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  }
  const manifest=JSON.parse(files.get('manifest.json'));
  assert.deepEqual(manifest.permissions,['sidePanel','alarms','storage']);
- assert.equal(manifest.version,'3.1.3');
+ assert.equal(manifest.version,'3.2.0');
  assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
@@ -34,6 +34,9 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  assert.match(files.get('panel.js'),/credentials:usedToken\?'omit':'include'/);
  assert.match(files.get('panel.js'),/chrome\?\.storage\?\.local/);
  assert.match(files.get('panel.html'),/id="login-form"/);
+ // Acceso principal solo con contraseña del bot, sin usuario ni correo.
+ assert.match(files.get('panel.html'),/id="password-form"[\s\S]*id="access-password"/);
+ assert.match(files.get('panel.js'),/action:'password'/);
  // Cuentas de cliente históricas usan usuario sin @ (p. ej. «mathias»):
  // un input type=email hace que Chrome bloquee el envío antes del servidor.
  assert.match(files.get('panel.html'),/Usuario o correo<input id="login-email"[^>]*type="text"/);
@@ -44,7 +47,12 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  assert.ok(!zip.includes('private.example'));
  assert.throws(()=>chatExtension('http://example.com','7',bot.name));
  assert.throws(()=>chatExtension(origin,'invalid',bot.name));
- const view=editable=>channelSettingsView({bot,editable,rows:[web],origin,csrf:'test'});
+ const view=editable=>channelSettingsView({bot,editable,rows:[web],origin,csrf:'test',extensionPassword:{configured:true,updatedBy:'admin@example.com'}});
+ assert.match(view(true),/Contraseña de acceso a la extensión/);
+ assert.match(view(true),/Cambiar contraseña/);
+ assert.match(view(true),/Desactivar contraseña de acceso/);
+ assert.match(view(true),/clave compartida del equipo/);
+ assert.doesNotMatch(view(true),/password_hash|scrypt/i);
  assert.match(view(true),/extension=1/);
  assert.match(channelSettingsView({bot,editable:true,rows:[],origin,csrf:'fixture'}),/Descargar extensión multicanal/);
  assert.doesNotMatch(view(false),/extension=1/);
@@ -295,12 +303,33 @@ test('panel forms are selected by id: login first in the DOM never captures the 
   .map(m=>({id:m[1],body:m[2]}));
  // Regresión 3.1.0: login-form es el primer form; querySelector('form') lo capturaba
  // como formulario de respuesta, field quedaba null y el panel moría en «Conectando…».
- assert.equal(forms[0].id,'login-form');
+ assert.equal(forms[0].id,'password-form');
  assert.doesNotMatch(forms[0].body,/<textarea/);
+ assert.ok(forms.find(f=>f.id==='login-form'));
  const reply=forms.find(f=>f.id==='reply-form');
  assert.ok(reply,'falta el formulario de respuesta con id propio');
  assert.match(reply.body,/<textarea id="reply-text"/);
  assert.match(js,/form=el\('reply-form'\),field=el\('reply-text'\)/);
  assert.doesNotMatch(js,/querySelector\('form'\)/);
  assert.match(js,/el\('login-form'\)\.onsubmit/);
+});
+
+test('panel signs in with only the bot access password and stores no password',async()=>{
+ const h=panelHarness({
+  inbox:async(url,opts)=>opts.headers?.['X-Extension-Session']==='pw-token'?inboxOk():{type:'opaqueredirect',headers:{get:()=>null}},
+  login:async(url,opts)=>{
+   assert.equal(opts.body.get('action'),'password');
+   assert.equal(opts.body.get('email'),null);
+   assert.equal(opts.body.get('password'),'clave-del-equipo-1');
+   assert.equal(opts.body.get('bot'),'7');
+   return {ok:true,headers:{get:()=>'application/json'},json:async()=>({token:'pw-token',email:'Equipo · Mathias',role:'agent',expiresAt:Date.now()+86400000})};
+  }});
+ await h.ready;await flush();
+ assert.equal(h.nodes.access.hidden,false);
+ h.node('access-password').value='clave-del-equipo-1';
+ await h.nodes['password-form'].onsubmit({preventDefault(){}});await flush();
+ assert.equal(h.saved.token,'pw-token');
+ assert.ok(!JSON.stringify(h.saved).includes('clave-del-equipo-1'));
+ assert.equal(h.nodes['access-password'].value,'');
+ assert.equal(h.nodes.access.hidden,true);
 });

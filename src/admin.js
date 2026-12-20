@@ -23,7 +23,7 @@ import {chatSearchResponse} from './chat-search.js';
 import {messageMarksResponse} from './message-marks.js';
 import {runtimeView} from './runtime-view.js';
 import {customerLogin,portalView,validTicket} from './customer-portal.js';
-import {createExtensionSessions} from './extension-session.js';
+import {createExtensionSessions,extensionPasswordMinLength} from './extension-session.js';
 import {customerUrl} from './client-home.js';
 import {accountInput,accountEditInput,accountsView} from './central-accounts.js';
 import {clientHome,teamView} from './client-home.js';
@@ -93,6 +93,23 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
  const extensionSessions=createExtensionSessions();
  const extensionOrigin=req=>/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin||'');
  const extensionJson=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));return true};
+ // Contraseña compartida de la extensión por bot: la define el dueño en
+ // Canales. Cambiarla o desactivarla revoca las sesiones que entraron con ella.
+ const extensionPasswordManager={
+  status:bot=>commercial?.extensionPasswordStatus?commercial.extensionPasswordStatus(bot):Promise.resolve({configured:false}),
+  async set(bot,password,actor){
+   if(typeof password!=='string'||password.length<extensionPasswordMinLength||password.length>256)
+    throw Object.assign(Error('La contraseña de acceso debe tener al menos '+extensionPasswordMinLength+' caracteres.'),{code:'CHANNEL_EXTENSION_PASSWORD'});
+   const revision=await commercial.extensionPasswordSave(bot,await hashPassword(password,extensionPasswordMinLength),actor);
+   extensionSessions.revokePasswordSessions(bot);
+   return revision;
+  },
+  async disable(bot,actor){
+   const removed=await commercial.extensionPasswordDelete(bot,actor);
+   extensionSessions.revokePasswordSessions(bot);
+   return removed;
+  }
+ };
  const cleanup=()=>{for(const [id,s] of sessions)if(s.expires<=Date.now())sessions.delete(id)};
  const session=req=>{cleanup();const id=String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='))?.slice(cookieName.length+1);return {id,data:sessions.get(id)}};
  const login=(res,msg='',status=200)=>html(res,status,page('Acceso',`<form class="login" method="post" action="/login">${pageContext.getStore()?.brand?.logo?'<div class="login-logo">'+brandMark(pageContext.getStore(),true)+'</div>':''}<h1>Iniciar sesión</h1><p>Accede a tu espacio de trabajo</p>${msg?'<p class="error" role="alert">'+esc(msg)+'</p>':''}<label>Usuario o correo<input name="email" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="254"></label><label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label><button>Ingresar</button></form>`));
@@ -121,6 +138,15 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
    if(now<blockedUntil)return extensionJson(res,429,{message:'Demasiados intentos. Intenta más tarde.'});
    const loginEmail=String(form.get('email')||'').trim().toLowerCase(),loginPassword=form.get('password')||'',bot=form.get('bot')||'';
    let grant=null;
+   if(form.get('action')==='password'||!loginEmail){
+    // Acceso solo con la contraseña del bot, sin usuario ni correo. El
+    // rechazo es el mismo haya o no contraseña configurada.
+    if(/^[1-9][0-9]{0,17}$/.test(bot)&&loginPassword.length>=1&&loginPassword.length<=256&&commercial.extensionPassword){
+     const saved=await commercial.extensionPassword(bot).catch(()=>null);
+     if(saved?.local_runtime&&saved.allowed&&await verifyPassword(loginPassword,saved.password_hash))
+      grant={email:'Equipo · '+(saved.name||'bot'),bot,role:'agent',revision:String(saved.revision),central:false,kind:'password'};
+    }
+   }else
    if(/^[1-9][0-9]{0,17}$/.test(bot)&&loginEmail.length<=254&&loginPassword.length>=1&&loginPassword.length<=256){
     if(enabled&&loginEmail===email&&timingSafeEqual(expected,scryptSync(loginPassword,salt,64))){
      const row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);
@@ -149,7 +175,11 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
    if(bot!==ext.bot||!['1','2'].includes(q.get('operator')))return extensionJson(res,403,{message:'Esta sesión no tiene acceso a esa bandeja.'});
    if(env.SAAS_ADMIN_ENABLED!=='true'||!commercial?.ready()||!channels())return extensionJson(res,503,{message:'La bandeja no está disponible.'});
    let row,role,allowed;
-   if(ext.central){
+   if(ext.kind==='password'){
+    const saved=commercial.extensionPassword?await commercial.extensionPassword(bot).catch(()=>null):null;
+    if(!saved||String(saved.revision)!==ext.revision){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu acceso a este bot ya no está vigente. Inicia sesión de nuevo.'})}
+    row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);role='agent';allowed=!!saved.allowed;
+   }else if(ext.central){
     if(ext.email!==email){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu sesión venció. Inicia sesión de nuevo.'})}
     row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);role='owner';allowed=true;
    }else{
@@ -199,7 +229,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
     const bot=new URL(req.url,'http://localhost').searchParams.get('bot'),row=rows.find(r=>String(r.bot_id)===bot&&r.local_runtime);
     if(!row||path==='/channels'&&row.role!=='owner'){html(res,403,page('Acceso','Acceso restringido.'));return true}
     Object.assign(pageContext.getStore(),{role:row.role,csrf:data.csrf,portal:true,bot,path});
-    return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role:row.role,allowed:!!row.allowed,portal:true,csrf:data.csrf,actor:data.email,runtime:channels(),readForm,html,page,redirect});
+    return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role:row.role,allowed:!!row.allowed,portal:true,csrf:data.csrf,actor:data.email,runtime:channels(),extensionPassword:extensionPasswordManager,readForm,html,page,redirect});
    }
    if(path==='/visual-flows'){
      const bot=new URL(req.url,'http://localhost').searchParams.get('bot'),row=rows.find(r=>String(r.bot_id)===bot&&r.local_runtime&&r.role==='owner');
@@ -405,7 +435,7 @@ let result,notice='',savedContact='',draft={};try{if(req.method==='POST'){const 
    const bot=new URL(req.url,'http://localhost').searchParams.get('bot'),bots=await commercial.managedBots();
    if(!bot&&req.method==='GET'){html(res,200,page('Canales',channelBotPicker(bots,path)));return true}
    const row=bots.find(b=>String(b.id)===bot&&b.local_runtime);if(!row){html(res,404,page('Canales','Bot no disponible.'));return true}
-   return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role:'owner',allowed:true,portal:false,csrf:data.csrf,actor:data.email,runtime:channels(),readForm,html,page,redirect});
+   return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role:'owner',allowed:true,portal:false,csrf:data.csrf,actor:data.email,runtime:channels(),extensionPassword:extensionPasswordManager,readForm,html,page,redirect});
   }
 
   if(path==='/visual-flows'){
