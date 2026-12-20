@@ -22,6 +22,7 @@ import {chatSearchResponse} from './chat-search.js';
 import {messageMarksResponse} from './message-marks.js';
 import {runtimeView} from './runtime-view.js';
 import {customerLogin,portalView,validTicket} from './customer-portal.js';
+import {createExtensionSessions} from './extension-session.js';
 import {customerUrl} from './client-home.js';
 import {accountInput,accountEditInput,accountsView} from './central-accounts.js';
 import {clientHome,teamView} from './client-home.js';
@@ -88,6 +89,9 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
  const enabled=!!email&&password.length>=16;
  const salt=randomBytes(32),expected=enabled?scryptSync(password,salt,64):null;
  const sessions=new Map();let failures=0,blockedUntil=0,windowStart=Date.now();
+ const extensionSessions=createExtensionSessions();
+ const extensionOrigin=req=>/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin||'');
+ const extensionJson=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));return true};
  const cleanup=()=>{for(const [id,s] of sessions)if(s.expires<=Date.now())sessions.delete(id)};
  const session=req=>{cleanup();const id=String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='))?.slice(cookieName.length+1);return {id,data:sessions.get(id)}};
  const login=(res,msg='',status=200)=>html(res,status,page('Acceso',`<form class="login" method="post" action="/login">${pageContext.getStore()?.brand?.logo?'<div class="login-logo">'+brandMark(pageContext.getStore(),true)+'</div>':''}<h1>Iniciar sesión</h1><p>Accede a tu espacio de trabajo</p>${msg?'<p class="error" role="alert">'+esc(msg)+'</p>':''}<label>Correo<input name="email" type="email" autocomplete="username" required></label><label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label><button>Ingresar</button></form>`));
@@ -101,10 +105,59 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
   if(assets.has(path)&&['GET','HEAD'].includes(req.method)){const [type,body]=assets.get(path);res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff'});res.end(req.method==='HEAD'?undefined:body);return true}
   if(path==='/voice-sample'&&['GET','HEAD'].includes(req.method)){const voice=sampleVoice(new URL(req.url,'http://localhost').searchParams.get('voice'));if(!voice){res.writeHead(404);res.end();return true}try{const audio=readFileSync(new URL('../voice-samples/'+voice+'.ogg',import.meta.url));res.writeHead(200,{'Content-Type':'audio/ogg','Content-Length':audio.length,'Cache-Control':'public, max-age=3600','X-Content-Type-Options':'nosniff'});res.end(req.method==='HEAD'?undefined:audio)}catch{res.writeHead(503,{'Cache-Control':'no-store'});res.end()}return true}
   if(['/brand/logo','/brand/social'].includes(path)&&['GET','HEAD'].includes(req.method)){let asset;try{if(commercial?.ready())asset=await multibot.tenant('brandAsset',path.split('/').at(-1))}catch{}if(!asset){res.writeHead(404,{'Cache-Control':'no-store'});res.end();return true}res.writeHead(200,{'Content-Type':asset.mime,'Content-Length':asset.content.length,'Cache-Control':'public, max-age=300','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'"});res.end(req.method==='HEAD'?undefined:asset.content);return true}
-  if(!['/login','/dashboard','/logout','/connections','/ai-studio','/contacts','/inbox','/inbox-data','/assets/inbox.js','/crm','/automation','/knowledge','/read-chat','/team','/audit','/media','/sales','/crm-export','/crm-tools','/crm-advanced','/quote-pdf','/knowledge-docs','/integrations','/flows','/knowledge-extract','/companies','/subscription','/managed-bots','/plans','/applications','/superadmin','/my-bot','/client-accounts','/customer-portal','/customer-entry','/customer-bot','/customer-inbox','/customer-attachment','/customer-profile-photo','/customer-workspace','/customer-notifications','/customer-upgrade-request','/runtime-admin','/runtime-conversations','/trash','/telegram-settings','/branding-settings','/profitability','/management-api','/visual-flows','/channels','/channel-inbox'].includes(path))return false;
+  if(!['/login','/dashboard','/logout','/connections','/ai-studio','/contacts','/inbox','/inbox-data','/assets/inbox.js','/crm','/automation','/knowledge','/read-chat','/team','/audit','/media','/sales','/crm-export','/crm-tools','/crm-advanced','/quote-pdf','/knowledge-docs','/integrations','/flows','/knowledge-extract','/companies','/subscription','/managed-bots','/plans','/applications','/superadmin','/my-bot','/client-accounts','/customer-portal','/customer-entry','/customer-bot','/customer-inbox','/customer-attachment','/customer-profile-photo','/customer-workspace','/customer-notifications','/customer-upgrade-request','/runtime-admin','/runtime-conversations','/trash','/telegram-settings','/branding-settings','/profitability','/management-api','/visual-flows','/channels','/channel-inbox','/extension-session'].includes(path))return false;
   if(path!=='/customer-notifications')Object.assign(pageContext.getStore(),{brand:await brandVersions(),env});
   if(path==='/plans'){if(env.SAAS_ADMIN_ENABLED!=='true'||env.SAAS_PUBLIC_SIGNUP!=='true'){html(res,404,page('Acceso','No disponible'));return true}if(!commercial?.ready()){html(res,503,page('Acceso','Temporalmente no disponible'));return true}let notice='',code=200;if(req.method==='POST'){try{const form=await readForm(req);if(req.headers['sec-fetch-site']==='cross-site'||!signupGuard.accept(form.get('token'),req.socket.remoteAddress||'unknown'))throw Error();const accepted=await commercial.applicationAdd(applicationInput(form));notice=accepted?'Solicitud recibida. Nos pondremos en contacto contigo.':'Ya existe una solicitud reciente o se alcanzó el límite diario. Intenta mañana.'}catch{notice='No se pudo registrar la solicitud. Revisa los datos o vuelve a intentarlo más tarde.';code=400}}else if(req.method!=='GET'){html(res,405,page('Acceso','Método no permitido'));return true}html(res,code,page('Planes',publicPlans(signupGuard.issue(),notice)));return true}
   if(!enabled&&!remoteAccounts?.configured()){html(res,req.method==='GET'?200:503,page('Configuración','<form class="login"><h1>Bienvenido a KNJ BOT CLOUD</h1><p>El servidor web está disponible. El acceso administrativo todavía no está habilitado.</p><p>Configura ADMIN_EMAIL y ADMIN_PASSWORD (mínimo 16 caracteres) en Coolify y vuelve a desplegar.</p><label>Correo<input type="email" disabled></label><label>Contraseña<input type="password" disabled></label><button type="button" disabled>Ingresar</button></form>'));return true}
+  if(path==='/extension-session'){
+   // Login dentro de la extensión: sin abrir el portal y sin crear cookie web.
+   // El token emitido solo sirve para la bandeja de ese bot (ver abajo).
+   if(req.method!=='POST'||!extensionOrigin(req))return extensionJson(res,403,{message:'Solicitud no autorizada.'});
+   let form;try{form=await readForm(req)}catch{return extensionJson(res,400,{message:'Solicitud inválida.'})}
+   if(form.get('action')==='logout'){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,200,{ok:true})}
+   if(env.SAAS_ADMIN_ENABLED!=='true'||!commercial?.ready()||!channels())return extensionJson(res,503,{message:'La bandeja de la extensión no está disponible.'});
+   const now=Date.now();if(now-windowStart>600000){failures=0;windowStart=now}
+   if(now<blockedUntil)return extensionJson(res,429,{message:'Demasiados intentos. Intenta más tarde.'});
+   const loginEmail=String(form.get('email')||'').trim().toLowerCase(),loginPassword=form.get('password')||'',bot=form.get('bot')||'';
+   let grant=null;
+   if(/^[1-9][0-9]{0,17}$/.test(bot)&&loginEmail.length<=254&&loginPassword.length>=1&&loginPassword.length<=256){
+    if(enabled&&loginEmail===email&&timingSafeEqual(expected,scryptSync(loginPassword,salt,64))){
+     const row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);
+     if(row)grant={email,bot,role:'owner',revision:'0',central:true};
+    }else{
+     const grants=await customerLogin(await commercial.portalCandidates(loginEmail),loginPassword);
+     const mine=grants.find(g=>g.bot===bot);
+     if(mine){
+      const row=(await commercial.portalBots(loginEmail,[bot])).find(r=>String(r.bot_id)===bot&&r.local_runtime&&String(r.revision)===mine.revision);
+      if(row)grant={email:loginEmail,bot,role:row.role,revision:mine.revision,central:false};
+     }
+    }
+   }
+   if(!grant){failures++;if(failures>=5){blockedUntil=now+60000;failures=0}return extensionJson(res,401,{message:'Credenciales incorrectas o sin acceso a este bot.'})}
+   failures=0;
+   const issued=extensionSessions.issue(grant);
+   return extensionJson(res,200,{token:issued.token,expiresAt:issued.expires,email:grant.email,role:grant.role});
+  }
+  if(path==='/channel-inbox'&&req.headers['x-extension-session']){
+   // Token de extensión: solo bandeja de operador del bot de la sesión, sin
+   // acceso al portal ni a configuración. El permiso se revalida en cada uso.
+   if(!extensionOrigin(req))return extensionJson(res,403,{message:'Solicitud no autorizada.'});
+   const ext=extensionSessions.get(req.headers['x-extension-session']);
+   if(!ext)return extensionJson(res,401,{message:'Tu sesión venció. Inicia sesión de nuevo.'});
+   const q=new URL(req.url,'http://localhost').searchParams,bot=q.get('bot')||'';
+   if(bot!==ext.bot||!['1','2'].includes(q.get('operator')))return extensionJson(res,403,{message:'Esta sesión no tiene acceso a esa bandeja.'});
+   if(env.SAAS_ADMIN_ENABLED!=='true'||!commercial?.ready()||!channels())return extensionJson(res,503,{message:'La bandeja no está disponible.'});
+   let row,role,allowed;
+   if(ext.central){
+    if(ext.email!==email){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu sesión venció. Inicia sesión de nuevo.'})}
+    row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);role='owner';allowed=true;
+   }else{
+    row=(await commercial.portalBots(ext.email,[bot])).find(r=>String(r.bot_id)===bot&&r.local_runtime&&String(r.revision)===ext.revision);
+    role=row?.role;allowed=!!row?.allowed;
+   }
+   if(!row||!['owner','agent','viewer'].includes(role)){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu acceso a este bot ya no está vigente. Inicia sesión de nuevo.'})}
+   return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role,allowed,portal:!ext.central,csrf:ext.csrf,actor:ext.email,runtime:channels(),readForm,html,page,redirect});
+  }
   const {id,data}=session(req);
   if(data&&env.SAAS_ADMIN_ENABLED==='true'&&!data.portal&&(data.email!==email||data.role!=='owner'||data.remote)){sessions.delete(id);redirect(res,'/login',{'Set-Cookie':cookieName+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'});return true}
   if(path==='/login'&&req.method==='GET'){if(data)redirect(res,data.portal?'/customer-portal':env.SAAS_ADMIN_ENABLED==='true'&&data.role==='owner'?'/superadmin':'/my-bot');else login(res);return true}

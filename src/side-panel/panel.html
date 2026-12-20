@@ -3,8 +3,15 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Atención al cliente</title><link rel="stylesheet" href="panel.css"><script src="panel.js" defer></script>
 </head><body>
-<header><button id="back" hidden aria-label="Volver a la bandeja">←</button><div><small id="bot">Atención multicanal</small><h1 id="title">Bandeja de clientes</h1></div><span id="total" hidden></span></header>
-<section id="access" hidden><h2>Accede a tu bandeja</h2><p>Inicia sesión con una cuenta autorizada para este bot en el mismo perfil del navegador.</p><a id="login" target="_blank" rel="noopener noreferrer">Abrir el portal</a><button id="retry">Volver a comprobar</button></section>
+<header><button id="back" hidden aria-label="Volver a la bandeja">←</button><div><small id="bot">Atención multicanal</small><h1 id="title">Bandeja de clientes</h1><small id="account" hidden></small></div><span id="total" hidden></span><button id="logout" hidden>Cerrar sesión</button></header>
+<section id="access" hidden><h2>Inicia sesión</h2><p>Ingresa con tu cuenta autorizada para este bot, sin abrir el portal. La sesión queda guardada en esta extensión; tu contraseña nunca se guarda.</p>
+<p id="login-notice" role="alert" hidden></p>
+<form id="login-form">
+<label>Correo<input id="login-email" name="email" type="email" autocomplete="username" required maxlength="254" placeholder="tu@correo.com"></label>
+<label>Contraseña<span class="password-row"><input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="256" placeholder="Tu contraseña"><button id="toggle-password" type="button" aria-pressed="false">Mostrar</button></span></label>
+<button id="login-submit" type="submit">Ingresar</button>
+</form>
+<button id="retry" type="button">Ya tengo sesión en el navegador, volver a comprobar</button></section>
 <section id="inbox" hidden>
 <nav id="filters" aria-label="Filtrar por canal"><button id="all" aria-pressed="true">Todos</button><button id="whatsapp" aria-pressed="false">WhatsApp</button><button id="telegram" aria-pressed="false">Telegram</button><button id="webchat" aria-pressed="false">Chat web</button></nav><input type="search" id="search" aria-label="Buscar chats" placeholder="Buscar cliente, número o mensaje"><div id="list"></div></section>
 <section id="chat" hidden>

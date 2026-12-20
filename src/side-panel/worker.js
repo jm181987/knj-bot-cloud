@@ -14,9 +14,16 @@ async function refresh(){
  const request=++revision;
  try{
   const {origin,bot}=await fetch(chrome.runtime.getURL('config.json')).then(r=>r.json());
+  let token='';
+  try{
+   const saved=(await chrome.storage?.local?.get('knjExtensionSession'))?.knjExtensionSession;
+   if(saved?.token&&saved.bot===bot&&saved.origin===origin&&(!saved.expiresAt||saved.expiresAt>Date.now()))token=saved.token;
+  }catch{}
   const r=await fetch(origin+'/channel-inbox?operator=2&badge=1&bot='+encodeURIComponent(bot),{
-   credentials:'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000)
+   credentials:token?'omit':'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
+   headers:token?{'X-Extension-Session':token}:{}
   });
+  if(token&&r.status===401){try{await chrome.storage?.local?.remove('knjExtensionSession')}catch{}}
   let total=0;
   if(r.ok&&r.headers.get('content-type')?.includes('application/json')){
    total=(await r.json()).unread;

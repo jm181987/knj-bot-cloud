@@ -24,14 +24,19 @@ test('owner download contains a host-scoped operator panel without visitor keys 
   i=start+size;
  }
  const manifest=JSON.parse(files.get('manifest.json'));
- assert.deepEqual(manifest.permissions,['sidePanel','alarms']);
+ assert.deepEqual(manifest.permissions,['sidePanel','alarms','storage']);
+ assert.equal(manifest.version,'3.1.0');
  assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
  assert.deepEqual(JSON.parse(files.get('config.json')),{origin,bot:'7',name:'Atención · Soporte'});
  assert.ok(!zip.includes(key));
- assert.match(files.get('panel.js'),/credentials:'include'/);
+ assert.match(files.get('panel.js'),/credentials:extToken\?'omit':'include'/);
+ assert.match(files.get('panel.js'),/chrome\?\.storage\?\.local/);
+ assert.match(files.get('panel.html'),/id="login-form"/);
+ assert.doesNotMatch(files.get('panel.html'),/Abrir el portal|href="[^"]*\/login"/);
  assert.doesNotMatch(files.get('panel.js'),/localStorage|chat-web|X-Chat-Visitor/);
+ assert.doesNotMatch(files.get('config.json'),/token|password/i);
  assert.ok(!zip.includes('private.example'));
  assert.throws(()=>chatExtension('http://example.com','7',bot.name));
  assert.throws(()=>chatExtension(origin,'invalid',bot.name));
@@ -115,4 +120,93 @@ test('background unread badge survives a closed panel and clears on read or sign
  assert.equal(updates.at(-1),'6');
  loggedIn=false;await events.alarm(alarm);assert.equal(updates.at(-1),'');
  alarm=null;await events.start();assert.ok(alarm);
+});
+
+function panelHarness({stored=null,inbox,login}={}){
+ const nodes={},calls=[];
+ let saved=stored;
+ function node(key){
+  return nodes[key]??={value:'',dataset:{},children:[],hidden:false,disabled:false,type:key==='login-password'?'password':'',
+   scrollHeight:40,clientHeight:50,scrollTop:0,textContent:'',
+   setAttribute(){},querySelector:node,append(...items){this.children.push(...items)},focus(){},
+   replaceChildren(...items){this.children=items;this.lastElementChild=items.at(-1)}};
+ }
+ const document={getElementById:node,querySelector:node,createElement:()=>node(Symbol()),createTextNode:t=>t,addEventListener(){}};
+ const chrome={runtime:{sendMessage:async()=>{}},storage:{local:{
+  get:async key=>({[key]:saved}),set:async value=>{saved=value.knjExtensionSession},remove:async()=>{saved=null}}}};
+ const fetch=async(url,opts={})=>{
+  calls.push({url,opts});
+  if(url==='config.json')return {json:async()=>({origin,bot:'7',name:'Soporte'})};
+  if(url===origin+'/extension-session')return login(url,opts);
+  return inbox(url,opts);
+ };
+ const ready=runInNewContext(readFileSync(new URL('../src/side-panel/panel.js',import.meta.url),'utf8'),
+  {document,fetch,chrome,URLSearchParams,AbortSignal,setInterval:()=>{}});
+ return {nodes,node,calls,ready,get saved(){return saved}};
+}
+const inboxOk=async()=>({ok:true,headers:{get:()=>'application/json'},json:async()=>({token:'op',write:true,threads:[],thread:null,messages:[]})});
+
+test('panel logs in inside the extension, stores only the session token and logs out',async()=>{
+ const h=panelHarness({
+  inbox:async(url,opts)=>opts.headers?.['X-Extension-Session']==='ext-token'?inboxOk():{type:'opaqueredirect',headers:{get:()=>null}},
+  login:async(url,opts)=>{
+   if(opts.body.get('action')==='logout'){
+    assert.equal(opts.headers['X-Extension-Session'],'ext-token');
+    return {ok:true,headers:{get:()=>'application/json'},json:async()=>({ok:true})};
+   }
+   assert.equal(opts.credentials,'omit');
+   assert.equal(opts.body.get('email'),'agente@example.com');
+   assert.equal(opts.body.get('bot'),'7');
+   return {ok:true,headers:{get:()=>'application/json'},json:async()=>({token:'ext-token',email:'agente@example.com',expiresAt:Date.now()+86400000})};
+  }});
+ await h.ready;await flush();
+ assert.equal(h.nodes.access.hidden,false);
+ h.node('login-email').value='agente@example.com';
+ h.node('login-password').value='una-clave-larga-123';
+ await h.nodes['login-form'].onsubmit({preventDefault(){}});await flush();
+ assert.equal(h.saved.token,'ext-token');
+ assert.equal(h.saved.email,'agente@example.com');
+ assert.ok(!JSON.stringify(h.saved).includes('una-clave-larga-123'));
+ assert.equal(h.nodes['login-password'].value,'');
+ assert.equal(h.nodes.access.hidden,true);
+ assert.equal(h.nodes.logout.hidden,false);
+ await h.nodes.logout.onclick();await flush();
+ assert.equal(h.saved,null);
+ assert.equal(h.nodes.access.hidden,false);
+ assert.match(h.nodes['login-notice'].textContent,/Sesión cerrada/);
+});
+
+test('panel restores a stored session without asking for login again',async()=>{
+ const h=panelHarness({
+  stored:{token:'saved-token',email:'agente@example.com',bot:'7',origin,expiresAt:Date.now()+86400000},
+  inbox:async(url,opts)=>{
+   assert.equal(opts.credentials,'omit');
+   assert.equal(opts.headers['X-Extension-Session'],'saved-token');
+   return inboxOk();
+  },
+  login:async()=>{throw Error('no debe pedir login')}});
+ await h.ready;await flush();
+ assert.equal(h.nodes.access.hidden,true);
+ assert.equal(h.nodes.account.textContent,'agente@example.com');
+});
+
+test('panel drops an expired or revoked stored session and returns to the form once',async()=>{
+ const expired=panelHarness({
+  stored:{token:'old',email:'a@example.com',bot:'7',origin,expiresAt:Date.now()-1000},
+  inbox:async()=>{throw Error('no debe consultar la bandeja')},
+  login:async()=>{throw Error('sin login')}});
+ await expired.ready;await flush();
+ assert.equal(expired.saved,null);
+ assert.match(expired.nodes['login-notice'].textContent,/venció/);
+
+ let inboxCalls=0;
+ const revoked=panelHarness({
+  stored:{token:'revoked',email:'a@example.com',bot:'7',origin,expiresAt:Date.now()+86400000},
+  inbox:async()=>{inboxCalls++;return {ok:false,status:401,headers:{get:()=>'application/json'},json:async()=>({message:'Tu sesión venció. Inicia sesión de nuevo.'})}},
+  login:async()=>{throw Error('sin login')}});
+ await revoked.ready;await flush();
+ assert.equal(revoked.saved,null);
+ assert.equal(revoked.nodes.access.hidden,false);
+ assert.match(revoked.nodes['login-notice'].textContent,/venció/);
+ assert.equal(inboxCalls,1);
 });
