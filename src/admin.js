@@ -153,7 +153,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
     // rechazo es el mismo haya o no contraseña configurada.
     if(/^[1-9][0-9]{0,17}$/.test(bot)&&loginPassword.length>=1&&loginPassword.length<=256&&commercial.extensionPassword){
      const saved=await commercial.extensionPassword(bot).catch(()=>null);
-     if(saved?.local_runtime&&await verifyPassword(loginPassword,saved.password_hash))
+     if(saved&&await verifyPassword(loginPassword,saved.password_hash))
       grant={email:'Equipo · '+(saved.name||'bot'),bot,role:'agent',revision:String(saved.revision),central:false,kind:'password'};
     }
    }else
@@ -178,29 +178,41 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
   if(path==='/channel-inbox'&&req.headers['x-extension-session']){
    // Token de extensión: solo bandeja de operador del bot de la sesión, sin
    // acceso al portal ni a configuración. El permiso se revalida en cada uso.
-   if(!extensionOrigin(req))return extensionJson(res,403,{message:'Solicitud no autorizada.'});
-   const ext=extensionSessions.get(req.headers['x-extension-session']);
-   if(!ext)return extensionJson(res,401,{message:'Tu sesión venció. Inicia sesión de nuevo.'});
-   const q=new URL(req.url,'http://localhost').searchParams,bot=q.get('bot')||'';
-   if(bot!==ext.bot||!['1','2'].includes(q.get('operator')))return extensionJson(res,403,{message:'Esta sesión no tiene acceso a esa bandeja.'});
-   if(env.SAAS_ADMIN_ENABLED!=='true'||!commercial?.ready()||!channels())return extensionJson(res,503,{message:'La bandeja no está disponible.'});
-   let row,role,allowed;
-   if(ext.kind==='password'){
-    // La contraseña del bot es la autorización: no se exige cuenta, grant
-    // de portal ni el `allowed` comercial (empresa/vencimiento) que sí
-    // limita a las cuentas; la sesión admin ya entraba sin ese límite.
-    const saved=commercial.extensionPassword?await commercial.extensionPassword(bot).catch(()=>null):null;
-    if(!saved||String(saved.revision)!==ext.revision){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu acceso a este bot ya no está vigente. Inicia sesión de nuevo.'})}
-    row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);role='agent';allowed=true;
-   }else if(ext.central){
-    if(ext.email!==email){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu sesión venció. Inicia sesión de nuevo.'})}
-    row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);role='owner';allowed=true;
-   }else{
-    row=(await commercial.portalBots(ext.email,[bot])).find(r=>String(r.bot_id)===bot&&r.local_runtime&&String(r.revision)===ext.revision);
-    role=row?.role;allowed=!!row?.allowed;
+   // Todo rechazo sale en JSON con código y motivo accionable, y queda en el
+   // registro del servidor: nunca un 403/500 genérico que el panel disfrace.
+   const reject=(status,code,message)=>{console.warn('Extension inbox rejected:',code);return extensionJson(res,status,{code,message})};
+   try{
+    if(!extensionOrigin(req))return reject(403,'extension_origin','Solicitud no autorizada desde esta extensión.');
+    const ext=extensionSessions.get(req.headers['x-extension-session']);
+    if(!ext)return reject(401,'extension_session_expired','Tu sesión venció. Ingresa de nuevo con la contraseña.');
+    const q=new URL(req.url,'http://localhost').searchParams,bot=q.get('bot')||'';
+    if(bot!==ext.bot)return reject(403,'extension_bot_mismatch','Esta sesión es de otro bot. Descarga la extensión de este bot e ingresa con su contraseña.');
+    if(!['1','2'].includes(q.get('operator')))return reject(403,'extension_operator_required','Falta el modo operador de la bandeja. Recarga la extensión.');
+    if(env.SAAS_ADMIN_ENABLED!=='true'||!commercial?.ready()||!channels())return reject(503,'extension_inbox_unavailable','La bandeja no está disponible en este momento. Intenta de nuevo en unos minutos.');
+    let row,role,allowed;
+    if(ext.kind==='password'){
+     // La contraseña del bot es la autorización: no se exige cuenta, grant
+     // de portal, `allowed` comercial ni que el bot aparezca en la lista
+     // managedBots() (con límite y sin catch, su fallo dejaba la bandeja en
+     // 500 texto plano). La fila de la contraseña ya trae bot y empresa;
+     // solo la cierra cambiar/desactivar la contraseña o eliminar el bot.
+     const saved=commercial.extensionPassword?await commercial.extensionPassword(bot).catch(()=>null):null;
+     if(!saved||String(saved.revision)!==ext.revision){extensionSessions.revoke(req.headers['x-extension-session']);return reject(401,'extension_password_revoked','La contraseña de acceso cambió o se desactivó. Ingresa de nuevo con la contraseña actual.')}
+     row={id:bot,bot_id:bot,name:saved.name||'Bot',company_name:saved.company_name||'',local_runtime:saved.local_runtime};role='agent';allowed=true;
+    }else if(ext.central){
+     if(ext.email!==email){extensionSessions.revoke(req.headers['x-extension-session']);return reject(401,'extension_session_expired','Tu sesión venció. Inicia sesión de nuevo.')}
+     row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);role='owner';allowed=true;
+    }else{
+     row=(await commercial.portalBots(ext.email,[bot])).find(r=>String(r.bot_id)===bot&&r.local_runtime&&String(r.revision)===ext.revision);
+     role=row?.role;allowed=!!row?.allowed;
+    }
+    if(!row||!['owner','agent','viewer'].includes(role)){extensionSessions.revoke(req.headers['x-extension-session']);return reject(401,'extension_access_revoked','Tu acceso a este bot ya no está vigente. Ingresa de nuevo.')}
+    return await channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role,allowed,portal:!ext.central,csrf:ext.csrf,actor:ext.email,runtime:channels(),readForm,html,page,redirect,passwordAccess:ext.kind==='password'});
+   }catch(e){
+    console.error('Extension inbox failed:',e?.code||e?.name||'unknown');
+    if(!res.headersSent)return extensionJson(res,500,{code:'extension_inbox_error',message:'La bandeja tuvo un error interno. Intenta de nuevo; si sigue, revisa el registro del servidor.'});
+    return true;
    }
-   if(!row||!['owner','agent','viewer'].includes(role)){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu acceso a este bot ya no está vigente. Inicia sesión de nuevo.'})}
-   return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role,allowed,portal:!ext.central,csrf:ext.csrf,actor:ext.email,runtime:channels(),readForm,html,page,redirect,passwordAccess:ext.kind==='password'});
   }
   const {id,data}=session(req);
   if(data&&env.SAAS_ADMIN_ENABLED==='true'&&!data.portal&&(data.email!==email||data.role!=='owner'||data.remote)){sessions.delete(id);redirect(res,'/login',{'Set-Cookie':cookieName+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'});return true}

@@ -25,7 +25,7 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  }
  const manifest=JSON.parse(files.get('manifest.json'));
  assert.deepEqual(manifest.permissions,['sidePanel','alarms','storage']);
- assert.equal(manifest.version,'3.2.1');
+ assert.equal(manifest.version,'3.2.2');
  assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
@@ -63,7 +63,7 @@ test('lateral inbox opens a customer, sends, hands back to automation and clears
  const nodes={},sent=[];
  function node(key){
   return nodes[key]??={value:'',dataset:{},children:[],scrollHeight:40,clientHeight:50,scrollTop:0,
-   setAttribute(){},querySelector:node,append(...items){this.children.push(...items)},focus(){},
+   attrs:{},setAttribute(k,v){this.attrs[k]=v},querySelector:node,append(...items){this.children.push(...items)},focus(){},
    replaceChildren(...items){this.children=items;this.lastElementChild=items.at(-1)}};
  }
  const document={getElementById:node,querySelector:node,createElement:()=>node(Symbol()),createTextNode:t=>t,addEventListener(){}};
@@ -171,7 +171,7 @@ function panelHarness({stored=null,inbox,login}={}){
  function node(key){
   return nodes[key]??={value:'',dataset:{},children:[],hidden:false,disabled:false,type:key==='access-password'?'password':'',
    scrollHeight:40,clientHeight:50,scrollTop:0,textContent:'',
-   setAttribute(){},querySelector:node,append(...items){this.children.push(...items)},focus(){},
+   attrs:{},setAttribute(k,v){this.attrs[k]=v},querySelector:node,append(...items){this.children.push(...items)},focus(){},
    replaceChildren(...items){this.children=items;this.lastElementChild=items.at(-1)}};
  }
  const document={getElementById:node,querySelector:node,createElement:()=>node(Symbol()),createTextNode:t=>t,addEventListener(){}};
@@ -338,4 +338,64 @@ test('panel signs in with only the bot access password and stores no password',a
  assert.ok(!JSON.stringify(h.saved).includes('clave-del-equipo-1'));
  assert.equal(h.nodes['access-password'].value,'');
  assert.equal(h.nodes.access.hidden,true);
+});
+
+test('panel Mostrar button toggles the access password in the real DOM ids',async()=>{
+ // Regresión 3.2.1: al quitar el login con usuario se borró también la
+ // asignación onclick del botón Mostrar de la contraseña de acceso;
+ // toggleShow quedó definido pero nunca conectado.
+ const html=readFileSync(new URL('../src/side-panel/panel.html',import.meta.url),'utf8');
+ assert.match(html,/<button id="toggle-access-password" type="button" aria-pressed="false">Mostrar<\/button>/);
+ const h=panelHarness({inbox:inboxOk,login:async()=>{throw Error('sin login')}});
+ await h.ready;await flush();
+ const input=h.node('access-password'),button=h.node('toggle-access-password');
+ assert.equal(typeof button.onclick,'function','Mostrar debe tener handler');
+ button.onclick();
+ assert.equal(input.type,'text');
+ assert.equal(button.textContent,'Ocultar');
+ assert.equal(button.attrs['aria-pressed'],'true');
+ button.onclick();
+ assert.equal(input.type,'password');
+ assert.equal(button.textContent,'Mostrar');
+ assert.equal(button.attrs['aria-pressed'],'false');
+});
+
+test('panel shows the server reason instead of the generic account message',async()=>{
+ // Un 403 o una respuesta no-JSON de la bandeja no debe disfrazarse de
+ // «Esta cuenta no tiene acceso…»: el panel muestra el motivo del servidor
+ // o el HTTP inesperado, para poder diagnosticar sin adivinar.
+ const h=panelHarness({
+  inbox:async()=>({ok:false,status:403,headers:{get:()=>'application/json'},
+   json:async()=>({code:'extension_bot_mismatch',message:'Esta sesión es de otro bot. Descarga la extensión de este bot.'})}),
+  login:async()=>({ok:true,headers:{get:()=>'application/json'},
+   json:async()=>({token:'ext-token',email:'Equipo · Mathias',role:'agent',expiresAt:Date.now()+86400000})})});
+ await h.ready;await flush();
+ h.node('access-password').value='clave-del-equipo-1';
+ await h.nodes['password-form'].onsubmit({preventDefault(){}});await flush();await flush();
+ assert.match(h.nodes['login-notice'].textContent,/otro bot/);
+ assert.doesNotMatch(h.nodes['login-notice'].textContent,/Esta cuenta no tiene acceso/);
+});
+
+test('panel discards a pre-password stored token and shows non-JSON failures honestly',async()=>{
+ // Token guardado por versiones anteriores (sin kind:'password'): no se usa,
+ // se borra y el panel pide la contraseña. Y un 500 texto plano del servidor
+ // se muestra como error interno con su HTTP, no como falta de acceso.
+ const old=panelHarness({
+  stored:{token:'old-account-token',email:'admin@example.com',bot:'7',origin,expiresAt:Date.now()+86400000},
+  inbox:async()=>{throw Error('no debe usar el token viejo')},
+  login:async()=>{throw Error('sin login')}});
+ await old.ready;await flush();
+ assert.equal(old.saved,null);
+ assert.equal(old.nodes.access.hidden,false);
+
+ const h=panelHarness({
+  inbox:async()=>({ok:false,status:500,headers:{get:()=>'text/plain'},json:async()=>{throw Error('no json')}}),
+  login:async()=>({ok:true,headers:{get:()=>'application/json'},
+   json:async()=>({token:'ext-token',email:'Equipo · Mathias',role:'agent',expiresAt:Date.now()+86400000})})});
+ await h.ready;await flush();
+ h.node('access-password').value='clave-del-equipo-1';
+ await h.nodes['password-form'].onsubmit({preventDefault(){}});await flush();await flush();
+ assert.match(h.nodes['login-notice'].textContent,/HTTP 500/);
+ assert.doesNotMatch(h.nodes['login-notice'].textContent,/Esta cuenta no tiene acceso/);
+ assert.equal(h.saved?.token,'ext-token','un 500 no borra la sesión guardada');
 });
