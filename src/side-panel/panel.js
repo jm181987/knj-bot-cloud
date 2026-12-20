@@ -161,29 +161,34 @@
  }
  el('log').onscroll=mark;el('search').oninput=list;el('back').onclick=()=>select('');
  el('retry').onclick=()=>{needsLogin=false;void refresh(true)};
- el('toggle-password').onclick=()=>{
-  const input=el('login-password'),show=input.type==='password';
+ const toggleShow=(inputId,buttonId)=>()=>{
+  const input=el(inputId),show=input.type==='password';
   input.type=show?'text':'password';
-  el('toggle-password').textContent=show?'Ocultar':'Mostrar';
-  el('toggle-password').setAttribute('aria-pressed',String(show));
+  el(buttonId).textContent=show?'Ocultar':'Mostrar';
+  el(buttonId).setAttribute('aria-pressed',String(show));
   input.focus();
  };
- el('login-form').onsubmit=async e=>{
-  e.preventDefault();
+ el('toggle-password').onclick=toggleShow('login-password','toggle-password');
+ el('toggle-access-password').onclick=toggleShow('access-password','toggle-access-password');
+ el('show-user-login').onclick=()=>{
+  const formEl=el('login-form'),show=formEl.hidden;
+  formEl.hidden=!show;
+  el('show-user-login').textContent=show?'Entrar solo con contraseña':'Entrar con usuario o correo';
+  if(show)el('login-email').focus();else el('access-password').focus();
+ };
+ async function signIn(params,submit,passwordInput){
   if(signingIn)return;
-  const email=el('login-email').value.trim(),password=el('login-password').value;
-  if(!email||!password)return;
   signingIn=true;
-  const submit=el('login-submit');submit.disabled=true;submit.textContent='Ingresando…';
+  submit.disabled=true;submit.textContent='Ingresando…';
   const box=el('login-notice');box.hidden=true;box.textContent='';
   try{
    const r=await fetch(cfg.origin+'/extension-session',{
     method:'POST',credentials:'omit',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
-    body:new URLSearchParams({email,password,bot:cfg.bot})
+    body:new URLSearchParams({...params,bot:cfg.bot})
    });
    const data=r.headers.get('content-type')?.includes('application/json')?await r.json().catch(()=>null):null;
    if(!r.ok||!data?.token)throw Error(data?.message||'No se pudo iniciar sesión. Intenta de nuevo.');
-   extToken=data.token;account=data.email||email;needsLogin=false;
+   extToken=data.token;account=data.email||params.email||'';needsLogin=false;
    // Solo se guarda el token de sesión de la extensión, nunca la contraseña.
    await store.save({token:extToken,email:account,expiresAt:data.expiresAt,bot:cfg.bot,origin:cfg.origin});
    el('access').hidden=true;status('Sesión iniciada. Actualizando…');
@@ -192,9 +197,21 @@
    box.textContent=error.message||'No se pudo iniciar sesión. Intenta de nuevo.';box.hidden=false;
    status('Revisa tus datos e intenta de nuevo.');
   }finally{
-   el('login-password').value='';
+   passwordInput.value='';
    signingIn=false;submit.disabled=false;submit.textContent='Ingresar';
   }
+ }
+ el('password-form').onsubmit=e=>{
+  e.preventDefault();
+  const password=el('access-password').value;
+  if(!password)return;
+  void signIn({action:'password',password},el('password-submit'),el('access-password'));
+ };
+ el('login-form').onsubmit=e=>{
+  e.preventDefault();
+  const email=el('login-email').value.trim(),password=el('login-password').value;
+  if(!email||!password)return;
+  void signIn({email,password},el('login-submit'),el('login-password'));
  };
  el('logout').onclick=async()=>{
   const token=extToken;
