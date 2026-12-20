@@ -25,7 +25,7 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  }
  const manifest=JSON.parse(files.get('manifest.json'));
  assert.deepEqual(manifest.permissions,['sidePanel','alarms','storage']);
- assert.equal(manifest.version,'3.1.2');
+ assert.equal(manifest.version,'3.1.3');
  assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
@@ -34,6 +34,10 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  assert.match(files.get('panel.js'),/credentials:usedToken\?'omit':'include'/);
  assert.match(files.get('panel.js'),/chrome\?\.storage\?\.local/);
  assert.match(files.get('panel.html'),/id="login-form"/);
+ // Cuentas de cliente históricas usan usuario sin @ (p. ej. «mathias»):
+ // un input type=email hace que Chrome bloquee el envío antes del servidor.
+ assert.match(files.get('panel.html'),/Usuario o correo<input id="login-email"[^>]*type="text"/);
+ assert.doesNotMatch(files.get('panel.html'),/id="login-email"[^>]*type="email"/);
  assert.doesNotMatch(files.get('panel.html'),/Abrir el portal|href="[^"]*\/login"/);
  assert.doesNotMatch(files.get('panel.js'),/localStorage|chat-web|X-Chat-Visitor/);
  assert.doesNotMatch(files.get('config.json'),/token|password/i);

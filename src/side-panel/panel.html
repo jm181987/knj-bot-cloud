@@ -7,7 +7,7 @@
 <section id="access" hidden><h2>Inicia sesión</h2><p>Ingresa con tu cuenta autorizada para este bot, sin abrir el portal. La sesión queda guardada en esta extensión; tu contraseña nunca se guarda.</p>
 <p id="login-notice" role="alert" hidden></p>
 <form id="login-form">
-<label>Correo<input id="login-email" name="email" type="email" autocomplete="username" required maxlength="254" placeholder="tu@correo.com"></label>
+<label>Usuario o correo<input id="login-email" name="email" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="254" placeholder="usuario o tu@correo.com"></label>
 <label>Contraseña<span class="password-row"><input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="256" placeholder="Tu contraseña"><button id="toggle-password" type="button" aria-pressed="false">Mostrar</button></span></label>
 <button id="login-submit" type="submit">Ingresar</button>
 </form>
