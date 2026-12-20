@@ -2,7 +2,7 @@
  const el=id=>document.getElementById(id),form=el('reply-form'),field=el('reply-text');
  const cfg=await fetch('config.json').then(r=>r.json());
  const base=cfg.origin+'/channel-inbox?operator=2&bot='+encodeURIComponent(cfg.bot);
- el('bot').textContent=cfg.name;
+ el('bot').textContent=cfg.name+' · n.º '+cfg.bot;
  let current='',session='',threads=[],previous='',loading=false,saving=false,revision=0,through='',error='';
  let extToken='',account='',needsLogin=false,signingIn=false;
  const storageKey='knjExtensionSession';
@@ -174,7 +174,7 @@
  el('toggle-access-password').onclick=toggleShow('access-password','toggle-access-password');
  async function signIn(params,submit,passwordInput){
   if(signingIn)return;
-  signingIn=true;
+  signingIn=true;let locked=false;
   submit.disabled=true;submit.textContent='Ingresando…';
   const box=el('login-notice');box.hidden=true;box.textContent='';
   try{
@@ -183,18 +183,34 @@
     body:new URLSearchParams({...params,bot:cfg.bot})
    });
    const data=r.headers.get('content-type')?.includes('application/json')?await r.json().catch(()=>null):null;
-   if(!r.ok||!data?.token)throw Error(data?.message||'No se pudo iniciar sesión. Intenta de nuevo.');
+   if(!r.ok||!data?.token){
+    const error=Error(data?.message||'No se pudo iniciar sesión. Intenta de nuevo.');
+    if(data?.retryAfter)error.retryAfter=data.retryAfter;
+    throw error;
+   }
    extToken=data.token;account=data.email||params.email||'';needsLogin=false;
    // Solo se guarda el token de sesión de la extensión, nunca la contraseña.
    await store.save({token:extToken,email:account,kind:'password',expiresAt:data.expiresAt,bot:cfg.bot,origin:cfg.origin});
-   el('access').hidden=true;status('Sesión iniciada. Actualizando…');
+   el('access').hidden=true;status(data.passwordNotice||'Sesión iniciada. Actualizando…');
    void refresh(true);
   }catch(error){
    box.textContent=error.message||'No se pudo iniciar sesión. Intenta de nuevo.';box.hidden=false;
-   status('Revisa tus datos e intenta de nuevo.');
+   status(error.retryAfter?'Espera a que termine el bloqueo para volver a intentar.':'Revisa tus datos e intenta de nuevo.');
+   if(error.retryAfter){
+    // Cuenta regresiva del bloqueo: el botón queda deshabilitado con los
+    // segundos exactos que faltan, sin seguir sumando intentos fallidos.
+    let left=error.retryAfter;locked=true;
+    submit.disabled=true;submit.textContent='Esperá '+left+' s';
+    const tick=setInterval(()=>{
+     left--;
+     if(left<=0){clearInterval(tick);submit.disabled=false;submit.textContent='Ingresar';box.hidden=true;status('Ya puedes intentar de nuevo.')}
+     else{submit.textContent='Esperá '+left+' s';box.textContent='Demasiados intentos. Esperá '+left+' segundos e intentá de nuevo.'}
+    },1000);
+   }
   }finally{
    passwordInput.value='';
-   signingIn=false;submit.disabled=false;submit.textContent='Ingresar';
+   signingIn=false;
+   if(!locked){submit.disabled=false;submit.textContent='Ingresar'}
   }
  }
  el('password-form').onsubmit=e=>{
