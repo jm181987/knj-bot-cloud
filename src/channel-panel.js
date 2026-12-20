@@ -91,12 +91,13 @@ export async function channelPanelRequest({req,res,path,bot,multibot,brandAsset,
    res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="knj-atencion-'+encodeURIComponent(id)+'.zip"','Content-Length':zip.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
    res.end(zip);return true
   }
-  let notice='',code=200;
+  let notice='',code=200,action='';
   if(req.method==='POST'){
    try{
     const form=await readForm(req);
+    action=String(form.get('action')||'');
     if(!editable||form.get('csrf')!==csrf||req.headers['sec-fetch-site']==='cross-site'){html(res,403,page('Acceso','Solicitud no autorizada.'));return true}
-    switch(form.get('action')){
+    switch(action){
      case 'widget-save':await runtime.saveWidget(id,widgetSettings(form),actor);redirect(res,urlFor(path,id,{saved:'1'})+'#widget');return true;
      case 'webchat-enable':await runtime.enableWeb(id,actor);break;
      case 'webchat-pause':await runtime.pause(id,'webchat',actor);break;
@@ -107,7 +108,7 @@ export async function channelPanelRequest({req,res,path,bot,multibot,brandAsset,
      default:throw Error('invalid');
     }
     redirect(res,urlFor(path,id,{saved:'1'}));return true;
-   }catch(e){code=400;notice=String(e?.code||'').startsWith('CHANNEL_')?e.message:'No se pudo guardar el canal.'}
+   }catch(e){code=400;if(String(e?.code||'').startsWith('CHANNEL_'))notice=e.message;else{console.error('Channel settings save failed:',action,e?.code||e?.name||'unknown');notice=action.startsWith('extension-password-')?'No se pudo guardar la contraseña de acceso a la extensión. Inténtalo de nuevo; si sigue fallando, revisa el registro del servidor.':'No se pudo guardar el canal.'}}
   }else if(req.method!=='GET'){html(res,405,page('Canales','Método no permitido.'));return true}
   html(res,code,page('Canales de comunicación',channelSettingsView({bot,rows:await runtime.settings(id),csrf,editable,telegramReady:runtime.telegramReady(),origin:runtime.origin,portal,notice:notice||(q.get('saved')==='1'?'Canal actualizado.':q.get('saved')==='extension-password'?'Contraseña de acceso a la extensión guardada. Las sesiones anteriores con contraseña se cerraron.':q.get('saved')==='extension-password-off'?'Contraseña de acceso desactivada. Las sesiones con contraseña se cerraron.':''),error:code!==200,extensionPassword:extensionPassword?await extensionPassword.status(id).catch(()=>null):null})));return true;
  }
