@@ -43,3 +43,16 @@ textarea{flex:1;font-size:1rem}
 .line .telegram{background:#dff1ff;color:#175e94}
 .line .webchat{background:#efe8ff;color:#5f3b97}
 .toolbar{flex-wrap:wrap}
+#account{display:block;color:#c9f4e8;font-size:.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#logout{background:#ffffff20;color:white;min-height:44px;white-space:nowrap}
+#access h2{margin:.2rem 0 .4rem}
+#access p{color:#516778}
+#login-notice{background:#fdecec;color:#8c1d18;border:1px solid #f3c2c2;border-radius:10px;padding:10px 12px}
+#login-form{display:grid;gap:12px;margin-top:14px}
+#login-form label{display:grid;gap:6px;font-weight:600}
+#login-form input{min-height:48px;width:100%}
+.password-row{display:flex;gap:8px}
+.password-row input{flex:1}
+#toggle-password{background:#e0f5ee;color:var(--teal);min-height:48px;min-width:92px}
+#login-submit{min-height:48px;width:100%}
+#retry{min-height:48px}

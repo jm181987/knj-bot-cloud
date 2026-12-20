@@ -2,8 +2,15 @@
  const el=id=>document.getElementById(id),form=document.querySelector('form'),field=form.querySelector('textarea');
  const cfg=await fetch('config.json').then(r=>r.json());
  const base=cfg.origin+'/channel-inbox?operator=2&bot='+encodeURIComponent(cfg.bot);
- el('bot').textContent=cfg.name;el('login').href=cfg.origin+'/login';
+ el('bot').textContent=cfg.name;
  let current='',session='',threads=[],previous='',loading=false,saving=false,revision=0,through='',error='';
+ let extToken='',account='',needsLogin=false,signingIn=false;
+ const storageKey='knjExtensionSession';
+ const store={
+  async load(){try{return (await globalThis.chrome?.storage?.local?.get(storageKey))?.[storageKey]||null}catch{return null}},
+  async save(value){try{await globalThis.chrome?.storage?.local?.set({[storageKey]:value})}catch{}},
+  async remove(){try{await globalThis.chrome?.storage?.local?.remove(storageKey)}catch{}}
+ };
  const drafts=new Map();
  let filter='all',readId='';
  const channels={all:'Todos',whatsapp:'WhatsApp',telegram:'Telegram',webchat:'Chat web'};
@@ -17,23 +24,35 @@
  function badge(count){
   globalThis.chrome?.runtime?.sendMessage({type:'operator-badge',count}).catch(()=>{});
  }
- function clear(){
-  badge(0);filter='all';readId='';
+ function clear(notice=''){
+  badge(0);filter='all';readId='';needsLogin=true;
   revision++;current=session=previous=through=error='';threads=[];field.value='';drafts.clear();
   el('log').replaceChildren();el('list').replaceChildren();el('search').value='';
   el('access').hidden=false;
-  for(const id of ['chat','inbox','back','total'])el(id).hidden=true;
+  for(const id of ['chat','inbox','back','total','logout','account'])el(id).hidden=true;
   el('title').textContent='Bandeja de clientes';
-  status('Comprueba la sesión y el acceso al bot.');
+  const box=el('login-notice');box.textContent=notice;box.hidden=!notice;
+  status(notice||'Inicia sesión para ver tu bandeja.');
+ }
+ async function dropStoredSession(notice){
+  extToken='';account='';await store.remove();clear(notice);
  }
  async function request(id,body){
+  const headers={};
+  if(body)headers['X-Operator-Token']=session;
+  if(extToken)headers['X-Extension-Session']=extToken;
   const r=await fetch(base+(id?'&thread='+encodeURIComponent(id):''),{
-   credentials:'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
-   method:body?'POST':'GET',headers:body?{'X-Operator-Token':session}:{},
+   credentials:extToken?'omit':'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
+   method:body?'POST':'GET',headers,
    body:body?new URLSearchParams(body):undefined
   });
   if(r.type==='opaqueredirect'||[401,403].includes(r.status)||!r.headers.get('content-type')?.includes('application/json')){
-   clear();return null;
+   if(extToken&&r.status===401){
+    let message='Tu sesión venció. Inicia sesión de nuevo.';
+    try{message=(await r.json()).message||message}catch{}
+    await dropStoredSession(message);
+   }else clear(extToken?'Esta cuenta no tiene acceso a la bandeja de este bot.':'');
+   return null;
   }
   const data=await r.json();
   if(!r.ok)throw Error(data.message||'No se pudo completar la operación.');
@@ -68,7 +87,9 @@
   if(!rows.length)el('list').append(node('p',query?'Sin coincidencias.':'Aún no hay conversaciones en esta bandeja.'));
  }
  function render(data){
-  el('access').hidden=true;el('back').hidden=!current;
+  el('access').hidden=true;needsLogin=false;el('back').hidden=!current;
+  el('logout').hidden=false;
+  el('account').hidden=!account;el('account').textContent=account;
   el('chat').hidden=!current;el('inbox').hidden=!!current;
   const total=data.threads.reduce((sum,t)=>sum+t.unread,0);
   badge(total);
@@ -100,8 +121,8 @@
   status(error||(!t.enabled?'Canal pausado o desconectado':!data.write?'Solo lectura':t.manual?'Estás en modo de atención humana.':'Al responder se pausará el bot en este chat.'));
   void mark();
  }
- async function refresh(){
-  if(saving||loading||document.hidden)return;
+ async function refresh(force=false){
+  if(saving||loading||document.hidden||needsLogin&&!force)return;
   const rev=revision;loading=true;
   try{
    const data=await request(current);
@@ -134,9 +155,63 @@
   finally{saving=false;for(const button of buttons)button.disabled=false;void refresh()}
  }
  el('log').onscroll=mark;el('search').oninput=list;el('back').onclick=()=>select('');
- el('retry').onclick=refresh;
+ el('retry').onclick=()=>{needsLogin=false;void refresh(true)};
+ el('toggle-password').onclick=()=>{
+  const input=el('login-password'),show=input.type==='password';
+  input.type=show?'text':'password';
+  el('toggle-password').textContent=show?'Ocultar':'Mostrar';
+  el('toggle-password').setAttribute('aria-pressed',String(show));
+  input.focus();
+ };
+ el('login-form').onsubmit=async e=>{
+  e.preventDefault();
+  if(signingIn)return;
+  const email=el('login-email').value.trim(),password=el('login-password').value;
+  if(!email||!password)return;
+  signingIn=true;
+  const submit=el('login-submit');submit.disabled=true;submit.textContent='Ingresando…';
+  const box=el('login-notice');box.hidden=true;box.textContent='';
+  try{
+   const r=await fetch(cfg.origin+'/extension-session',{
+    method:'POST',credentials:'omit',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
+    body:new URLSearchParams({email,password,bot:cfg.bot})
+   });
+   const data=r.headers.get('content-type')?.includes('application/json')?await r.json().catch(()=>null):null;
+   if(!r.ok||!data?.token)throw Error(data?.message||'No se pudo iniciar sesión. Intenta de nuevo.');
+   extToken=data.token;account=data.email||email;needsLogin=false;
+   // Solo se guarda el token de sesión de la extensión, nunca la contraseña.
+   await store.save({token:extToken,email:account,expiresAt:data.expiresAt,bot:cfg.bot,origin:cfg.origin});
+   el('access').hidden=true;status('Sesión iniciada. Actualizando…');
+   void refresh(true);
+  }catch(error){
+   box.textContent=error.message||'No se pudo iniciar sesión. Intenta de nuevo.';box.hidden=false;
+   status('Revisa tus datos e intenta de nuevo.');
+  }finally{
+   el('login-password').value='';
+   signingIn=false;submit.disabled=false;submit.textContent='Ingresar';
+  }
+ };
+ el('logout').onclick=async()=>{
+  const token=extToken;
+  extToken='';account='';
+  if(token){
+   try{await fetch(cfg.origin+'/extension-session',{method:'POST',credentials:'omit',cache:'no-store',redirect:'manual',
+    signal:AbortSignal.timeout(15000),headers:{'X-Extension-Session':token},body:new URLSearchParams({action:'logout'})})}catch{}
+   await store.remove();
+  }
+  clear('Sesión cerrada.');
+ };
  field.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();form.requestSubmit()}};
  form.onsubmit=e=>{e.preventDefault();void act('send')};
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh()});
- void refresh();setInterval(refresh,3500);
+ void (async()=>{
+  const saved=await store.load();
+  if(saved?.token&&saved.bot===cfg.bot&&saved.origin===cfg.origin){
+   if(saved.expiresAt&&saved.expiresAt<=Date.now()){await store.remove();clear('Tu sesión venció. Inicia sesión de nuevo.');return}
+   extToken=saved.token;account=saved.email||'';
+   if(account)el('login-email').value=account;
+  }
+  void refresh(true);
+ })();
+ setInterval(refresh,3500);
 })();
