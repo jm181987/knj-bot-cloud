@@ -17,10 +17,11 @@ async function refresh(){
   let token='';
   try{
    const saved=(await chrome.storage?.local?.get('knjExtensionSession'))?.knjExtensionSession;
-   if(saved?.token&&saved.bot===bot&&saved.origin===origin&&(!saved.expiresAt||saved.expiresAt>Date.now()))token=saved.token;
+   if(saved?.token&&saved.kind==='password'&&saved.bot===bot&&saved.origin===origin&&(!saved.expiresAt||saved.expiresAt>Date.now()))token=saved.token;
   }catch{}
+  if(!token){if(request===revision)await show(0);return}
   const r=await fetch(origin+'/channel-inbox?operator=2&badge=1&bot='+encodeURIComponent(bot),{
-   credentials:token?'omit':'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
+   credentials:'omit',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
    headers:token?{'X-Extension-Session':token}:{}
   });
   if(token&&r.status===401){

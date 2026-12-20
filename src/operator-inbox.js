@@ -14,7 +14,7 @@ async function mergedThreads(bot,actor,runtime,wa){
 }
 
 // The parent route validates the account's grant for this bot on every request.
-export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime,multibot:wa,readForm,q}){
+export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime,multibot:wa,readForm,q,passwordAccess=false}){
  const reply=(status,data)=>{
   res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
   res.end(JSON.stringify(data));return true;
@@ -41,7 +41,7 @@ export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime
    if(!validContact(thread?.contact))return reply(404,{});
   }else if(id){
    try{thread=await runtime.thread(bot,id)}catch{return reply(404,{})}
-   if(thread?.kind!==kind||!thread.allowed)return reply(404,{});
+   if(thread?.kind!==kind||!thread.allowed&&!passwordAccess)return reply(404,{});
   }
   if(req.method==='POST'){
    const form=await readForm(req),action=form.get('action');

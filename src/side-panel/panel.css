@@ -13,8 +13,8 @@ button:disabled{opacity:.5;cursor:wait}
 #back{background:#ffffff20;font-size:1.3rem;padding:4px 10px}
 #total,b{background:#b9f6da;color:#075143;border-radius:20px;padding:2px 9px;font-size:.83rem}
 #access{padding:1.2rem;overflow:auto}
-#access a,#retry{display:block;width:100%;text-align:center;margin-top:12px}
-#retry,.toolbar button{background:#e0f5ee;color:var(--teal)}
+#access a{display:block;width:100%;text-align:center;margin-top:12px}
+.toolbar button{background:#e0f5ee;color:var(--teal)}
 #inbox{display:grid;grid-template-rows:auto minmax(0,1fr)}
 input,textarea{color:inherit;font:inherit;resize:none;padding:11px;border-radius:12px;background:#f5f7fa;border:1px solid var(--line);min-width:0}
 #search{margin:12px}
@@ -48,12 +48,10 @@ textarea{flex:1;font-size:1rem}
 #access h2{margin:.2rem 0 .4rem}
 #access p{color:#516778}
 #login-notice{background:#fdecec;color:#8c1d18;border:1px solid #f3c2c2;border-radius:10px;padding:10px 12px}
-#login-form,#password-form{display:grid;gap:12px;margin-top:14px}
-#login-form label,#password-form label{display:grid;gap:6px;font-weight:600}
-#login-form input,#password-form input{min-height:48px;width:100%}
+#password-form{display:grid;gap:12px;margin-top:14px}
+#password-form label{display:grid;gap:6px;font-weight:600}
+#password-form input{min-height:48px;width:100%}
 .password-row{display:flex;gap:8px}
 .password-row input{flex:1}
 #toggle-password,#toggle-access-password{background:#e0f5ee;color:var(--teal);min-height:48px;min-width:92px}
 #login-submit,#password-submit{min-height:48px;width:100%}
-#show-user-login{display:block;width:100%;text-align:center;margin-top:12px;background:#e0f5ee;color:var(--teal);min-height:48px}
-#retry{min-height:48px}

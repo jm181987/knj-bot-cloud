@@ -25,22 +25,20 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  }
  const manifest=JSON.parse(files.get('manifest.json'));
  assert.deepEqual(manifest.permissions,['sidePanel','alarms','storage']);
- assert.equal(manifest.version,'3.2.0');
+ assert.equal(manifest.version,'3.2.1');
  assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
  assert.deepEqual(JSON.parse(files.get('config.json')),{origin,bot:'7',name:'Atención · Soporte'});
  assert.ok(!zip.includes(key));
- assert.match(files.get('panel.js'),/credentials:usedToken\?'omit':'include'/);
+ assert.match(files.get('panel.js'),/credentials:'omit'/);
+ assert.doesNotMatch(files.get('panel.js'),/credentials:'include'/);
  assert.match(files.get('panel.js'),/chrome\?\.storage\?\.local/);
- assert.match(files.get('panel.html'),/id="login-form"/);
+ assert.doesNotMatch(files.get('panel.html'),/login-form|show-user-login|id="retry"|Entrar con usuario|Ya tengo sesión en el navegador/);
  // Acceso principal solo con contraseña del bot, sin usuario ni correo.
  assert.match(files.get('panel.html'),/id="password-form"[\s\S]*id="access-password"/);
  assert.match(files.get('panel.js'),/action:'password'/);
- // Cuentas de cliente históricas usan usuario sin @ (p. ej. «mathias»):
- // un input type=email hace que Chrome bloquee el envío antes del servidor.
- assert.match(files.get('panel.html'),/Usuario o correo<input id="login-email"[^>]*type="text"/);
- assert.doesNotMatch(files.get('panel.html'),/id="login-email"[^>]*type="email"/);
+ assert.doesNotMatch(files.get('panel.html'),/login-email|Usuario o correo/);
  assert.doesNotMatch(files.get('panel.html'),/Abrir el portal|href="[^"]*\/login"/);
  assert.doesNotMatch(files.get('panel.js'),/localStorage|chat-web|X-Chat-Visitor/);
  assert.doesNotMatch(files.get('config.json'),/token|password/i);
@@ -72,8 +70,9 @@ test('lateral inbox opens a customer, sends, hands back to automation and clears
  let active=true,manual=false,tick;
  const fetch=async(url,opts)=>{
   if(url==='config.json')return {json:async()=>({origin,bot:'7',name:'Soporte'})};
-  assert.equal(opts.credentials,'include');
-  if(!active)return {type:'opaqueredirect'};
+  assert.equal(opts.credentials,'omit');
+  assert.equal(opts.headers['X-Extension-Session'],'pw-token');
+  if(!active)return {ok:false,status:401,headers:{get:()=>'application/json'},json:async()=>({message:'Tu sesión venció.'})};
   const visitor={kind:'webchat',id:'webchat:2',name:'Ana',body:'Hola',manual,enabled:true,unread:1};
   if(opts.body){
    assert.equal(opts.headers['X-Operator-Token'],'token');
@@ -84,8 +83,11 @@ test('lateral inbox opens a customer, sends, hands back to automation and clears
    token:'token',write:true,threads:[visitor,{kind:'telegram',name:'Luis',id:'telegram:1',unread:3,body:'Hola'},{kind:'whatsapp',name:'Paz',id:'whatsapp:2',unread:2,body:'Hola'}],thread:url.endsWith('&thread=webchat%3A2')?visitor:null,
    messages:[{id:'9',direction:'in',body:'Hola'}]})};
  };
+ const chrome={runtime:{sendMessage:async()=>{}},storage:{local:{
+  get:async key=>({[key]:{token:'pw-token',kind:'password',bot:'7',origin,expiresAt:Date.now()+86400000}}),
+  set:async()=>{},remove:async()=>{}}}};
  await runInNewContext(readFileSync(new URL('../src/side-panel/panel.js',import.meta.url),'utf8'),
-  {document,fetch,URLSearchParams,AbortSignal,setInterval:cb=>{tick=cb}});
+  {document,fetch,chrome,URLSearchParams,AbortSignal,setInterval:cb=>{tick=cb}});
  await flush();
  assert.equal(nodes.total.textContent,'6 sin leer');
  assert.equal(nodes.list.children.length,3);
@@ -115,13 +117,15 @@ test('background unread badge survives a closed panel and clears on read or sign
   runtime:{getManifest:()=>({action:{default_title:'Equipo'}}),getURL:url,onInstalled:event('install'),onStartup:event('start'),onMessage:event('message')},
   action:{setBadgeText:({text})=>updates.push(text),setBadgeBackgroundColor(){},setBadgeTextColor(){},setTitle(){}},
   sidePanel:{setPanelBehavior(){}},
-  alarms:{get:async()=>alarm,create:(name,opts)=>{alarm={name,...opts}},onAlarm:event('alarm')}
+  alarms:{get:async()=>alarm,create:(name,opts)=>{alarm={name,...opts}},onAlarm:event('alarm')},
+  storage:{local:{get:async key=>({[key]:{token:'pw-token',kind:'password',bot:'7',origin,expiresAt:Date.now()+86400000}}),remove:async()=>{}}}
  };
  const fetch=async(path,opts)=>{
   if(path===url('config.json'))return {json:async()=>({origin,bot:'7'})};
   assert.equal(path,origin+'/channel-inbox?operator=2&badge=1&bot=7');
-  assert.equal(opts.credentials,'include');
-  return {ok:loggedIn,status:loggedIn?200:0,headers:{get:()=>'application/json'},json:async()=>({unread:total})};
+  assert.equal(opts.credentials,'omit');
+  assert.equal(opts.headers['X-Extension-Session'],'pw-token');
+  return {ok:loggedIn,status:loggedIn?200:401,headers:{get:()=>'application/json'},json:async()=>({unread:total})};
  };
  runInNewContext(readFileSync(new URL('../src/side-panel/worker.js',import.meta.url),'utf8'),
   {chrome,fetch,AbortSignal,navigator:{userAgent:'Chrome/130.0'}});
@@ -138,7 +142,7 @@ test('background badge 401 for an old token does not delete a newer stored sessi
  const events={};
  const event=name=>({addListener:cb=>{events[name]=cb}});
  const url=path=>'chrome-extension://'+'a'.repeat(32)+'/'+path;
- let saved={token:'old-token',bot:'7',origin,expiresAt:Date.now()+86400000},release;
+ let saved={token:'old-token',kind:'password',bot:'7',origin,expiresAt:Date.now()+86400000},release;
  const chrome={
   runtime:{getManifest:()=>({action:{default_title:'Equipo'}}),getURL:url,onInstalled:event('install'),onStartup:event('start'),onMessage:event('message')},
   action:{setBadgeText(){},setBadgeBackgroundColor(){},setBadgeTextColor(){},setTitle(){}},
@@ -156,7 +160,7 @@ test('background badge 401 for an old token does not delete a newer stored sessi
   {chrome,fetch,AbortSignal,navigator:{userAgent:'Chrome/130.0'}});
  const inflight=events.alarm({name:'operator-unread'});await flush();
  // Mientras el badge consultaba con el token viejo, Jorge volvió a entrar.
- saved={token:'new-token',bot:'7',origin,expiresAt:Date.now()+86400000};
+ saved={token:'new-token',kind:'password',bot:'7',origin,expiresAt:Date.now()+86400000};
  release();await inflight;await flush();
  assert.equal(saved?.token,'new-token','el 401 del token viejo no debe borrar la sesión nueva');
 });
@@ -165,7 +169,7 @@ function panelHarness({stored=null,inbox,login}={}){
  const nodes={},calls=[];
  let saved=stored,tick;
  function node(key){
-  return nodes[key]??={value:'',dataset:{},children:[],hidden:false,disabled:false,type:key==='login-password'?'password':'',
+  return nodes[key]??={value:'',dataset:{},children:[],hidden:false,disabled:false,type:key==='access-password'?'password':'',
    scrollHeight:40,clientHeight:50,scrollTop:0,textContent:'',
    setAttribute(){},querySelector:node,append(...items){this.children.push(...items)},focus(){},
    replaceChildren(...items){this.children=items;this.lastElementChild=items.at(-1)}};
@@ -194,19 +198,19 @@ test('panel logs in inside the extension, stores only the session token and logs
     return {ok:true,headers:{get:()=>'application/json'},json:async()=>({ok:true})};
    }
    assert.equal(opts.credentials,'omit');
-   assert.equal(opts.body.get('email'),'agente@example.com');
+   assert.equal(opts.body.get('action'),'password');
+   assert.equal(opts.body.get('email'),null);
    assert.equal(opts.body.get('bot'),'7');
-   return {ok:true,headers:{get:()=>'application/json'},json:async()=>({token:'ext-token',email:'agente@example.com',expiresAt:Date.now()+86400000})};
+   return {ok:true,headers:{get:()=>'application/json'},json:async()=>({token:'ext-token',email:'Equipo · Mathias',role:'agent',expiresAt:Date.now()+86400000})};
   }});
  await h.ready;await flush();
  assert.equal(h.nodes.access.hidden,false);
- h.node('login-email').value='agente@example.com';
- h.node('login-password').value='una-clave-larga-123';
- await h.nodes['login-form'].onsubmit({preventDefault(){}});await flush();
+ h.node('access-password').value='una-clave-larga-123';
+ await h.nodes['password-form'].onsubmit({preventDefault(){}});await flush();
  assert.equal(h.saved.token,'ext-token');
- assert.equal(h.saved.email,'agente@example.com');
+ assert.equal(h.saved.kind,'password');
  assert.ok(!JSON.stringify(h.saved).includes('una-clave-larga-123'));
- assert.equal(h.nodes['login-password'].value,'');
+ assert.equal(h.nodes['access-password'].value,'');
  assert.equal(h.nodes.access.hidden,true);
  assert.equal(h.nodes.logout.hidden,false);
  await h.nodes.logout.onclick();await flush();
@@ -235,12 +239,11 @@ test('panel login after logout survives a stale in-flight refresh answering 401'
    if(opts.body.get('action')==='logout'){valid.delete(opts.headers['X-Extension-Session']);return json({ok:true})}
    assert.equal(opts.body.get('password'),'una-clave-larga-123');
    const token='ext-token-'+(++seq);valid.add(token);
-   return json({token,email:'agente@example.com',expiresAt:Date.now()+86400000});
+   return json({token,email:'Equipo · Mathias',role:'agent',expiresAt:Date.now()+86400000});
   }});
  const signIn=async()=>{
-  h.node('login-email').value='agente@example.com';
-  h.node('login-password').value='una-clave-larga-123';
-  await h.nodes['login-form'].onsubmit({preventDefault(){}});await flush();await flush();
+  h.node('access-password').value='una-clave-larga-123';
+  await h.nodes['password-form'].onsubmit({preventDefault(){}});await flush();await flush();
  };
  await h.ready;await flush();
  await signIn();
@@ -263,7 +266,7 @@ test('panel login after logout survives a stale in-flight refresh answering 401'
 
 test('panel restores a stored session without asking for login again',async()=>{
  const h=panelHarness({
-  stored:{token:'saved-token',email:'agente@example.com',bot:'7',origin,expiresAt:Date.now()+86400000},
+  stored:{token:'saved-token',kind:'password',email:'Equipo · Mathias',bot:'7',origin,expiresAt:Date.now()+86400000},
   inbox:async(url,opts)=>{
    assert.equal(opts.credentials,'omit');
    assert.equal(opts.headers['X-Extension-Session'],'saved-token');
@@ -272,12 +275,12 @@ test('panel restores a stored session without asking for login again',async()=>{
   login:async()=>{throw Error('no debe pedir login')}});
  await h.ready;await flush();
  assert.equal(h.nodes.access.hidden,true);
- assert.equal(h.nodes.account.textContent,'agente@example.com');
+ assert.equal(h.nodes.account.textContent,'Equipo · Mathias');
 });
 
 test('panel drops an expired or revoked stored session and returns to the form once',async()=>{
  const expired=panelHarness({
-  stored:{token:'old',email:'a@example.com',bot:'7',origin,expiresAt:Date.now()-1000},
+  stored:{token:'old',kind:'password',email:'Equipo · Mathias',bot:'7',origin,expiresAt:Date.now()-1000},
   inbox:async()=>{throw Error('no debe consultar la bandeja')},
   login:async()=>{throw Error('sin login')}});
  await expired.ready;await flush();
@@ -286,7 +289,7 @@ test('panel drops an expired or revoked stored session and returns to the form o
 
  let inboxCalls=0;
  const revoked=panelHarness({
-  stored:{token:'revoked',email:'a@example.com',bot:'7',origin,expiresAt:Date.now()+86400000},
+  stored:{token:'revoked',kind:'password',email:'Equipo · Mathias',bot:'7',origin,expiresAt:Date.now()+86400000},
   inbox:async()=>{inboxCalls++;return {ok:false,status:401,headers:{get:()=>'application/json'},json:async()=>({message:'Tu sesión venció. Inicia sesión de nuevo.'})}},
   login:async()=>{throw Error('sin login')}});
  await revoked.ready;await flush();
@@ -305,13 +308,15 @@ test('panel forms are selected by id: login first in the DOM never captures the 
  // como formulario de respuesta, field quedaba null y el panel moría en «Conectando…».
  assert.equal(forms[0].id,'password-form');
  assert.doesNotMatch(forms[0].body,/<textarea/);
- assert.ok(forms.find(f=>f.id==='login-form'));
+ assert.equal(forms.length,2);
+ assert.ok(!forms.find(f=>f.id==='login-form'));
+ assert.doesNotMatch(html,/show-user-login|id="retry"|Entrar con usuario|Ya tengo sesión en el navegador/);
  const reply=forms.find(f=>f.id==='reply-form');
  assert.ok(reply,'falta el formulario de respuesta con id propio');
  assert.match(reply.body,/<textarea id="reply-text"/);
  assert.match(js,/form=el\('reply-form'\),field=el\('reply-text'\)/);
  assert.doesNotMatch(js,/querySelector\('form'\)/);
- assert.match(js,/el\('login-form'\)\.onsubmit/);
+ assert.match(js,/el\('password-form'\)\.onsubmit/);
 });
 
 test('panel signs in with only the bot access password and stores no password',async()=>{
@@ -329,6 +334,7 @@ test('panel signs in with only the bot access password and stores no password',a
  h.node('access-password').value='clave-del-equipo-1';
  await h.nodes['password-form'].onsubmit({preventDefault(){}});await flush();
  assert.equal(h.saved.token,'pw-token');
+ assert.equal(h.saved.kind,'password');
  assert.ok(!JSON.stringify(h.saved).includes('clave-del-equipo-1'));
  assert.equal(h.nodes['access-password'].value,'');
  assert.equal(h.nodes.access.hidden,true);
