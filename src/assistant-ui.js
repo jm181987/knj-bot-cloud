@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id),config=$('assistant-config'),prompt=$('assistant-prompt'),form=$('preview-form'),history=$('preview-history');if(!config||!prompt||!form||!history)return;
 const original=prompt.value,initial=new FormData(config),state=$('draft-state'),count=$('prompt-count'),restore=$('restore-prompt'),input=$('preview-message'),send=$('preview-send'),reset=$('preview-reset'),info=$('preview-status'),draft=$('preview-draft');let busy=false;
 function changed(){const now=new FormData(config);return [...new Set([...initial.keys(),...now.keys()])].some(k=>initial.get(k)!==now.get(k))}
-function update(){count.textContent=prompt.value.length+' / 4000';state.textContent=changed()?'Cambios sin guardar':'Guardado';restore.hidden=prompt.value===original}
+function update(){count.textContent=prompt.value.length+' / '+prompt.maxLength.toLocaleString('es-UY');state.textContent=changed()?'Cambios sin guardar':'Guardado';restore.hidden=prompt.value===original}
 config.addEventListener('input',update);config.addEventListener('change',update);restore.addEventListener('click',()=>{prompt.value=original;update();prompt.focus()});update();
 $('preview-draft-label').hidden=false;
 for(const b of document.querySelectorAll('.preview-question')){b.hidden=false;b.addEventListener('click',()=>{input.value=b.dataset.question;input.focus()})}

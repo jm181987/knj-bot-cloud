@@ -8,7 +8,7 @@ const prefix='/api/v1/admin';
 export const managementScopes=Object.freeze(['companies:read','companies:write','bots:read','bots:write','settings:read','settings:write','instances:read','instances:write','instances:qr','accounts:read','accounts:write','messages:read','messages:write','webhooks:read','webhooks:write']);
 const sha=value=>createHash('sha256').update(value).digest();
 const hex64=/^[a-f0-9]{64}$/;
-const limitBytes=32768;
+const limitBytes=131072;
 const unauthorized=()=>new ManagementError(401,'unauthorized','Se requiere un token Bearer válido.');
 const forbidden=()=>new ManagementError(403,'forbidden','La clave no tiene permiso para esta operación.');
 const unavailable=()=>new ManagementError(503,'unavailable','Servicio temporalmente no disponible.');

@@ -10,6 +10,7 @@ import {mediaInfo,analyzeTenantMedia,createMediaLimiter} from './tenant-media.js
 import {hasMedia,downloadBounded} from './media.js';
 import {tenantTextReply} from './tenant-reply.js';
 import {tenantPrompt} from './tenant-identity.js';
+import {PROMPT_MAX_LENGTH} from './prompt-limit.js';
 import {aiInput,matchRule} from './tenant-workspace.js';
 import {contactNames,incomingNames,incomingContactName} from './tenant-names.js';
 import {messageIdentity,contactIdentityFields,pairFrom,canonicalJid} from './identity.js';
@@ -572,7 +573,7 @@ return {ready,resumeConversation,resumePendingForBot,async setManual(id,contact,
  if(typeof v.prompt!=='string'||v.prompt.includes('\0'))throw Error('Invalid prompt');
  // Browsers serialize textarea line breaks as CRLF, but maxlength counts LF.
  const prompt=v.prompt.replace(/\r\n?/g,'\n').trim();
- if(prompt.length>4000)throw Error('Invalid prompt');
+ if(prompt.length>PROMPT_MAX_LENGTH)throw Error('Invalid prompt');
  const row=await db.runtimeConfig(id);
  if(!row)throw Error('Unknown bot');
  const activationBlocked=!!v.enabled&&!row.ai_enabled&&!sharedAI?.view()?.hasKey;

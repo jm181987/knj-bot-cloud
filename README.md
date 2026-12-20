@@ -203,7 +203,7 @@ Esta primera versión procesa cada mensaje de forma independiente: no mantiene u
 
 #### Diseñar y mejorar flujos con IA
 
-Abre **Diseñar con IA** en el constructor visual. Describe la automatización en lenguaje natural y elige **Crear un flujo nuevo** o **Mejorar el borrador actual**. Opcionalmente, utiliza hasta 4000 caracteres del prompt y hasta 4000 de la base de conocimiento de ese bot como referencia; no se consultan conversaciones, contactos ni credenciales. Utiliza el proveedor central configurado en AI Studio, sin variables nuevas.
+Abre **Diseñar con IA** en el constructor visual. Describe la automatización en lenguaje natural y elige **Crear un flujo nuevo** o **Mejorar el borrador actual**. Opcionalmente, utiliza hasta 20000 caracteres del prompt y hasta 4000 de la base de conocimiento de ese bot como referencia; no se consultan conversaciones, contactos ni credenciales. Utiliza el proveedor central configurado en AI Studio, sin variables nuevas.
 
 El asistente devuelve un grafo con conexiones y posiciones calculadas; el servidor valida todos los nodos y conexiones. La propuesta **no modifica el borrador guardado ni la publicación**. Puedes revisar todas las respuestas y conexiones, aplicar al editor, editar manualmente, probar, descartar o restaurar el flujo anterior. Solo se guarda o publica mediante las acciones explícitas del editor. La propuesta conserva los tipos de nodo y límites del motor actual; revisa cualquier texto comercial antes de publicarlo.
 

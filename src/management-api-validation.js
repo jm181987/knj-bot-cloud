@@ -1,6 +1,7 @@
 import {normalizeEmail} from './access.js';
 import {plans,states} from './saas.js';
 import {enhancementSettings} from './conversation-enhancements.js';
+import {PROMPT_MAX_LENGTH} from './prompt-limit.js';
 
 export class ManagementError extends Error {
   constructor(status,code,message){super(message);this.status=status;this.code=code;}
@@ -52,7 +53,7 @@ const booleanSettings=['voiceEnabled','voiceOnlyAudio','memoryEnabled','document
 export function settingsFields(v){
   object(v,['prompt','ai_enabled','conversation_settings']);
   const out={};
-  if(Object.hasOwn(v,'prompt'))out.prompt=string(v.prompt,'prompt',4000,{empty:true});
+  if(Object.hasOwn(v,'prompt'))out.prompt=string(v.prompt,'prompt',PROMPT_MAX_LENGTH,{empty:true});
   if(Object.hasOwn(v,'ai_enabled'))out.ai_enabled=bool(v.ai_enabled,'ai_enabled');
   if(Object.hasOwn(v,'conversation_settings')){
     const c=object(v.conversation_settings,[...booleanSettings,'batchSeconds','voice','voiceSpeed','followupHours','routing_agents','routing_areas']);

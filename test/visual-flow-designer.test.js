@@ -17,8 +17,8 @@ test('design input validates modes, preserves an incomplete draft when requested
  const p=input();assert.equal(p.graph,null);assert.equal(p.includeContext,false);
  const draft=defaultFlow();draft.nodes[1].yes=null;const improve=input('improve','yes',draft);assert.deepEqual(improve.graph,draft);
  assert.deepEqual(JSON.parse(designMessage(p,{prompt:'NO',knowledge:'NO'})),{operation:'new',instruction:p.instruction});
- const message=JSON.parse(designMessage(improve,{prompt:'a'.repeat(5000),knowledge:'b'.repeat(4500),token:'private',chats:['private']}));
- assert.equal(message.business_reference.prompt.length,4000);assert.equal(message.business_reference.knowledge.length,4000);assert.deepEqual(message.draft,draft);assert.doesNotMatch(JSON.stringify(message),/private/);
+ const message=JSON.parse(designMessage(improve,{prompt:'a'.repeat(25000),knowledge:'b'.repeat(4500),token:'private',chats:['private']}));
+ assert.equal(message.business_reference.prompt.length,20000);assert.equal(message.business_reference.knowledge.length,4000);assert.deepEqual(message.draft,draft);assert.doesNotMatch(JSON.stringify(message),/private/);
  for(const form of [{mode:'bad',instruction:'ok'},{mode:'new',instruction:''},{mode:'new',instruction:'x'.repeat(2001)}])assert.throws(()=>flowDesignInput(new URLSearchParams(form)),{code:'FLOW_DESIGN_INPUT'});
 });
 test('AI generated JSON is validated, automatically distributed, and can execute using existing graph rules',()=>{

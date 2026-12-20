@@ -26,7 +26,7 @@ test('both owner editors save, verify and reload a full multiline prompt',async 
   const url=base+path+'?bot=7';
   const html=await (await fetch(url,{headers})).text();
   const csrf=html.match(/name="csrf" value="([a-f0-9]{64})"/)[1];
-  const prompt=letter+'\r\n'+'ñ'.repeat(3998);
+  const prompt=letter+'\r\n'+'ñ'.repeat(19998);
   const post=value=>fetch(url,{headers,method:'POST',body:new URLSearchParams({bot:'7',csrf,action:'save',enabled:'yes',prompt:value}),redirect:'manual'});
   const saved=await post(prompt);
   assert.equal(saved.status,303);
@@ -37,7 +37,7 @@ test('both owner editors save, verify and reload a full multiline prompt',async 
   const fail=await post(prompt+'X');
   assert.equal(fail.status,400);
   assert.ok((await fail.text()).includes('ñX</textarea>'));
-  assert.equal(row.prompt.length,4000);
+  assert.equal(row.prompt.length,20000);
  }
  row.ai_enabled=false;
  assert.equal((await multibot.save('7',{prompt:'new',enabled:true})).activationBlocked,true);
