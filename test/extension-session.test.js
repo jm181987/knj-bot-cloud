@@ -209,3 +209,68 @@ test('changing the bot password revokes only password sessions of that bot',()=>
  assert.match(db,/extension_password:set/);
  assert.match(db,/extension_password:disable/);
 });
+
+test('app commercial wrapper exposes extension password methods used by admin',()=>{
+ // Regresión #61: el wrapper real de app.js es una lista manual de
+ // delegados; sin estos cuatro, guardar la contraseña en Canales
+ // reventaba con «not a function» y salía «No se pudo guardar el canal.».
+ const app=readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
+ for(const method of ['extensionPassword','extensionPasswordStatus','extensionPasswordSave','extensionPasswordDelete'])
+  assert.match(app,new RegExp(method+':\\(\\.\\.\\.v\\)=>database\\.'+method+'\\(\\.\\.\\.v\\)'),method);
+ const admin=readFileSync(new URL('../src/admin.js',import.meta.url),'utf8');
+ assert.match(admin,/No se pudo guardar la contraseña de acceso a la extensión/);
+ assert.match(admin,/Extension access password save failed/);
+});
+
+test('channel panel saves, changes and disables the extension password with actionable errors',async()=>{
+ const {channelPanelRequest}=await import('../src/channel-panel.js');
+ const calls=[];
+ let failSave=false;
+ const extensionPassword={
+  status:async()=>({configured:calls.length>0}),
+  set:async(bot,password,actor)=>{
+   if(password.length<12)throw Object.assign(Error('La contraseña de acceso debe tener al menos 12 caracteres.'),{code:'CHANNEL_EXTENSION_PASSWORD'});
+   if(failSave)throw Error('database exploded with secret hash scrypt$xyz');
+   calls.push(['set',bot,password,actor]);return calls.length;
+  },
+  disable:async(bot,actor)=>{calls.push(['disable',bot,actor]);return true}
+ };
+ const runtime={origin:'https://chat.example.com',settings:async()=>[],telegramReady:()=>false};
+ const run=async({role='owner',fields})=>{
+  let status,body='',redirected='';
+  const res={writeHead(s){status=s},end(b){body=b||''}};
+  await channelPanelRequest({req:{url:'/channels?bot=7',method:'POST',headers:{}},res,path:'/channels',
+   bot:{id:'7',name:'Mathias'},role,allowed:true,portal:false,csrf:'ok',actor:'admin@example.com',runtime,extensionPassword,
+   readForm:async()=>new URLSearchParams({csrf:'ok',...fields}),
+   html:(_,s,page)=>{status=s;body=page},page:(_,content)=>content,redirect:(_,url)=>{redirected=url}});
+  return {status,body,redirected};
+ };
+ // Guardar y cambiar: redirige con confirmación y registra cada guardado.
+ let r=await run({fields:{action:'extension-password-save',extension_password:'clave-del-equipo-1'}});
+ assert.match(r.redirected,/saved=extension-password/);
+ r=await run({fields:{action:'extension-password-save',extension_password:'clave-del-equipo-2'}});
+ assert.match(r.redirected,/saved=extension-password/);
+ assert.deepEqual(calls.map(c=>c[0]),['set','set']);
+ // Desactivar también pasa por el manager.
+ r=await run({fields:{action:'extension-password-disable'}});
+ assert.match(r.redirected,/saved=extension-password-off/);
+ assert.equal(calls.at(-1)[0],'disable');
+ // Contraseña corta: motivo accionable, no el genérico del canal.
+ r=await run({fields:{action:'extension-password-save',extension_password:'corta'}});
+ assert.equal(r.status,400);
+ assert.match(r.body,/al menos 12 caracteres/);
+ assert.doesNotMatch(r.body,/No se pudo guardar el canal/);
+ // Fallo inesperado del servidor: aviso específico de la contraseña,
+ // sin filtrar el error interno ni hashes.
+ failSave=true;
+ r=await run({fields:{action:'extension-password-save',extension_password:'clave-del-equipo-3'}});
+ assert.equal(r.status,400);
+ assert.match(r.body,/No se pudo guardar la contraseña de acceso a la extensión/);
+ assert.doesNotMatch(r.body,/No se pudo guardar el canal|scrypt|database exploded/);
+ failSave=false;
+ // No dueño: no puede guardar ni desactivar.
+ const before=calls.length;
+ r=await run({role:'agent',fields:{action:'extension-password-save',extension_password:'clave-del-equipo-4'}});
+ assert.equal(r.status,403);
+ assert.equal(calls.length,before);
+});

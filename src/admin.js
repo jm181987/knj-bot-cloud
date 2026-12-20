@@ -100,14 +100,24 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
   async set(bot,password,actor){
    if(typeof password!=='string'||password.length<extensionPasswordMinLength||password.length>256)
     throw Object.assign(Error('La contraseña de acceso debe tener al menos '+extensionPasswordMinLength+' caracteres.'),{code:'CHANNEL_EXTENSION_PASSWORD'});
-   const revision=await commercial.extensionPasswordSave(bot,await hashPassword(password,extensionPasswordMinLength),actor);
-   extensionSessions.revokePasswordSessions(bot);
-   return revision;
+   try{
+    const revision=await commercial.extensionPasswordSave(bot,await hashPassword(password,extensionPasswordMinLength),actor);
+    extensionSessions.revokePasswordSessions(bot);
+    return revision;
+   }catch(e){
+    console.error('Extension access password save failed:',e?.code||e?.name||'unknown');
+    throw Object.assign(Error('No se pudo guardar la contraseña de acceso a la extensión. Inténtalo de nuevo; si sigue fallando, revisa el registro del servidor.'),{code:'CHANNEL_EXTENSION_PASSWORD'});
+   }
   },
   async disable(bot,actor){
-   const removed=await commercial.extensionPasswordDelete(bot,actor);
-   extensionSessions.revokePasswordSessions(bot);
-   return removed;
+   try{
+    const removed=await commercial.extensionPasswordDelete(bot,actor);
+    extensionSessions.revokePasswordSessions(bot);
+    return removed;
+   }catch(e){
+    console.error('Extension access password disable failed:',e?.code||e?.name||'unknown');
+    throw Object.assign(Error('No se pudo desactivar la contraseña de acceso a la extensión. Inténtalo de nuevo; si sigue fallando, revisa el registro del servidor.'),{code:'CHANNEL_EXTENSION_PASSWORD'});
+   }
   }
  };
  const cleanup=()=>{for(const [id,s] of sessions)if(s.expires<=Date.now())sessions.delete(id)};
