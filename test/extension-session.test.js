@@ -26,7 +26,7 @@ test('extension sessions expire, revoke and stay scoped to one bot',()=>{
 });
 
 const extOrigin='chrome-extension://'+'a'.repeat(32);
-async function fixture(){
+async function fixture({allowed=true}={}){
  const agentHash=await hashPassword('clave-agente-larga-1');
  let extPassword={hash:await hashPassword('clave-del-equipo-1',12),revision:1};
  const commercial={
@@ -39,18 +39,25 @@ async function fixture(){
    ?[{bot_id:7,role:email.toLowerCase()==='mathias'?'owner':'agent',revision:email.toLowerCase()==='mathias'?5:3,name:'Soporte',company_name:'Empresa',local_runtime:true,allowed:true}]:[],
   managedBots:async()=>[{id:7,name:'Mathias',company_name:'Empresa',local_runtime:true,enabled:true}],
   extensionPassword:async bot=>String(bot)==='7'&&extPassword
-   ?{password_hash:extPassword.hash,revision:extPassword.revision,name:'Mathias',local_runtime:true,allowed:true}:null,
+   ?{password_hash:extPassword.hash,revision:extPassword.revision,name:'Mathias',local_runtime:true,allowed}:null,
   extensionPasswordStatus:async()=>extPassword?{configured:true}:{configured:false},
   extensionPasswordSave:async(bot,hash)=>{extPassword={hash,revision:(extPassword?.revision||0)+1};return extPassword.revision},
   extensionPasswordDelete:async()=>{const had=!!extPassword;extPassword=null;return had}
  };
- const runtime={origin:'https://chat.example.com',operatorThreads:async()=>[],thread:async()=>null,history:async()=>[]};
+ const actions=[];
+ const runtime={origin:'https://chat.example.com',
+  operatorThreads:async(bot,actor,kind)=>kind==='webchat'?[{id:'2',kind:'webchat',name:'Ana',body:'Hola',manual:false,enabled:true,unread:1,created_at:new Date().toISOString()}]:[],
+  thread:async()=>({id:'2',kind:'webchat',name:'Ana',manual:false,enabled:true,allowed}),
+  history:async()=>[{id:'9',direction:'in',body:'Hola',created_at:new Date().toISOString()}],
+  send:async(bot,id,body,actor)=>{actions.push(['send',bot,id,body,actor])},
+  mode:async(bot,id,manual,actor)=>{actions.push(['mode',bot,id,manual,actor])},
+  operatorRead:async()=>{}};
  const admin=createAdmin({db:{},aiEnabled:false,commercial,channels:()=>runtime,
   multibot:{tenant:async method=>method==='runtimeOperatorChats'?[]:null},
   env:{SAAS_ADMIN_ENABLED:'true',ADMIN_EMAIL:'admin@example.com',ADMIN_PASSWORD:'clave-admin-larga-123'}});
  const server=createServer((req,res)=>admin(req,res));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
- return {base:'http://127.0.0.1:'+server.address().port,close:()=>server.close(),commercial};
+ return {base:'http://127.0.0.1:'+server.address().port,close:()=>server.close(),commercial,actions};
 }
 const login=(base,body,headers={})=>fetch(base+'/extension-session',{method:'POST',
  headers:{'Content-Type':'application/x-www-form-urlencoded',Origin:extOrigin,...headers},
@@ -84,7 +91,7 @@ test('extension login issues a bot-scoped token without opening the portal',asyn
   const inbox=await fetch(base+'/channel-inbox?operator=2&bot=7',
    {headers:{Origin:extOrigin,'X-Extension-Session':token}});
   assert.equal(inbox.status,200);
-  assert.deepEqual((await inbox.json()).threads,[]);
+  assert.equal((await inbox.json()).threads.length,1);
   // El token no sirve para otro bot, sin modo operador, ni como sesión web.
   assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=8',
    {headers:{Origin:extOrigin,'X-Extension-Session':token}})).status,403);
@@ -183,6 +190,39 @@ test('extension signs in with only the bot access password, scoped to that bot',
   assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=7',
    {headers:{Origin:extOrigin,'X-Extension-Session':secondToken}})).status,401);
   assert.equal((await login(base,{action:'password',password:'clave-del-equipo-2',bot:'7'})).status,401);
+ }finally{close()}
+});
+
+test('password session reaches the inbox even when the commercial allowed flag is off',async()=>{
+ // Regresión Mathias (empresa cliente): el `allowed` comercial del bot
+ // (bot habilitado + empresa active/trial + no vencido) limitaba la sesión
+ // por contraseña, mientras la sesión admin del navegador entraba con
+ // allowed=true fijo. La contraseña correcta debe dar acceso a la bandeja
+ // de ESE bot sin cuenta ni grant de portal.
+ const {base,close,actions}=await fixture({allowed:false});
+ try{
+  const ok=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'});
+  assert.equal(ok.status,200,'la contraseña correcta no debe depender del allowed comercial');
+  const {token,role}=await ok.json();
+  assert.equal(role,'agent');
+  const headers={Origin:extOrigin,'X-Extension-Session':token};
+  const inbox=await fetch(base+'/channel-inbox?operator=2&bot=7',{headers});
+  assert.equal(inbox.status,200);
+  const data=await inbox.json();
+  assert.equal(data.write,true);
+  assert.equal(data.threads.length,1);
+  const thread=await fetch(base+'/channel-inbox?operator=2&bot=7&thread=webchat%3A2',{headers});
+  assert.equal(thread.status,200);
+  const threadData=await thread.json();
+  assert.equal(threadData.thread.name,'Ana');
+  assert.equal(threadData.messages.length,1);
+  const post=action=>fetch(base+'/channel-inbox?operator=2&bot=7&thread=webchat%3A2',{
+   method:'POST',headers:{...headers,'Content-Type':'application/x-www-form-urlencoded','X-Operator-Token':threadData.token},
+   body:new URLSearchParams(action)});
+  assert.equal((await post({action:'manual',body:''})).status,200);
+  assert.equal((await post({action:'send',body:'Hola, te atiendo'})).status,200);
+  assert.deepEqual(actions.map(a=>a[0]),['mode','send']);
+  assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=8',{headers})).status,403);
  }finally{close()}
 });
 

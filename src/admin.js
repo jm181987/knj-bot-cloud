@@ -153,7 +153,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
     // rechazo es el mismo haya o no contraseña configurada.
     if(/^[1-9][0-9]{0,17}$/.test(bot)&&loginPassword.length>=1&&loginPassword.length<=256&&commercial.extensionPassword){
      const saved=await commercial.extensionPassword(bot).catch(()=>null);
-     if(saved?.local_runtime&&saved.allowed&&await verifyPassword(loginPassword,saved.password_hash))
+     if(saved?.local_runtime&&await verifyPassword(loginPassword,saved.password_hash))
       grant={email:'Equipo · '+(saved.name||'bot'),bot,role:'agent',revision:String(saved.revision),central:false,kind:'password'};
     }
    }else
@@ -186,9 +186,12 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
    if(env.SAAS_ADMIN_ENABLED!=='true'||!commercial?.ready()||!channels())return extensionJson(res,503,{message:'La bandeja no está disponible.'});
    let row,role,allowed;
    if(ext.kind==='password'){
+    // La contraseña del bot es la autorización: no se exige cuenta, grant
+    // de portal ni el `allowed` comercial (empresa/vencimiento) que sí
+    // limita a las cuentas; la sesión admin ya entraba sin ese límite.
     const saved=commercial.extensionPassword?await commercial.extensionPassword(bot).catch(()=>null):null;
     if(!saved||String(saved.revision)!==ext.revision){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu acceso a este bot ya no está vigente. Inicia sesión de nuevo.'})}
-    row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);role='agent';allowed=!!saved.allowed;
+    row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);role='agent';allowed=true;
    }else if(ext.central){
     if(ext.email!==email){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu sesión venció. Inicia sesión de nuevo.'})}
     row=(await commercial.managedBots()).find(b=>String(b.id)===bot&&b.local_runtime);role='owner';allowed=true;
@@ -197,7 +200,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
     role=row?.role;allowed=!!row?.allowed;
    }
    if(!row||!['owner','agent','viewer'].includes(role)){extensionSessions.revoke(req.headers['x-extension-session']);return extensionJson(res,401,{message:'Tu acceso a este bot ya no está vigente. Inicia sesión de nuevo.'})}
-   return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role,allowed,portal:!ext.central,csrf:ext.csrf,actor:ext.email,runtime:channels(),readForm,html,page,redirect});
+   return channelPanelRequest({req,res,path,bot:row,multibot,brandAsset:kind=>multibot.tenant('brandAsset',kind),role,allowed,portal:!ext.central,csrf:ext.csrf,actor:ext.email,runtime:channels(),readForm,html,page,redirect,passwordAccess:ext.kind==='password'});
   }
   const {id,data}=session(req);
   if(data&&env.SAAS_ADMIN_ENABLED==='true'&&!data.portal&&(data.email!==email||data.role!=='owner'||data.remote)){sessions.delete(id);redirect(res,'/login',{'Set-Cookie':cookieName+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'});return true}

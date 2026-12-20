@@ -32,7 +32,7 @@
   for(const id of ['chat','inbox','back','total','logout','account'])el(id).hidden=true;
   el('title').textContent='Bandeja de clientes';
   const box=el('login-notice');box.textContent=notice;box.hidden=!notice;
-  status(notice||'Inicia sesión para ver tu bandeja.');
+  status(notice||'Ingresa solo con la contraseña de este bot.');
  }
  async function dropStoredSession(notice){
   extToken='';account='';await store.remove();clear(notice);
@@ -46,7 +46,7 @@
   if(body)headers['X-Operator-Token']=session;
   if(usedToken)headers['X-Extension-Session']=usedToken;
   const r=await fetch(base+(id?'&thread='+encodeURIComponent(id):''),{
-   credentials:usedToken?'omit':'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
+   credentials:'omit',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
    method:body?'POST':'GET',headers,
    body:body?new URLSearchParams(body):undefined
   });
@@ -127,7 +127,7 @@
   void mark();
  }
  async function refresh(force=false){
-  if(saving||loading||document.hidden||needsLogin&&!force)return;
+  if(saving||loading||document.hidden||!extToken||needsLogin&&!force)return;
   const rev=revision;loading=true;
   try{
    const data=await request(current);
@@ -160,21 +160,12 @@
   finally{saving=false;for(const button of buttons)button.disabled=false;void refresh()}
  }
  el('log').onscroll=mark;el('search').oninput=list;el('back').onclick=()=>select('');
- el('retry').onclick=()=>{needsLogin=false;void refresh(true)};
  const toggleShow=(inputId,buttonId)=>()=>{
   const input=el(inputId),show=input.type==='password';
   input.type=show?'text':'password';
   el(buttonId).textContent=show?'Ocultar':'Mostrar';
   el(buttonId).setAttribute('aria-pressed',String(show));
   input.focus();
- };
- el('toggle-password').onclick=toggleShow('login-password','toggle-password');
- el('toggle-access-password').onclick=toggleShow('access-password','toggle-access-password');
- el('show-user-login').onclick=()=>{
-  const formEl=el('login-form'),show=formEl.hidden;
-  formEl.hidden=!show;
-  el('show-user-login').textContent=show?'Entrar solo con contraseña':'Entrar con usuario o correo';
-  if(show)el('login-email').focus();else el('access-password').focus();
  };
  async function signIn(params,submit,passwordInput){
   if(signingIn)return;
@@ -190,7 +181,7 @@
    if(!r.ok||!data?.token)throw Error(data?.message||'No se pudo iniciar sesión. Intenta de nuevo.');
    extToken=data.token;account=data.email||params.email||'';needsLogin=false;
    // Solo se guarda el token de sesión de la extensión, nunca la contraseña.
-   await store.save({token:extToken,email:account,expiresAt:data.expiresAt,bot:cfg.bot,origin:cfg.origin});
+   await store.save({token:extToken,email:account,kind:'password',expiresAt:data.expiresAt,bot:cfg.bot,origin:cfg.origin});
    el('access').hidden=true;status('Sesión iniciada. Actualizando…');
    void refresh(true);
   }catch(error){
@@ -207,12 +198,6 @@
   if(!password)return;
   void signIn({action:'password',password},el('password-submit'),el('access-password'));
  };
- el('login-form').onsubmit=e=>{
-  e.preventDefault();
-  const email=el('login-email').value.trim(),password=el('login-password').value;
-  if(!email||!password)return;
-  void signIn({email,password},el('login-submit'),el('login-password'));
- };
  el('logout').onclick=async()=>{
   const token=extToken;
   extToken='';account='';
@@ -228,12 +213,13 @@
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh()});
  void (async()=>{
   const saved=await store.load();
-  if(saved?.token&&saved.bot===cfg.bot&&saved.origin===cfg.origin){
-   if(saved.expiresAt&&saved.expiresAt<=Date.now()){await store.remove();clear('Tu sesión venció. Inicia sesión de nuevo.');return}
+  if(saved?.token&&saved.kind==='password'&&saved.bot===cfg.bot&&saved.origin===cfg.origin){
+   if(saved.expiresAt&&saved.expiresAt<=Date.now()){await store.remove();clear('Tu sesión venció. Ingresa de nuevo con la contraseña.');return}
    extToken=saved.token;account=saved.email||'';
-   if(account)el('login-email').value=account;
+   void refresh(true);return;
   }
-  void refresh(true);
+  if(saved)await store.remove();
+  clear();
  })();
  setInterval(refresh,3500);
 })().catch(()=>{

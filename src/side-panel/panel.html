@@ -10,13 +10,7 @@
 <label>Contraseña de acceso<span class="password-row"><input id="access-password" name="password" type="password" autocomplete="current-password" required maxlength="256" placeholder="Contraseña de este bot"><button id="toggle-access-password" type="button" aria-pressed="false">Mostrar</button></span></label>
 <button id="password-submit" type="submit">Ingresar</button>
 </form>
-<button id="show-user-login" type="button">Entrar con usuario o correo</button>
-<form id="login-form" hidden>
-<label>Usuario o correo<input id="login-email" name="email" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="254" placeholder="usuario o tu@correo.com"></label>
-<label>Contraseña<span class="password-row"><input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="256" placeholder="Tu contraseña"><button id="toggle-password" type="button" aria-pressed="false">Mostrar</button></span></label>
-<button id="login-submit" type="submit">Ingresar</button>
-</form>
-<button id="retry" type="button">Ya tengo sesión en el navegador, volver a comprobar</button></section>
+</section>
 <section id="inbox" hidden>
 <nav id="filters" aria-label="Filtrar por canal"><button id="all" aria-pressed="true">Todos</button><button id="whatsapp" aria-pressed="false">WhatsApp</button><button id="telegram" aria-pressed="false">Telegram</button><button id="webchat" aria-pressed="false">Chat web</button></nav><input type="search" id="search" aria-label="Buscar chats" placeholder="Buscar cliente, número o mensaje"><div id="list"></div></section>
 <section id="chat" hidden>
