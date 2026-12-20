@@ -50,17 +50,21 @@
    method:body?'POST':'GET',headers,
    body:body?new URLSearchParams(body):undefined
   });
-  if(r.type==='opaqueredirect'||[401,403].includes(r.status)||!r.headers.get('content-type')?.includes('application/json')){
+  const isJson=r.headers.get('content-type')?.includes('application/json');
+  const data=isJson?await r.json().catch(()=>null):null;
+  if(r.type==='opaqueredirect'||!isJson||!r.ok){
    if(usedToken!==extToken)return null;
+   // Solo un 401 cierra la sesión guardada. Un 403/409/500 o una respuesta
+   // inesperada muestra el motivo real del servidor, nunca el genérico de
+   // cuenta, y no borra una sesión que puede seguir siendo válida.
    if(usedToken&&r.status===401){
-    let message='Tu sesión venció. Inicia sesión de nuevo.';
-    try{message=(await r.json()).message||message}catch{}
-    if(usedToken===extToken)await dropStoredSession(message);
-   }else clear(usedToken?'Esta cuenta no tiene acceso a la bandeja de este bot.':'');
-   return null;
+    await dropStoredSession(data?.message||'Tu sesión venció. Ingresa de nuevo con la contraseña.');
+    return null;
+   }
+   throw Error(data?.message||(r.type==='opaqueredirect'
+    ?'El servidor redirigió la bandeja al portal. Recarga la extensión e ingresa con la contraseña.'
+    :'El servidor respondió algo inesperado (HTTP '+r.status+'). Intenta de nuevo; si sigue, revisa el registro del servidor.'));
   }
-  const data=await r.json();
-  if(!r.ok)throw Error(data.message||'No se pudo completar la operación.');
   return data;
  }
  function select(id){
@@ -134,7 +138,7 @@
    if(!data||rev!==revision)return;
    if(session&&data.token!==session){clear();return}
    session=data.token;render(data);
-  }catch{if(rev!==revision)return;if(!session)clear('No se pudo conectar con KNJ. Revisa tu conexión e intenta de nuevo.');else status('No se pudo actualizar. Reintentando…')}
+  }catch(e){if(rev!==revision)return;const message=e?.message||'No se pudo conectar con KNJ. Revisa tu conexión e intenta de nuevo.';if(!session)clear(message);else status(message)}
   finally{loading=false;if(rev!==revision&&!needsLogin)void refresh()}
  }
  async function mark(){
@@ -156,7 +160,7 @@
     if(field.value.trim()===body)field.value='';
     drafts.delete(current);previous='';field.focus();
    }
-  }catch(e){error='No se confirmó la operación. Revisa el historial antes de repetirla.';status(error)}
+  }catch(e){error=e?.message||'No se confirmó la operación. Revisa el historial antes de repetirla.';status(error)}
   finally{saving=false;for(const button of buttons)button.disabled=false;void refresh()}
  }
  el('log').onscroll=mark;el('search').oninput=list;el('back').onclick=()=>select('');
@@ -167,6 +171,7 @@
   el(buttonId).setAttribute('aria-pressed',String(show));
   input.focus();
  };
+ el('toggle-access-password').onclick=toggleShow('access-password','toggle-access-password');
  async function signIn(params,submit,passwordInput){
   if(signingIn)return;
   signingIn=true;

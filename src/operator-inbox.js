@@ -3,9 +3,14 @@ import {channelId} from './channel-runtime.js';
 import {validContact,displayContact} from './customer-inbox.js';
 
 async function mergedThreads(bot,actor,runtime,wa){
+ // Una fuente caída (WhatsApp, Telegram o chat web) no cierra la bandeja:
+ // se muestra con las demás y el fallo queda en el registro del servidor.
+ const source=(kind,load)=>Promise.resolve().then(load).catch(e=>{
+  console.error('Operator inbox source failed:',kind,e?.code||e?.name||'unknown');return []});
  const [web,telegram,whatsapp]=await Promise.all([
-  runtime.operatorThreads(bot,actor,'webchat'),runtime.operatorThreads(bot,actor,'telegram'),
-  wa.tenant('runtimeOperatorChats',bot,actor)
+  source('webchat',()=>runtime.operatorThreads(bot,actor,'webchat')),
+  source('telegram',()=>runtime.operatorThreads(bot,actor,'telegram')),
+  source('whatsapp',()=>wa.tenant('runtimeOperatorChats',bot,actor))
  ]);
  const tag=(rows,kind)=>rows.map(t=>({...t,kind,id:kind+':'+t.id}));
  return [...tag(web,'webchat'),...tag(telegram,'telegram'),
@@ -19,7 +24,7 @@ export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime
   res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
   res.end(JSON.stringify(data));return true;
  };
- if(!actor||!csrf||!allowed||!['owner','agent','viewer'].includes(role))return reply(403,{});
+ if(!actor||!csrf||!allowed||!['owner','agent','viewer'].includes(role)){console.warn('Operator inbox rejected: operator_forbidden');return reply(403,{code:'operator_forbidden',message:'Esta sesión no puede atender la bandeja de este bot.'})}
  const multi=q.get('operator')==='2',key=q.get('thread')||'';
  const [kind,id]=multi&&key?key.split(':'):['webchat',key];
  if(key&&(!channelId(id)||!['whatsapp','telegram','webchat'].includes(kind)||(multi&&key!==kind+':'+id)))return reply(400,{});
@@ -28,7 +33,7 @@ export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime
  const token=createHmac('sha256',csrf).update((multi?'operator-v2:':'operator:')+bot).digest('hex');
  const write=role!=='viewer';
  if(req.method==='POST'){
-  if(!id||!/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin||'')||req.headers['x-operator-token']!==token)return reply(403,{});
+  if(!id||!/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin||'')||req.headers['x-operator-token']!==token){console.warn('Operator inbox rejected: operator_token');return reply(403,{code:'operator_token',message:'La bandeja se desincronizó. Ciérrala y vuelve a abrirla.'})}
  }else if(req.method!=='GET')return reply(405,{});
  try{
   if(req.method==='GET'&&q.get('badge')==='1'){
@@ -51,7 +56,8 @@ export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime
     if(whatsapp)await wa.tenant('runtimeReadThrough',bot,actor,thread.contact,through);
     else await runtime.operatorRead(bot,id,actor,through,kind);
    }else{
-    if(!write||!thread.enabled)return reply(403,{});
+    if(!write)return reply(403,{code:'operator_read_only',message:'Tu acceso a esta bandeja es de solo lectura.'});
+    if(!thread.enabled)return reply(409,{code:'channel_paused',message:'Este canal está pausado o desconectado. La conversación se puede ver, pero no responder hasta que se reconecte.'});
     if(action==='send'){
      if(whatsapp)await wa.send(bot,thread.contact,form.get('body'));
      else await runtime.send(bot,id,form.get('body'),actor);

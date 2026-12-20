@@ -26,7 +26,7 @@ test('extension sessions expire, revoke and stay scoped to one bot',()=>{
 });
 
 const extOrigin='chrome-extension://'+'a'.repeat(32);
-async function fixture({allowed=true}={}){
+async function fixture({allowed=true,managedBotsMode='ok',whatsappThrows=false,threadEnabled=true,webchatThrows=false,whatsappThreads=false,localRuntime=true}={}){
  const agentHash=await hashPassword('clave-agente-larga-1');
  let extPassword={hash:await hashPassword('clave-del-equipo-1',12),revision:1};
  const commercial={
@@ -37,23 +37,23 @@ async function fixture({allowed=true}={}){
    ?[{bot_id:7,enabled:true,role:'owner',revision:5,password_hash:agentHash,email:'Mathias'}]:[],
   portalBots:async(email,ids)=>ids.map(String).includes('7')
    ?[{bot_id:7,role:email.toLowerCase()==='mathias'?'owner':'agent',revision:email.toLowerCase()==='mathias'?5:3,name:'Soporte',company_name:'Empresa',local_runtime:true,allowed:true}]:[],
-  managedBots:async()=>[{id:7,name:'Mathias',company_name:'Empresa',local_runtime:true,enabled:true}],
+  managedBots:async()=>{if(managedBotsMode==='throw')throw Error('managed bots query exploded');return managedBotsMode==='empty'?[]:[{id:7,name:'Mathias',company_name:'Empresa',local_runtime:true,enabled:true}]},
   extensionPassword:async bot=>String(bot)==='7'&&extPassword
-   ?{password_hash:extPassword.hash,revision:extPassword.revision,name:'Mathias',local_runtime:true,allowed}:null,
+   ?{password_hash:extPassword.hash,revision:extPassword.revision,name:'Mathias',company_name:'Zarko',local_runtime:localRuntime,enabled:false,allowed}:null,
   extensionPasswordStatus:async()=>extPassword?{configured:true}:{configured:false},
   extensionPasswordSave:async(bot,hash)=>{extPassword={hash,revision:(extPassword?.revision||0)+1};return extPassword.revision},
   extensionPasswordDelete:async()=>{const had=!!extPassword;extPassword=null;return had}
  };
  const actions=[];
  const runtime={origin:'https://chat.example.com',
-  operatorThreads:async(bot,actor,kind)=>kind==='webchat'?[{id:'2',kind:'webchat',name:'Ana',body:'Hola',manual:false,enabled:true,unread:1,created_at:new Date().toISOString()}]:[],
-  thread:async()=>({id:'2',kind:'webchat',name:'Ana',manual:false,enabled:true,allowed}),
+  operatorThreads:async(bot,actor,kind)=>{if(kind==='webchat'&&webchatThrows)throw Error('webchat store exploded');return kind==='webchat'?[{id:'2',kind:'webchat',name:'Ana',body:'Hola',manual:false,enabled:threadEnabled,unread:1,created_at:new Date().toISOString()}]:[]},
+  thread:async()=>({id:'2',kind:'webchat',name:'Ana',manual:false,enabled:threadEnabled,allowed}),
   history:async()=>[{id:'9',direction:'in',body:'Hola',created_at:new Date().toISOString()}],
   send:async(bot,id,body,actor)=>{actions.push(['send',bot,id,body,actor])},
   mode:async(bot,id,manual,actor)=>{actions.push(['mode',bot,id,manual,actor])},
   operatorRead:async()=>{}};
  const admin=createAdmin({db:{},aiEnabled:false,commercial,channels:()=>runtime,
-  multibot:{tenant:async method=>method==='runtimeOperatorChats'?[]:null},
+  multibot:{tenant:async method=>{if(method==='runtimeOperatorChats'){if(whatsappThrows)throw Error('whatsapp chats exploded');return whatsappThreads?[{id:'11',contact:'59899123456@s.whatsapp.net',name:'Luis',body:'Hola por WhatsApp',manual:false,unread:2,created_at:new Date().toISOString()}]:[]}return null}},
   env:{SAAS_ADMIN_ENABLED:'true',ADMIN_EMAIL:'admin@example.com',ADMIN_PASSWORD:'clave-admin-larga-123'}});
  const server=createServer((req,res)=>admin(req,res));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -313,4 +313,92 @@ test('channel panel saves, changes and disables the extension password with acti
  r=await run({role:'agent',fields:{action:'extension-password-save',extension_password:'clave-del-equipo-4'}});
  assert.equal(r.status,403);
  assert.equal(calls.length,before);
+});
+
+test('password inbox does not depend on the managed bots list (Mathias completo)',async()=>{
+ // Ultra think: con la contraseña correcta el login emite token, pero la
+ // bandeja volvía a buscar el bot en managedBots() (lista con LIMIT 500 y
+ // sin catch): si esa consulta falla o el bot no está en la lista, la
+ // respuesta era 500 texto plano o 401 y el panel lo mostraba como
+ // «Esta cuenta no tiene acceso a la bandeja de este bot.». La fila de la
+ // contraseña ya trae bot y empresa; la bandeja no debe depender de la lista.
+ for(const managedBotsMode of ['throw','empty']){
+  const {base,close}=await fixture({allowed:false,managedBotsMode,whatsappThreads:true});
+  try{
+   const ok=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'});
+   assert.equal(ok.status,200,managedBotsMode);
+   const {token}=await ok.json();
+   const inbox=await fetch(base+'/channel-inbox?operator=2&bot=7',
+    {headers:{Origin:extOrigin,'X-Extension-Session':token}});
+   assert.equal(inbox.status,200,managedBotsMode+': la bandeja debe abrir sin managedBots');
+   assert.match(inbox.headers.get('content-type')||'',/application\/json/);
+   const data=await inbox.json();
+   assert.deepEqual(data.threads.map(t=>t.kind).sort(),['webchat','whatsapp']);
+  }finally{close()}
+ }
+});
+
+test('password inbox survives one channel source failing and a paused channel',async()=>{
+ // Si una fuente de canales explota, la bandeja se muestra con las demás;
+ // y un canal pausado no echa la sesión: responder devuelve 409 accionable.
+ const {base,close}=await fixture({allowed:false,whatsappThrows:true,threadEnabled:false});
+ try{
+  const ok=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'});
+  assert.equal(ok.status,200);
+  const {token}=await ok.json();
+  const headers={Origin:extOrigin,'X-Extension-Session':token};
+  const inbox=await fetch(base+'/channel-inbox?operator=2&bot=7',{headers});
+  assert.equal(inbox.status,200,'una fuente caída no debe cerrar la bandeja');
+  const data=await inbox.json();
+  assert.deepEqual(data.threads.map(t=>t.kind),['webchat']);
+  const thread=await fetch(base+'/channel-inbox?operator=2&bot=7&thread=webchat%3A2',{headers});
+  assert.equal(thread.status,200);
+  const threadData=await thread.json();
+  assert.equal(threadData.thread.enabled,false);
+  const send=await fetch(base+'/channel-inbox?operator=2&bot=7&thread=webchat%3A2',{
+   method:'POST',headers:{...headers,'Content-Type':'application/x-www-form-urlencoded','X-Operator-Token':threadData.token},
+   body:new URLSearchParams({action:'send',body:'Hola'})});
+  assert.equal(send.status,409,'canal pausado no es un 403 de acceso');
+  assert.match((await send.json()).message,/pausado|desconectado/i);
+  // La sesión sigue viva después del 409.
+  assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=7',{headers})).status,200);
+ }finally{close()}
+});
+
+test('extension inbox rejects carry a code and an actionable message',async()=>{
+ const {base,close}=await fixture();
+ try{
+  const ok=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'});
+  const {token}=await ok.json();
+  const other=await fetch(base+'/channel-inbox?operator=2&bot=8',
+   {headers:{Origin:extOrigin,'X-Extension-Session':token}});
+  assert.equal(other.status,403);
+  const body=await other.json();
+  assert.equal(body.code,'extension_bot_mismatch');
+  assert.match(body.message,/otro bot|esa bandeja/i);
+  const noOperator=await fetch(base+'/channel-inbox?bot=7',
+   {headers:{Origin:extOrigin,'X-Extension-Session':token}});
+  assert.equal(noOperator.status,403);
+  assert.equal((await noOperator.json()).code,'extension_operator_required');
+ }finally{close()}
+});
+
+test('password inbox ignores bot/company commercial state entirely',async()=>{
+ // Empresa suspendida/vencida (allowed=false), bot deshabilitado y sin
+ // runtime local: la contraseña correcta igual abre la bandeja de ese bot.
+ // Solo la cierran cambiar/desactivar la contraseña o eliminar el bot.
+ const {base,close}=await fixture({allowed:false,localRuntime:false,managedBotsMode:'empty'});
+ try{
+  const ok=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'});
+  assert.equal(ok.status,200);
+  const {token}=await ok.json();
+  const inbox=await fetch(base+'/channel-inbox?operator=2&bot=7',
+   {headers:{Origin:extOrigin,'X-Extension-Session':token}});
+  assert.equal(inbox.status,200);
+  assert.equal((await inbox.json()).write,true);
+  const badOrigin=await fetch(base+'/channel-inbox?operator=2&bot=7',
+   {headers:{Origin:'https://example.com','X-Extension-Session':token}});
+  assert.equal(badOrigin.status,403);
+  assert.equal((await badOrigin.json()).code,'extension_origin');
+ }finally{close()}
 });
