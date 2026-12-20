@@ -25,7 +25,7 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  }
  const manifest=JSON.parse(files.get('manifest.json'));
  assert.deepEqual(manifest.permissions,['sidePanel','alarms','storage']);
- assert.equal(manifest.version,'3.2.3');
+ assert.equal(manifest.version,'3.2.4');
  assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
@@ -76,6 +76,7 @@ test('lateral inbox opens a customer, sends, hands back to automation and clears
   if(url==='config.json')return {json:async()=>({origin,bot:'7',name:'Soporte'})};
   assert.equal(opts.credentials,'omit');
   assert.equal(opts.headers['X-Extension-Session'],'pw-token');
+  assert.equal(opts.headers['X-KNJ-Extension'],'1','el panel se identifica sin depender del Origin');
   if(!active)return {ok:false,status:401,headers:{get:()=>'application/json'},json:async()=>({message:'Tu sesión venció.'})};
   const visitor={kind:'webchat',id:'webchat:2',name:'Ana',body:'Hola',manual,enabled:true,unread:1};
   if(opts.body){
@@ -129,6 +130,7 @@ test('background unread badge survives a closed panel and clears on read or sign
   assert.equal(path,origin+'/channel-inbox?operator=2&badge=1&bot=7');
   assert.equal(opts.credentials,'omit');
   assert.equal(opts.headers['X-Extension-Session'],'pw-token');
+  assert.equal(opts.headers['X-KNJ-Extension'],'1','el badge se identifica sin depender del Origin');
   return {ok:loggedIn,status:loggedIn?200:401,headers:{get:()=>'application/json'},json:async()=>({unread:total})};
  };
  runInNewContext(readFileSync(new URL('../src/side-panel/worker.js',import.meta.url),'utf8'),

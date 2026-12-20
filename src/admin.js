@@ -133,7 +133,21 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
   if(extensionAttempts.size>5000)for(const [k,v] of extensionAttempts)if(now-v.windowStart>600000)extensionAttempts.delete(k);
   return entry;
  };
- const extensionOrigin=req=>/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin||'');
+ // Con host_permissions, Chrome manda Origin: chrome-extension://<id> en el
+ // POST de login, pero NO manda Origin en los GET de la bandeja y el badge:
+ // exigirlo ahí rechazaba la bandeja tras entrar bien («Solicitud no
+ // autorizada desde esta extensión.»). La autorización real es la contraseña
+ // con bloqueo por intentos y el token acotado al bot; el Origin es defensa
+ // extra contra páginas web, que sí mandan su Origin y siguen rechazadas.
+ // El panel además manda X-KNJ-Extension (una web no puede ponerlo sin
+ // preflight, y el servidor no concede CORS).
+ const extensionOrigin=req=>{const origin=req.headers.origin;
+  return origin?/^chrome-extension:\/\/[a-p]{32}$/.test(origin):req.headers['x-knj-extension']==='1'};
+ // En la bandeja el token de sesión ya es la autorización: sin Origin se
+ // acepta (GET real de Chrome y extensiones anteriores a 3.2.4), con Origin
+ // web se rechaza siempre.
+ const extensionInboxOrigin=req=>{const origin=req.headers.origin;
+  return !origin||/^chrome-extension:\/\/[a-p]{32}$/.test(origin)};
  const extensionJson=(res,status,value,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',...headers});res.end(JSON.stringify(value));return true};
  // Contraseña compartida de la extensión por bot: la define el dueño en
  // Canales. Cambiarla o desactivarla revoca las sesiones que entraron con ella.
@@ -235,7 +249,7 @@ export function createAdmin({db,aiEnabled,env=process.env,status=()=>({database:
    // registro del servidor: nunca un 403/500 genérico que el panel disfrace.
    const reject=(status,code,message)=>{console.warn('Extension inbox rejected:',code);return extensionJson(res,status,{code,message})};
    try{
-    if(!extensionOrigin(req))return reject(403,'extension_origin','Solicitud no autorizada desde esta extensión.');
+    if(!extensionInboxOrigin(req))return reject(403,'extension_origin','Solicitud no autorizada desde esta extensión.');
     const ext=extensionSessions.get(req.headers['x-extension-session']);
     if(!ext)return reject(401,'extension_session_expired','Tu sesión venció. Ingresa de nuevo con la contraseña.');
     const q=new URL(req.url,'http://localhost').searchParams,bot=q.get('bot')||'';

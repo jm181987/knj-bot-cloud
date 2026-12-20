@@ -42,7 +42,7 @@
   // vuela (cerrar sesión y volver a entrar), su respuesta vieja no debe
   // borrar ni cerrar la sesión nueva.
   const usedToken=extToken;
-  const headers={};
+  const headers={'X-KNJ-Extension':'1'};
   if(body)headers['X-Operator-Token']=session;
   if(usedToken)headers['X-Extension-Session']=usedToken;
   const r=await fetch(base+(id?'&thread='+encodeURIComponent(id):''),{
@@ -180,6 +180,7 @@
   try{
    const r=await fetch(cfg.origin+'/extension-session',{
     method:'POST',credentials:'omit',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
+    headers:{'X-KNJ-Extension':'1'},
     body:new URLSearchParams({...params,bot:cfg.bot})
    });
    const data=r.headers.get('content-type')?.includes('application/json')?await r.json().catch(()=>null):null;
@@ -224,7 +225,7 @@
   extToken='';account='';
   if(token){
    try{await fetch(cfg.origin+'/extension-session',{method:'POST',credentials:'omit',cache:'no-store',redirect:'manual',
-    signal:AbortSignal.timeout(15000),headers:{'X-Extension-Session':token},body:new URLSearchParams({action:'logout'})})}catch{}
+    signal:AbortSignal.timeout(15000),headers:{'X-Extension-Session':token,'X-KNJ-Extension':'1'},body:new URLSearchParams({action:'logout'})})}catch{}
    await store.remove();
   }
   clear('Sesión cerrada.');
