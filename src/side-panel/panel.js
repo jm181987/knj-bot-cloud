@@ -38,20 +38,25 @@
   extToken='';account='';await store.remove();clear(notice);
  }
  async function request(id,body){
+  // El token se captura al salir: si la sesión cambia mientras la petición
+  // vuela (cerrar sesión y volver a entrar), su respuesta vieja no debe
+  // borrar ni cerrar la sesión nueva.
+  const usedToken=extToken;
   const headers={};
   if(body)headers['X-Operator-Token']=session;
-  if(extToken)headers['X-Extension-Session']=extToken;
+  if(usedToken)headers['X-Extension-Session']=usedToken;
   const r=await fetch(base+(id?'&thread='+encodeURIComponent(id):''),{
-   credentials:extToken?'omit':'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
+   credentials:usedToken?'omit':'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
    method:body?'POST':'GET',headers,
    body:body?new URLSearchParams(body):undefined
   });
   if(r.type==='opaqueredirect'||[401,403].includes(r.status)||!r.headers.get('content-type')?.includes('application/json')){
-   if(extToken&&r.status===401){
+   if(usedToken!==extToken)return null;
+   if(usedToken&&r.status===401){
     let message='Tu sesión venció. Inicia sesión de nuevo.';
     try{message=(await r.json()).message||message}catch{}
-    await dropStoredSession(message);
-   }else clear(extToken?'Esta cuenta no tiene acceso a la bandeja de este bot.':'');
+    if(usedToken===extToken)await dropStoredSession(message);
+   }else clear(usedToken?'Esta cuenta no tiene acceso a la bandeja de este bot.':'');
    return null;
   }
   const data=await r.json();
@@ -129,8 +134,8 @@
    if(!data||rev!==revision)return;
    if(session&&data.token!==session){clear();return}
    session=data.token;render(data);
-  }catch{if(!session)clear('No se pudo conectar con KNJ. Revisa tu conexión e intenta de nuevo.');else status('No se pudo actualizar. Reintentando…')}
-  finally{loading=false;if(rev!==revision&&session)void refresh()}
+  }catch{if(rev!==revision)return;if(!session)clear('No se pudo conectar con KNJ. Revisa tu conexión e intenta de nuevo.');else status('No se pudo actualizar. Reintentando…')}
+  finally{loading=false;if(rev!==revision&&!needsLogin)void refresh()}
  }
  async function mark(){
   const log=el('log'),id=readId,rev=revision;

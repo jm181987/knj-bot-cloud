@@ -54,7 +54,7 @@ export function chatExtension(origin,bot,name,icon=fallbackIcon(128)){
  if(!/^[1-9][0-9]{0,17}$/.test(bot)||!origin||channelBaseUrl(origin)!==origin)throw Error('invalid_extension');
  const title='Atención · '+String(name||'Asistente').replace(/[\r\n]/g,' ').slice(0,50);
  const manifest={
-  manifest_version:3,name:title,version:'3.1.1',minimum_chrome_version:'116',
+  manifest_version:3,name:title,version:'3.1.2',minimum_chrome_version:'116',
   description:'Responde a WhatsApp, Telegram y chat web desde la bandeja del equipo.',
   icons:{128:'icon.png'},action:{default_title:title,default_icon:'icon.png'},
   background:{service_worker:'worker.js'},permissions:['sidePanel','alarms','storage'],

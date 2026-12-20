@@ -23,7 +23,14 @@ async function refresh(){
    credentials:token?'omit':'include',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000),
    headers:token?{'X-Extension-Session':token}:{}
   });
-  if(token&&r.status===401){try{await chrome.storage?.local?.remove('knjExtensionSession')}catch{}}
+  if(token&&r.status===401){
+   // Solo se borra si sigue guardado el token que falló: si el usuario ya
+   // volvió a entrar, la sesión nueva no se toca.
+   try{
+    const current=(await chrome.storage?.local?.get('knjExtensionSession'))?.knjExtensionSession;
+    if(current?.token===token)await chrome.storage?.local?.remove('knjExtensionSession');
+   }catch{}
+  }
   let total=0;
   if(r.ok&&r.headers.get('content-type')?.includes('application/json')){
    total=(await r.json()).unread;
