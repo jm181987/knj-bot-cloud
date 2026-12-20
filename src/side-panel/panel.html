@@ -17,7 +17,7 @@
 <section id="chat" hidden>
 <div class="toolbar"><span id="mode"></span><button id="switch"></button></div>
 <main id="log" role="log" aria-label="Mensajes del cliente"></main>
-<form hidden><textarea rows="2" required maxlength="4000" aria-label="Respuesta" placeholder="Responder al cliente…"></textarea><button>Enviar</button></form>
+<form id="reply-form" hidden><textarea id="reply-text" rows="2" required maxlength="4000" aria-label="Respuesta" placeholder="Responder al cliente…"></textarea><button id="reply-submit" type="submit">Enviar</button></form>
 </section>
 <div id="status" role="status">Conectando…</div>
 </body></html>

@@ -1,5 +1,5 @@
 (async()=>{
- const el=id=>document.getElementById(id),form=document.querySelector('form'),field=form.querySelector('textarea');
+ const el=id=>document.getElementById(id),form=el('reply-form'),field=el('reply-text');
  const cfg=await fetch('config.json').then(r=>r.json());
  const base=cfg.origin+'/channel-inbox?operator=2&bot='+encodeURIComponent(cfg.bot);
  el('bot').textContent=cfg.name;
@@ -129,7 +129,7 @@
    if(!data||rev!==revision)return;
    if(session&&data.token!==session){clear();return}
    session=data.token;render(data);
-  }catch{status('No se pudo actualizar. Reintentando…')}
+  }catch{if(!session)clear('No se pudo conectar con KNJ. Revisa tu conexión e intenta de nuevo.');else status('No se pudo actualizar. Reintentando…')}
   finally{loading=false;if(rev!==revision&&session)void refresh()}
  }
  async function mark(){
@@ -143,7 +143,7 @@
   const body=field.value.trim();
   if(action==='send'&&!body)return;
   saving=true;revision++;error='';status('Guardando…');
-  const buttons=[el('switch'),el('back'),form.querySelector('button')];
+  const buttons=[el('switch'),el('back'),el('reply-submit')];
   for(const button of buttons)button.disabled=true;
   try{
    if(!await request(current,{action,body}))return;
@@ -214,4 +214,9 @@
   void refresh(true);
  })();
  setInterval(refresh,3500);
-})();
+})().catch(()=>{
+ const access=document.getElementById('access'),notice=document.getElementById('login-notice');
+ if(access)access.hidden=false;
+ if(notice){notice.textContent='No se pudo cargar la extensión. Ciérrala y vuelve a abrirla.';notice.hidden=false}
+ document.getElementById('status').textContent='No se pudo cargar la extensión.';
+});

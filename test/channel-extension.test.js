@@ -25,7 +25,7 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  }
  const manifest=JSON.parse(files.get('manifest.json'));
  assert.deepEqual(manifest.permissions,['sidePanel','alarms','storage']);
- assert.equal(manifest.version,'3.1.0');
+ assert.equal(manifest.version,'3.1.1');
  assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
@@ -85,8 +85,8 @@ test('lateral inbox opens a customer, sends, hands back to automation and clears
  assert.equal(nodes.title.textContent,'Ana #2');
  assert.deepEqual(sent[0],{action:'read',through:'9'});
  nodes.switch.onclick();await flush();assert.equal(manual,true);
- nodes.textarea.value='Buenas tardes';
- nodes.form.onsubmit({preventDefault(){}});await flush();
+ nodes['reply-text'].value='Buenas tardes';
+ nodes['reply-form'].onsubmit({preventDefault(){}});await flush();
  assert.deepEqual(sent.at(-1),{action:'send',body:'Buenas tardes'});
  nodes.switch.onclick();await flush();assert.equal(manual,false);
  active=false;await tick();
@@ -209,4 +209,21 @@ test('panel drops an expired or revoked stored session and returns to the form o
  assert.equal(revoked.nodes.access.hidden,false);
  assert.match(revoked.nodes['login-notice'].textContent,/venció/);
  assert.equal(inboxCalls,1);
+});
+
+test('panel forms are selected by id: login first in the DOM never captures the reply form',()=>{
+ const html=readFileSync(new URL('../src/side-panel/panel.html',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../src/side-panel/panel.js',import.meta.url),'utf8');
+ const forms=[...html.matchAll(/<form id="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g)]
+  .map(m=>({id:m[1],body:m[2]}));
+ // Regresión 3.1.0: login-form es el primer form; querySelector('form') lo capturaba
+ // como formulario de respuesta, field quedaba null y el panel moría en «Conectando…».
+ assert.equal(forms[0].id,'login-form');
+ assert.doesNotMatch(forms[0].body,/<textarea/);
+ const reply=forms.find(f=>f.id==='reply-form');
+ assert.ok(reply,'falta el formulario de respuesta con id propio');
+ assert.match(reply.body,/<textarea id="reply-text"/);
+ assert.match(js,/form=el\('reply-form'\),field=el\('reply-text'\)/);
+ assert.doesNotMatch(js,/querySelector\('form'\)/);
+ assert.match(js,/el\('login-form'\)\.onsubmit/);
 });
