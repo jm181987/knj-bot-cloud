@@ -132,7 +132,7 @@ test('validation, payload limits, rate limit and readiness return safe errors',a
  const f=await system(t,{now:()=>time});
  assert.equal((await f.call(base+'/companies?limit=999')).status,400);
  assert.equal((await f.call(base+'/companies?after=1&after=2')).status,400);
- assert.equal((await f.call(base+'/companies',{method:'POST',body:{name:'x'.repeat(35000)}})).status,413);
+ assert.equal((await f.call(base+'/companies',{method:'POST',body:{name:'x'.repeat(140000)}})).status,413);
  assert.equal((await f.call(base+'/companies',{method:'POST',body:{name:'x'},headers:{'Content-Type':'text/plain'}})).status,415);
  // A key without messages:* keeps the strict admin quota: 120/min.
  let last;
