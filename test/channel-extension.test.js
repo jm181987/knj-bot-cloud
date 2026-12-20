@@ -25,7 +25,7 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  }
  const manifest=JSON.parse(files.get('manifest.json'));
  assert.deepEqual(manifest.permissions,['sidePanel','alarms','storage']);
- assert.equal(manifest.version,'3.2.2');
+ assert.equal(manifest.version,'3.2.3');
  assert.equal(manifest.action.default_icon,manifest.icons[128]);
  assert.deepEqual(manifest.host_permissions,[origin+'/*']);
  assert.ok(files.has(manifest.side_panel.default_path));
@@ -50,6 +50,10 @@ test('owner download contains a host-scoped operator panel without visitor keys 
  assert.match(view(true),/Cambiar contraseña/);
  assert.match(view(true),/Desactivar contraseña de acceso/);
  assert.match(view(true),/clave compartida del equipo/);
+ assert.match(view(true),/Bot n\.º 7/);
+ assert.match(view(true),/espacios al principio ni al final/);
+ assert.match(files.get('panel.js'),/n\.º '\+cfg\.bot/);
+ assert.match(files.get('panel.js'),/retryAfter/);
  assert.doesNotMatch(view(true),/password_hash|scrypt/i);
  assert.match(view(true),/extension=1/);
  assert.match(channelSettingsView({bot,editable:true,rows:[],origin,csrf:'fixture'}),/Descargar extensión multicanal/);

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createExtensionSessions,extensionSessionTtl} from '../src/extension-session.js';
 import {createAdmin} from '../src/admin.js';
-import {hashPassword} from '../src/access.js';
+import {hashPassword,verifyPassword,normalizeAccessPassword} from '../src/access.js';
+import {createExtensionPasswordManager} from '../src/admin.js';
 import {readFileSync} from 'node:fs';
 
 test('extension sessions expire, revoke and stay scoped to one bot',()=>{
@@ -26,9 +27,9 @@ test('extension sessions expire, revoke and stay scoped to one bot',()=>{
 });
 
 const extOrigin='chrome-extension://'+'a'.repeat(32);
-async function fixture({allowed=true,managedBotsMode='ok',whatsappThrows=false,threadEnabled=true,webchatThrows=false,whatsappThreads=false,localRuntime=true}={}){
+async function fixture({allowed=true,managedBotsMode='ok',whatsappThrows=false,threadEnabled=true,webchatThrows=false,whatsappThreads=false,localRuntime=true,passwordLookupThrows=false,initialPassword='clave-del-equipo-1'}={}){
  const agentHash=await hashPassword('clave-agente-larga-1');
- let extPassword={hash:await hashPassword('clave-del-equipo-1',12),revision:1};
+ let extPassword={hash:await hashPassword(initialPassword,12),revision:1};
  const commercial={
   ready:()=>true,
   portalCandidates:async email=>email==='agente@example.com'
@@ -38,8 +39,8 @@ async function fixture({allowed=true,managedBotsMode='ok',whatsappThrows=false,t
   portalBots:async(email,ids)=>ids.map(String).includes('7')
    ?[{bot_id:7,role:email.toLowerCase()==='mathias'?'owner':'agent',revision:email.toLowerCase()==='mathias'?5:3,name:'Soporte',company_name:'Empresa',local_runtime:true,allowed:true}]:[],
   managedBots:async()=>{if(managedBotsMode==='throw')throw Error('managed bots query exploded');return managedBotsMode==='empty'?[]:[{id:7,name:'Mathias',company_name:'Empresa',local_runtime:true,enabled:true}]},
-  extensionPassword:async bot=>String(bot)==='7'&&extPassword
-   ?{password_hash:extPassword.hash,revision:extPassword.revision,name:'Mathias',company_name:'Zarko',local_runtime:localRuntime,enabled:false,allowed}:null,
+  extensionPassword:async bot=>{if(passwordLookupThrows)throw Object.assign(Error('db exploded'),{code:'ECONNRESET'});return String(bot)==='7'&&extPassword
+   ?{password_hash:extPassword.hash,revision:extPassword.revision,name:'Mathias',company_name:'Zarko',local_runtime:localRuntime,enabled:false,allowed}:null},
   extensionPasswordStatus:async()=>extPassword?{configured:true}:{configured:false},
   extensionPasswordSave:async(bot,hash)=>{extPassword={hash,revision:(extPassword?.revision||0)+1};return extPassword.revision},
   extensionPasswordDelete:async()=>{const had=!!extPassword;extPassword=null;return had}
@@ -157,13 +158,20 @@ test('extension login accepts a client username without @ and any capitalization
 test('extension signs in with only the bot access password, scoped to that bot',async()=>{
  const {base,close,commercial}=await fixture();
  try{
-  // Incorrecta y bot sin contraseña configurada: mismo mensaje genérico.
+  // Incorrecta y bot sin contraseña configurada: motivos distintos y
+  // accionables (antes todo era el mismo genérico y Jorge no sabía si la
+  // contraseña estaba mal, si era otro bot o si nunca se guardó).
   const wrong=await login(base,{action:'password',password:'clave-equivocada-1',bot:'7'});
   assert.equal(wrong.status,401);
   const wrongBody=await wrong.json();
+  assert.equal(wrongBody.code,'extension_password_incorrect');
+  assert.match(wrongBody.message,/Contraseña incorrecta para este bot \(n\.º 7\)/);
   const unconfigured=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'8'});
   assert.equal(unconfigured.status,401);
-  assert.equal((await unconfigured.json()).message,wrongBody.message);
+  const unconfiguredBody=await unconfigured.json();
+  assert.equal(unconfiguredBody.code,'extension_password_not_configured');
+  assert.match(unconfiguredBody.message,/Este bot \(n\.º 8\) todavía no tiene contraseña de acceso configurada/);
+  assert.notEqual(unconfiguredBody.message,wrongBody.message);
   assert.ok(!JSON.stringify(wrongBody).includes('hash'));
 
   const ok=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'});
@@ -189,7 +197,52 @@ test('extension signs in with only the bot access password, scoped to that bot',
   await commercial.extensionPasswordDelete('7','admin@example.com');
   assert.equal((await fetch(base+'/channel-inbox?operator=2&bot=7',
    {headers:{Origin:extOrigin,'X-Extension-Session':secondToken}})).status,401);
-  assert.equal((await login(base,{action:'password',password:'clave-del-equipo-2',bot:'7'})).status,401);
+  const disabled=await login(base,{action:'password',password:'clave-del-equipo-2',bot:'7'});
+  assert.equal(disabled.status,401);
+  assert.equal((await disabled.json()).code,'extension_password_not_configured');
+ }finally{close()}
+});
+
+test('password login normalizes spaces and unicode, and orients re-saving old raw hashes',async()=>{
+ // Espacio al pegar: la contraseña guardada sin espacios entra igual.
+ let f=await fixture();
+ try{
+  assert.equal((await login(f.base,{action:'password',password:'  clave-del-equipo-1  ',bot:'7'})).status,200);
+ }finally{f.close()}
+ // Acento/ñ descompuesto al ingresar contra hash guardado compuesto (NFC).
+ f=await fixture({initialPassword:'clave-ñandú-123'.normalize('NFC')});
+ try{
+  assert.equal((await login(f.base,{action:'password',password:'clave-ñandú-123'.normalize('NFD'),bot:'7'})).status,200);
+ }finally{f.close()}
+ // Hash viejo de la forma cruda con espacios: entra tal como se guardó y
+ // la respuesta orienta a volver a guardarla para normalizarla.
+ f=await fixture({initialPassword:'  clave-vieja-123  '});
+ try{
+  const ok=await login(f.base,{action:'password',password:'  clave-vieja-123  ',bot:'7'});
+  assert.equal(ok.status,200);
+  assert.match((await ok.json()).passwordNotice,/volver a guardarla/);
+ }finally{f.close()}
+ // Al guardar se normaliza igual: espacios extremos y forma descompuesta
+ // quedan como la forma recortada NFC, y el mínimo se mide ya recortado.
+ let savedHash='';
+ const manager=createExtensionPasswordManager(
+  {extensionPasswordSave:async(bot,hash)=>{savedHash=hash;return 1}},
+  {revokePasswordSessions:()=>{}});
+ await manager.set('7','  '+'clave-ñandú-123'.normalize('NFD')+'  ','admin@example.com');
+ assert.equal(await verifyPassword('clave-ñandú-123'.normalize('NFC'),savedHash),true);
+ assert.equal(normalizeAccessPassword('  clave-ñandú-123'.normalize('NFD')+' '),'clave-ñandú-123'.normalize('NFC'));
+ await assert.rejects(()=>manager.set('7','   corta   ','admin@example.com'),/al menos 12 caracteres/);
+});
+
+test('password login database failure is not disguised as wrong credentials',async()=>{
+ const {base,close}=await fixture({passwordLookupThrows:true});
+ try{
+  const r=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'});
+  assert.equal(r.status,503);
+  const body=await r.json();
+  assert.equal(body.code,'extension_password_lookup_failed');
+  assert.match(body.message,/error del servidor/);
+  assert.doesNotMatch(body.message,/Credenciales incorrectas|Contraseña incorrecta/);
  }finally{close()}
 });
 
@@ -226,12 +279,22 @@ test('password session reaches the inbox even when the commercial allowed flag i
  }finally{close()}
 });
 
-test('bot access password failures lock out like account login',async()=>{
+test('bot access password failures lock out per bot with exact wait',async()=>{
  const {base,close}=await fixture();
  try{
   for(let i=0;i<5;i++)
    assert.equal((await login(base,{action:'password',password:'clave-equivocada-1',bot:'7'})).status,401);
-  assert.equal((await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'})).status,429);
+  const locked=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'7'});
+  assert.equal(locked.status,429);
+  const body=await locked.json();
+  assert.equal(body.code,'extension_login_locked');
+  assert.ok(body.retryAfter>=1&&body.retryAfter<=60,body.retryAfter);
+  assert.match(body.message,new RegExp('Esperá '+body.retryAfter+' segundos'));
+  assert.equal(locked.headers.get('retry-after'),String(body.retryAfter));
+  // El bloqueo es por bot: otro bot no queda bloqueado por los fallos de este.
+  const other=await login(base,{action:'password',password:'clave-del-equipo-1',bot:'8'});
+  assert.equal(other.status,401);
+  assert.equal((await other.json()).code,'extension_password_not_configured');
  }finally{close()}
 });
 
