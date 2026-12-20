@@ -349,6 +349,51 @@ curl -sS "$BASE/instances/456/conversations/59894920949/messages?limit=20" -H "A
 curl -sS "$BASE/instances/456/messages/3EB0A1B2C3D4" -H "Authorization: Bearer $TOKEN"
 ```
 
+### Adjunto archivado de un mensaje (reproducir audio/video, ver imagen)
+
+El webhook y el historial informan `media:{kind,mimetype,filename}` **sin
+URL**: los bytes quedan archivados en KNJ (retención 30 días, máx. 16 MiB;
+no se archivan mensajes efímeros ni de una sola vista). Para reproducirlos,
+el CRM pide el adjunto por el id externo de WhatsApp que ya conoce:
+
+`GET /instances/{id}/conversations/{phone}/messages/{message_id}/attachment`
+(`messages:read`; `HEAD` igual sin cuerpo). `phone` son los dígitos con
+código de país o el JID LID URL-encoded (`123456%40lid`); la conversación
+se resuelve también por alias LID/teléfono.
+
+```bash
+curl -sS "$BASE/instances/456/conversations/59894920949/messages/3EB0A1B2C3D4/attachment" \
+  -H "Authorization: Bearer $TOKEN" -o adjunto.ogg
+# Adelantar en audio/video: un solo rango por solicitud
+curl -sS "$BASE/instances/456/conversations/59894920949/messages/3EB0A1B2C3D4/attachment" \
+  -H "Authorization: Bearer $TOKEN" -H "Range: bytes=1048576-" -o parte.bin
+```
+
+Respuesta `200` (o `206` con `Range`): bytes inline con `Content-Type`
+revalidado contra el contenido real (audio/ogg, audio/mpeg, video/mp4,
+image/jpeg, etc.; lo no reconocido va como `application/octet-stream`),
+`Content-Length`, `Content-Disposition: inline; filename=archivo;
+filename*=UTF-8''<nombre-seguro>`, `Accept-Ranges: bytes`,
+`Cache-Control: private, no-store` y `X-Content-Type-Options: nosniff`.
+`Range` acepta `bytes=inicio-fin`, `bytes=inicio-` y `bytes=-sufijo`;
+responde `206` con `Content-Range: bytes inicio-fin/total`, o `416` JSON
+`range_not_satisfiable` con `Content-Range: bytes */total` (rangos
+múltiples no se soportan).
+
+Errores `404` JSON con código claro: `attachment_not_found` (el mensaje no
+existe en esa conversación o no tiene adjunto archivado),
+`attachment_expired` (el archivo superó la retención) y
+`attachment_unavailable` (no quedó archivado, p. ej. por cuota de
+almacenamiento al recibirlo). Fuera del ámbito de la clave (otra empresa)
+es el `404 not_found` genérico, sin filtrar existencia; sin
+`messages:read`, `403 forbidden`.
+
+Consumilo **server-side**: el CRM hace de proxy con su token Bearer y sirve
+al navegador desde su propio origen (con su cache); nunca expongas el token
+en un `<audio>`/`<video>`/`<img>` del navegador. Cada `Range` cuenta como
+una solicitud del límite de la clave (600/min con `messages:*`), así que
+cachear/proxear evita gastar cuota en cada seek.
+
 ## Webhook saliente
 
 Un webhook por instancia. `GET /instances/{id}/webhook` (`webhooks:read`),

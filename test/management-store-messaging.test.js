@@ -19,6 +19,14 @@ function fixture(){
   if(sql.startsWith('INSERT INTO public.knj_audit'))return {rows:[]};
   if(sql.includes('DISTINCT ON (canonical)'))
    return {rows:[{contact:'123456@lid',alias_pn:'59894920949@s.whatsapp.net',alias_lid:'123456@lid',last_body:'gracias',last_direction:'out',last_origin:'bot',last_at:'2026-12-18T10:03:00.000Z',cursor:'3',global_ai_enabled:true,contact_name:'María',manual:true,paused_until:null}]};
+  if(sql.includes('CASE WHEN a.expires_at>now()')){
+   const mid=args[2];
+   if(mid==='AUD1')return {rows:[{filename:'nota.ogg',mime:'audio/ogg',kind:'audio',content:Buffer.from('OggS1234'),expired:false}]};
+   if(mid==='OLD1')return {rows:[{filename:'nota.ogg',mime:'audio/ogg',kind:'audio',content:null,expired:true}]};
+   if(mid==='QUOTA1')return {rows:[{filename:'nota.ogg',mime:'audio/ogg',kind:'audio',content:null,expired:false}]};
+   if(mid==='TEXT1')return {rows:[{filename:null,mime:null,kind:null,content:null,expired:null}]};
+   return {rows:[]};
+  }
   if(sql.includes('m.external_id AS id'))
    return {rows:[{id:'MSG3',contact:'123456@lid',direction:'out',body:'gracias',created_at:'2026-12-18T10:03:00.000Z',wa_status:4,origin:'bot',type:'text',media_mime:null,media_filename:null,alias_pn:'59894920949@s.whatsapp.net',alias_lid:'123456@lid',contact_name:'María',cursor:'3'}]};
   if(sql.includes('FROM public.knj_managed_bots b JOIN public.knj_companies'))
@@ -83,4 +91,29 @@ test('conversation AI state uses latest write across phone/LID identities',async
  const select=calls.find(([sql])=>sql.includes('b.ai_enabled AS global_ai_enabled')&&!sql.includes('DISTINCT ON'))[0];
  assert.match(select,/ORDER BY updated_at DESC,manual ASC LIMIT 1/);
  assert.doesNotMatch(select,/bool_or\(manual/);
+});
+
+test('message attachment lookup is company-scoped, alias-aware and expiry-aware',async()=>{
+ const {store,calls}=fixture();
+ const file=await store.getMessageAttachment('10','1','59894920949@s.whatsapp.net','AUD1');
+ assert.equal(file.kind,'audio');
+ assert.equal(file.mime,'audio/ogg');
+ assert.deepEqual(file.content,Buffer.from('OggS1234'));
+ assert.deepEqual(await store.getMessageAttachment('10','1','59894920949@s.whatsapp.net','OLD1'),{expired:true});
+ assert.deepEqual(await store.getMessageAttachment('10','1','59894920949@s.whatsapp.net','QUOTA1'),{unavailable:true});
+ // Message without an archive row, and unknown message: both null.
+ assert.equal(await store.getMessageAttachment('10','1','59894920949@s.whatsapp.net','TEXT1'),null);
+ assert.equal(await store.getMessageAttachment('10','1','59894920949@s.whatsapp.net','NOPE'),null);
+ const [select,args]=calls.find(([sql])=>sql.includes('CASE WHEN a.expires_at>now()'));
+ assert.deepEqual(args,['10','1','AUD1','59894920949@s.whatsapp.net']);
+ // Company scope is a predicate of the query itself ($2), not only a prior lookup.
+ assert.match(select,/\(\$2::bigint IS NULL OR b\.company_id=\$2\)/);
+ assert.match(select,/b\.deleted_at IS NULL AND c\.deleted_at IS NULL/);
+ // Conversation match covers phone JID and LID alias; revoked never serves.
+ assert.match(select,/knj_runtime_contact_aliases/);
+ assert.match(select,/m\.contact=\$4 OR al\.pn=\$4 OR al\.lid=\$4/);
+ assert.match(select,/m\.wa_revoked_at IS NULL/);
+ assert.match(select,/m\.external_id=\$3/);
+ // Expired content is not even selected out of the database.
+ assert.match(select,/CASE WHEN a\.expires_at>now\(\) THEN a\.content END/);
 });

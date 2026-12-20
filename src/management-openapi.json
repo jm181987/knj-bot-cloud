@@ -1553,6 +1553,562 @@
         }
       }
     },
+      "/instances/{id}/conversations/{phone}/messages/{message_id}/attachment": {
+        "get": {
+          "summary": "Adjunto archivado de un mensaje (bytes inline, con Range)",
+          "description": "Permiso: messages:read. message_id es el id externo de WhatsApp (el de message.received/message.sent y del historial); phone: dígitos con código de país, o JID LID (dígitos@lid, URL-encoded); la conversación se resuelve también por alias LID/teléfono. Devuelve los bytes archivados del adjunto (audio, video, imagen o documento, máx. 16 MiB) inline con MIME revalidado contra el contenido (lo no reconocido va como application/octet-stream), Content-Disposition inline con filename seguro, Accept-Ranges: bytes, Cache-Control: private, no-store y nosniff. Envía Range: bytes=inicio-fin (un solo rango; también abierto o sufijo) para adelantar audio/video: responde 206 con Content-Range, o 416 range_not_satisfiable con Content-Range: bytes */total. 404 attachment_not_found si el mensaje no existe en esa conversación o no tiene adjunto archivado; 404 attachment_expired si el archivo expiró (retención 30 días); 404 attachment_unavailable si no quedó archivado; fuera del ámbito de la clave, 404 genérico not_found sin filtrar existencia. Cada Range cuenta como solicitud del límite de la clave: consume server-side (proxy/cache del CRM), no expongas el token Bearer en el navegador.",
+          "parameters": [
+            {
+              "name": "id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,17}$"
+              }
+            },
+            {
+              "name": "phone",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^(\\+?[0-9]{8,15}|[0-9]{5,20}@lid)$"
+              }
+            },
+            {
+              "name": "message_id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,128}$"
+              }
+            },
+            {
+              "name": "Range",
+              "in": "header",
+              "required": false,
+              "description": "Un solo rango de bytes: bytes=inicio-fin, bytes=inicio- o bytes=-sufijo.",
+              "schema": {
+                "type": "string",
+                "pattern": "^bytes=[0-9]*-[0-9]*$"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Adjunto completo",
+              "headers": {
+                "Accept-Ranges": {
+                  "description": "Siempre bytes",
+                  "schema": {
+                    "type": "string",
+                    "pattern": "^bytes$"
+                  }
+                },
+                "Content-Disposition": {
+                  "description": "inline con filename seguro (filename*=UTF-8'')",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Cache-Control": {
+                  "description": "Siempre private, no-store",
+                  "schema": {
+                    "type": "string",
+                    "pattern": "^private, no-store$"
+                  }
+                }
+              },
+              "content": {
+                "audio/ogg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/mpeg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/wav": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/mp4": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "video/mp4": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "video/3gpp": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/jpeg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/png": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/webp": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "application/pdf": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "text/plain": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            },
+            "206": {
+              "description": "Rango del adjunto",
+              "headers": {
+                "Content-Range": {
+                  "description": "bytes inicio-fin/total",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Accept-Ranges": {
+                  "description": "Siempre bytes",
+                  "schema": {
+                    "type": "string",
+                    "pattern": "^bytes$"
+                  }
+                },
+                "Content-Disposition": {
+                  "description": "inline con filename seguro (filename*=UTF-8'')",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Cache-Control": {
+                  "description": "Siempre private, no-store",
+                  "schema": {
+                    "type": "string",
+                    "pattern": "^private, no-store$"
+                  }
+                }
+              },
+              "content": {
+                "audio/ogg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/mpeg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/wav": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/mp4": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "video/mp4": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "video/3gpp": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/jpeg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/png": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/webp": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "application/pdf": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "text/plain": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            },
+            "416": {
+              "description": "Rango no satisfacible (error.code range_not_satisfiable)",
+              "headers": {
+                "Content-Range": {
+                  "description": "bytes */total",
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error. 400/401/403/404 (not_found fuera de ámbito, attachment_not_found, attachment_expired, attachment_unavailable)/405/429/503 según el caso.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "head": {
+          "summary": "Encabezados del adjunto archivado de un mensaje (sin cuerpo)",
+          "description": "Permiso: messages:read. Igual que GET pero sin cuerpo: mismos encabezados (Content-Type, Content-Length, Content-Disposition, Accept-Ranges; Content-Range si se envía Range). Errores JSON como en GET, sin cuerpo por ser HEAD.",
+          "parameters": [
+            {
+              "name": "id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,17}$"
+              }
+            },
+            {
+              "name": "phone",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^(\\+?[0-9]{8,15}|[0-9]{5,20}@lid)$"
+              }
+            },
+            {
+              "name": "message_id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,128}$"
+              }
+            },
+            {
+              "name": "Range",
+              "in": "header",
+              "required": false,
+              "description": "Un solo rango de bytes: bytes=inicio-fin, bytes=inicio- o bytes=-sufijo.",
+              "schema": {
+                "type": "string",
+                "pattern": "^bytes=[0-9]*-[0-9]*$"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Adjunto completo",
+              "headers": {
+                "Accept-Ranges": {
+                  "description": "Siempre bytes",
+                  "schema": {
+                    "type": "string",
+                    "pattern": "^bytes$"
+                  }
+                },
+                "Content-Disposition": {
+                  "description": "inline con filename seguro (filename*=UTF-8'')",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Cache-Control": {
+                  "description": "Siempre private, no-store",
+                  "schema": {
+                    "type": "string",
+                    "pattern": "^private, no-store$"
+                  }
+                }
+              },
+              "content": {
+                "audio/ogg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/mpeg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/wav": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/mp4": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "video/mp4": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "video/3gpp": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/jpeg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/png": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/webp": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "application/pdf": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "text/plain": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            },
+            "206": {
+              "description": "Rango del adjunto",
+              "headers": {
+                "Content-Range": {
+                  "description": "bytes inicio-fin/total",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Accept-Ranges": {
+                  "description": "Siempre bytes",
+                  "schema": {
+                    "type": "string",
+                    "pattern": "^bytes$"
+                  }
+                },
+                "Content-Disposition": {
+                  "description": "inline con filename seguro (filename*=UTF-8'')",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Cache-Control": {
+                  "description": "Siempre private, no-store",
+                  "schema": {
+                    "type": "string",
+                    "pattern": "^private, no-store$"
+                  }
+                }
+              },
+              "content": {
+                "audio/ogg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/mpeg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/wav": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "audio/mp4": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "video/mp4": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "video/3gpp": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/jpeg": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/png": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "image/webp": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "application/pdf": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "text/plain": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "application/octet-stream": {
+                  "schema": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            },
+            "416": {
+              "description": "Rango no satisfacible (error.code range_not_satisfiable)",
+              "headers": {
+                "Content-Range": {
+                  "description": "bytes */total",
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error. 400/401/403/404 (not_found fuera de ámbito, attachment_not_found, attachment_expired, attachment_unavailable)/405/429/503 según el caso.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
     "/instances/{id}/conversations/{phone}/ai": {
       "get": {
         "summary": "Estado de IA de una conversación",

@@ -200,6 +200,37 @@ export function createManagementStore(pool){
     const rows=(await pool.query('SELECT '+messageSelect+',m.id::text AS cursor FROM '+messageFrom+' WHERE m.bot_id=$1 AND '+botWhere+' AND (m.contact=$3 OR al.pn=$3 OR al.lid=$3) AND ($4::bigint IS NULL OR m.id<$4) ORDER BY m.id DESC LIMIT $5',[id,scope,contact,after,limit])).rows;
     return rows.map(r=>({...messageResult(id,r),cursor:r.cursor}));
   },
+  async getMessageAttachment(id,scope,contact,messageId){
+    await ensureMessaging();
+    // Archived bytes for one message by external WhatsApp id. The company
+    // scope predicate (botWhere) is repeated here, never relying solely on
+    // the handler's preceding bot lookup, and the conversation match is
+    // alias-aware like listConversationMessages: contact may be the phone
+    // JID while the message is stored under the same person's LID (or the
+    // reverse). Revoked messages never serve bytes (their archive row is
+    // deleted on revoke; the predicate keeps that true even if a row
+    // lingers). Content is only selected while unexpired, so an expired
+    // archive reports {expired:true} without transferring bytes that must
+    // not be served; a row archived without content (storage quota at
+    // archive time) reports {unavailable:true}. No message, no archive
+    // row, or another company all return null.
+    const r=await row(pool,`SELECT a.filename,a.mime,a.kind,
+      CASE WHEN a.expires_at>now() THEN a.content END AS content,
+      (a.expires_at<=now()) AS expired
+     FROM public.knj_runtime_messages m
+     JOIN public.knj_managed_bots b ON b.id=m.bot_id
+     JOIN public.knj_companies c ON c.id=b.company_id
+     LEFT JOIN public.knj_runtime_attachments a ON a.message_id=m.id
+     ${aliasJoin}
+     WHERE m.bot_id=$1 AND ${botWhere} AND m.external_id=$3
+       AND (m.contact=$4 OR al.pn=$4 OR al.lid=$4)
+       AND m.wa_revoked_at IS NULL
+     ORDER BY (a.message_id IS NOT NULL) DESC,m.id DESC LIMIT 1`,[id,scope,messageId,contact]);
+    if(!r||r.filename==null)return null;
+    if(r.expired)return {expired:true};
+    if(!Buffer.isBuffer(r.content)||!r.content.length)return {unavailable:true};
+    return {filename:r.filename,mime:r.mime,kind:r.kind,content:r.content};
+  },
   async getConversationAi(id,scope,phone){
     const b=await bot(pool,id,scope);if(!b?.local_runtime)throw missing();
     await ensureMessaging();

@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {hashPassword} from './access.js';
 import {ManagementError,invalid,missing,conflict,identifier,object,companyFields,botFields,settingsFields,accountFields,email} from './management-api-validation.js';
 import {messageFields,messageActionFields,webhookFields,baileysPayload,normalizePhone,phoneToJid,conversationAiFields,conversationAiResumeFields,senderIdentityFields} from './messaging-webhook.js';
+import {safeAttachmentName,inlineAttachmentMime,attachmentRange} from './chat-attachments.js';
 
 const prefix='/api/v1/admin';
 export const managementScopes=Object.freeze(['companies:read','companies:write','bots:read','bots:write','settings:read','settings:write','instances:read','instances:write','instances:qr','accounts:read','accounts:write','messages:read','messages:write','webhooks:read','webhooks:write']);
@@ -255,6 +256,7 @@ export function managementRoute(path){
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+$/.test(tail))return '/instances/{id}/messages/{message_id}';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/messages$/.test(tail))return '/instances/{id}/conversations/{phone}/messages';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/profile-photo$/.test(tail))return '/instances/{id}/conversations/{phone}/profile-photo';
+  if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/messages\/[^/]+\/attachment$/.test(tail))return '/instances/{id}/conversations/{phone}/messages/{message_id}/attachment';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/ai$/.test(tail))return '/instances/{id}/conversations/{phone}/ai';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/ai\/resume$/.test(tail))return '/instances/{id}/conversations/{phone}/ai/resume';
   return '/unknown';
@@ -590,6 +592,55 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         res.writeHead(200,{'Content-Type':photo.mime,'Content-Length':photo.content.length,'Content-Disposition':'inline','Content-Security-Policy':"default-src 'none'; sandbox",'Cross-Origin-Resource-Policy':'same-origin'});
         res.end(photo.content);return true;
       }
+      if(resource==='instances'&&sub==='conversations'&&parts.length===7&&parts[4]==='messages'&&parts[6]==='attachment'){
+        // Archived attachment bytes for one message, addressed by the
+        // external WhatsApp message id the CRM already knows from the
+        // webhook/history (media:{kind,mimetype,filename} carries no URL,
+        // so without this a CRM chat cannot play received audio/video or
+        // show images). Same authorization shape as profile-photo:
+        // messages:read plus the company scope enforced by
+        // limitBotDestination (another company's instance is the generic
+        // 404, indistinguishable from nonexistent) and repeated as a
+        // predicate in the store query. Bytes are served inline only
+        // under a MIME re-validated against the actual content
+        // (inlineAttachmentMime); anything unrecognized degrades to
+        // application/octet-stream with nosniff + sandbox CSP, never to a
+        // caller- or sender-declared type. Single-range requests are
+        // honored so native audio/video players can seek; each Range is
+        // a normal rate-limited API request, so consumers should proxy
+        // and cache server-side instead of exposing the Bearer token to
+        // a browser player.
+        method(req,res,['GET','HEAD']);query(url);requireScope(key,'messages:read');
+        const segment=decodePart(extra);
+        const contactJid=/^\d{5,20}@lid$/.test(segment)?segment:phoneToJid(normalizePhone(segment));
+        const messageId=decodePart(parts[5]);
+        if(!/^[A-Za-z0-9._-]{1,128}$/.test(messageId))throw invalid('Identificador de mensaje inválido.');
+        await limitBotDestination(id);
+        if(typeof store.getMessageAttachment!=='function')throw unavailable();
+        const file=await store.getMessageAttachment(id,scope,contactJid,messageId);
+        if(!file)throw new ManagementError(404,'attachment_not_found','El mensaje no existe en esta conversación o no tiene un adjunto archivado.');
+        if(file.expired)throw new ManagementError(404,'attachment_expired','El adjunto archivado expiró y ya no está disponible.');
+        if(file.unavailable||!Buffer.isBuffer(file.content)||!file.content.length)
+          throw new ManagementError(404,'attachment_unavailable','El adjunto no quedó archivado y no está disponible.');
+        const length=file.content.length,range=attachmentRange(req.headers.range,length);
+        res.setHeader('Cache-Control','private, no-store');
+        if(range===false){
+          res.setHeader('Content-Range','bytes */'+length);
+          throw new ManagementError(416,'range_not_satisfiable','El rango solicitado no es válido para este adjunto.');
+        }
+        const filename=encodeURIComponent(safeAttachmentName(file.filename)).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+        const payload=range?file.content.subarray(range.start,range.end+1):file.content;
+        res.writeHead(range?206:200,{
+          'Content-Type':inlineAttachmentMime(file.content,file.kind,file.mime)||'application/octet-stream',
+          'Content-Length':payload.length,
+          'Content-Disposition':"inline; filename=archivo; filename*=UTF-8''"+filename,
+          'Accept-Ranges':'bytes',
+          ...(range?{'Content-Range':'bytes '+range.start+'-'+range.end+'/'+length}:{}),
+          'Content-Security-Policy':"default-src 'none'; sandbox",
+          'Cross-Origin-Resource-Policy':'same-origin'
+        });
+        res.end(req.method==='HEAD'?undefined:payload);return true;
+      }
       if(resource==='instances'&&sub==='conversations'&&parts.length===5&&parts[4]==='ai'){
         method(req,res,['GET','PATCH']);query(url);
         requireAnyScope(key,req.method==='GET'?['settings:read','messages:read']:['settings:write','messages:write']);
@@ -633,7 +684,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       // concurrent slots during a DB round-trip manufactures concurrency
       // 429s (Retry-After: 1), which a syncing CRM retries immediately.
       const acquiredSlot=!!release;releaseDestination?.();releaseDestination=undefined;release?.();release=undefined;
-      const methodLabel=['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER';
+      const methodLabel=['GET','HEAD','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER';
       let countKey=(authenticated?.id??'unauthenticated')+'|'+methodLabel+'|'+managementRoute(path)+'|'+res.statusCode;
       // Bounded cardinality with many companies/keys: combinations past the
       // cap aggregate under 'other' (method/route/status stay exact) instead
@@ -641,7 +692,7 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
       if(counts.size>=512&&!counts.has(countKey))countKey='other|'+methodLabel+'|'+managementRoute(path)+'|'+res.statusCode;
       counts.set(countKey,(counts.get(countKey)||0)+1);
       try{
-        if(authenticated&&keyStore&&acquiredSlot)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,company_id:destinationCompanyId??authenticated.company_id??null,method:['GET','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
+        if(authenticated&&keyStore&&acquiredSlot)await keyStore.logRequest({key_id:authenticated.id,source:authenticated.source,company_id:destinationCompanyId??authenticated.company_id??null,method:['GET','HEAD','POST','PATCH','PUT','DELETE'].includes(req.method)?req.method:'OTHER',route:managementRoute(path),status:res.statusCode,duration_ms:Math.min(2147483647,Math.max(0,Date.now()-started)),request_id:requestId});
       }catch{console.warn('Management API activity logging failed')}
     }
   }};

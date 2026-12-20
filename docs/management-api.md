@@ -102,6 +102,7 @@ Base: `https://TU-DOMINIO/api/v1/admin`. Cabecera: `Authorization: Bearer <TOKEN
 | GET /instances/{id}/conversations | messages:read | Conversaciones recientes |
 | GET /instances/{id}/conversations/{phone}/messages | messages:read | Historial de una conversación |
 | GET /instances/{id}/conversations/{phone}/profile-photo | messages:read | Foto de perfil de WhatsApp (preview, bytes jpeg/png/webp; 404 sin foto/privacidad). `phone` también acepta JID LID URL-encoded (`123456%40lid`). Cache interna 5 min/90 s negativo: el consumidor debe cachear y no pedirla en cada render/polling |
+| GET/HEAD /instances/{id}/conversations/{phone}/messages/{message_id}/attachment | messages:read | Adjunto archivado de un mensaje por su id externo de WhatsApp (bytes inline audio/video/imagen/documento, MIME seguro, `Range` 206/416 para adelantar, `Cache-Control: private, no-store`; 404 `attachment_not_found`/`attachment_expired`/`attachment_unavailable`, genérico fuera de ámbito). `phone` también acepta JID LID URL-encoded. Ver messaging-api.md |
 | GET/PATCH /instances/{id}/conversations/{phone}/ai | messages:read/write o settings:read/write | Estado y pausa de IA por conversación (atención humana); reactivar atiende el mensaje pendiente |
 | POST /instances/{id}/conversations/{phone}/ai/resume | messages:write o settings:write | Reactivar IA + atender pendiente, idempotente (timer 10 min del CRM) |
 | GET/PUT/DELETE /instances/{id}/webhook | webhooks:read / webhooks:write | Webhook de mensajería firmado |
