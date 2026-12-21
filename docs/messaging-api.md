@@ -59,6 +59,24 @@ mensaje **no** se envió (reintentar tras la espera es seguro). La cuota API
 de 600/minuto es para sincronizar, no para enviar 600 WhatsApp/minuto por
 un mismo número.
 
+El texto plano sin cita (API y panel manual) además pasa por una **cola
+persistente** en Postgres (`knj_outbound_queue`): la intención se registra
+antes del primer intento con una clave idempotente interna y un id de
+WhatsApp pre-generado, que es el `id` devuelto en el `201`. Si el proceso
+cae o WhatsApp se desconecta tras aceptar el envío, el tick/reconexión
+reintenta solo lo no confirmado (máximo 5 intentos con backoff; un
+pendiente nunca intentado expira a las 24 h); un confirmado nunca se
+reenvía. Si un intento tuvo éxito pero se perdió su confirmación, el
+reintento reusa el **mismo** id de WhatsApp: WhatsApp/clientes normalmente
+deduplican por ese id, pero no es una garantía exactly-once documentada,
+así que un duplicado sigue siendo posible en esa ventana estrecha. Tras 5
+intentos inciertos la fila queda `unknown` para revisión manual. Quedan
+fuera de la cola: respuestas de IA/voz, adjuntos, followups, avisos,
+reenvíos, ediciones, borrados, reacciones, citas y payloads API no-texto.
+La clave es interna por envío aceptado: un reintento HTTP antes de recibir
+el `201` todavía puede crear otro envío, así que ante un timeout verifica
+por GET antes de reintentar.
+
 ```bash
 BASE='https://TU-DOMINIO/api/v1/admin'
 # TOKEN ficticio de ejemplo: usa el real desde tu gestor de secretos.
@@ -621,5 +639,6 @@ fuera de orden o repetidos ante reconexiones: deduplica por `message.id` +
 - La validación de URL rechaza hosts privados literales pero no resuelve DNS:
   un dominio público que resuelva a una IP privada no se detecta. No apuntes
   el webhook ni `media_url` a infraestructura interna.
-- Sin reintentos de webhook, sin cola persistente y sin idempotencia de
-  envío en v1 (ver arriba).
+- Sin reintentos de webhook. La cola persistente cubre solo texto plano
+  manual/API sin cita y su clave idempotente es interna (ver «Enviar un
+  mensaje»); el resto de envíos no tiene idempotencia en v1.
