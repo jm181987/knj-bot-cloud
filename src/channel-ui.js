@@ -176,5 +176,30 @@ if(editor){
   if($('widget-code'))$('widget-code').scrollIntoView({block:'center'});
  }
 }
+
+// Instagram OAuth start via fetch + location: a form POST is blocked by the
+// page CSP form-action in Chrome even when the action origin is allowlisted
+// (the POST -> 303 -> facebook.com redirect chain is re-checked). fetch is
+// governed by connect-src 'self' and the final navigation is a plain GET.
+document.querySelectorAll('[data-instagram-connect]').forEach(button=>{
+ button.addEventListener('click',async()=>{
+  if(button.disabled)return;
+  const label=button.textContent;
+  button.disabled=true;button.textContent='Abriendo Meta…';
+  try{
+   const body=new URLSearchParams({csrf:button.dataset.instagramCsrf||'',action:'instagram-connect',ajax:'1'});
+   const response=await fetch(button.dataset.instagramUrl,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+   const data=await responseData(response);
+   const url=new URL(data.url);
+   if(url.protocol!=='https:'||!['www.facebook.com','facebook.com'].includes(url.hostname))throw Error('Meta devolvió una dirección inesperada.');
+   location.assign(url.href);
+  }catch(e){
+   button.disabled=false;button.textContent=label;
+   let note=button.parentElement?.querySelector('[data-instagram-error]');
+   if(!note){note=el('p','error');note.dataset.instagramError='1';note.setAttribute('role','alert');button.after(note)}
+   note.textContent='No se pudo abrir la autorización de Meta: '+(e.message||'error desconocido')+' Vuelve a intentarlo.';
+  }
+ });
+});
 document.querySelectorAll('[data-copy-chat]').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(new URL(b.dataset.copyChat,location.origin).href);b.textContent='Enlace copiado'}catch{b.textContent='Copia el enlace del campo superior'}}));
 })();
