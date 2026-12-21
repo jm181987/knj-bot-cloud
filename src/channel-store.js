@@ -70,7 +70,7 @@ export function createChannelStore(pool){
   async threadByPeer(bot,kind,peer){
    return one(pool,"SELECT id::text,name,manual,last_inbound_at FROM public.knj_channel_threads WHERE bot_id=$1 AND kind=$2 AND peer=$3",[bot,kind,peer]);
   },
-  async receiveEcho({providerId,peer,external,body}){
+  async receiveEcho({providerId,peer,external,body,name=''}){
    // A message our Instagram account sent. If this platform sent it, the
    // outgoing row already exists (same mid, or same body seconds ago while
    // the send is still being recorded) and nothing changes. Otherwise a
@@ -81,7 +81,7 @@ export function createChannelStore(pool){
     const channel=await one(q,"SELECT ch.bot_id,ch.public_key FROM "+joined+" WHERE ch.kind='instagram' AND ch.provider_id=$1 AND ch.enabled AND "+active+" FOR UPDATE OF ch",[providerId]);
     if(!channel){await q.query('ROLLBACK');return {status:'inactive'}}
     const bot=String(channel.bot_id);
-    const thread=await one(q,"INSERT INTO public.knj_channel_threads(bot_id,kind,peer,name) VALUES($1,'instagram',$2,'') ON CONFLICT(bot_id,kind,peer) DO UPDATE SET peer=excluded.peer RETURNING id,manual",[bot,peer]);
+    const thread=await one(q,"INSERT INTO public.knj_channel_threads(bot_id,kind,peer,name) VALUES($1,'instagram',$2,$3) ON CONFLICT(bot_id,kind,peer) DO UPDATE SET name=CASE WHEN excluded.name IN ('','Contacto de Instagram') THEN knj_channel_threads.name ELSE excluded.name END RETURNING id,manual",[bot,peer,name]);
     const known=await one(q,"SELECT id FROM public.knj_channel_messages WHERE thread_id=$1 AND direction='out' AND (external_id=$2 OR external_id LIKE $3 ESCAPE '\\' OR (created_at>now()-interval '2 minutes' AND ($4 LIKE '%'||body||'%' ESCAPE '\\' OR body LIKE '%'||$4||'%' ESCAPE '\\'))) LIMIT 1",[thread.id,external,'instagram:%'+external.slice('instagram:'.length).replace(/[%_\\]/g,'\\$&')+'%',body.replace(/[%_\\]/g,'\\$&')]);
     if(known){await q.query('COMMIT');return {status:'duplicate',thread:String(thread.id)}}
     await q.query("INSERT INTO public.knj_channel_messages(thread_id,external_id,direction,body,status,source) VALUES($1,$2,'out',$3,'sent','manual') ON CONFLICT DO NOTHING",[thread.id,external,body]);
@@ -107,7 +107,7 @@ export function createChannelStore(pool){
     if(count.total>=120||count.peer>=12){await q.query('ROLLBACK');return {status:'rate'}}
     const queued=await one(q,"SELECT count(*)::int AS count FROM public.knj_channel_messages m JOIN public.knj_channel_threads t ON t.id=m.thread_id WHERE t.bot_id=$1 AND m.status IN ('queued','processing')",[bot]);
     if(queued.count>=100){await q.query('ROLLBACK');return {status:'rate'}}
-    const thread=await one(q,"INSERT INTO public.knj_channel_threads(bot_id,kind,peer,name,last_inbound_at) VALUES($1,$2,$3,$4,coalesce($5::timestamptz,now())) ON CONFLICT(bot_id,kind,peer) DO UPDATE SET name=CASE WHEN excluded.name='' THEN knj_channel_threads.name ELSE excluded.name END,last_inbound_at=GREATEST(coalesce(knj_channel_threads.last_inbound_at,'epoch'::timestamptz),excluded.last_inbound_at) RETURNING id",[bot,kind,peer,name,inboundAt]);
+    const thread=await one(q,"INSERT INTO public.knj_channel_threads(bot_id,kind,peer,name,last_inbound_at) VALUES($1,$2,$3,$4,coalesce($5::timestamptz,now())) ON CONFLICT(bot_id,kind,peer) DO UPDATE SET name=CASE WHEN excluded.name IN ('','Contacto de Instagram') AND knj_channel_threads.name NOT IN ('','Contacto de Instagram') THEN knj_channel_threads.name ELSE excluded.name END,last_inbound_at=GREATEST(coalesce(knj_channel_threads.last_inbound_at,'epoch'::timestamptz),excluded.last_inbound_at) RETURNING id",[bot,kind,peer,name,inboundAt]);
     await q.query("INSERT INTO public.knj_channel_messages(thread_id,external_id,direction,body,status) VALUES($1,$2,'in',$3,$4)",[thread.id,external,body,status]);
     await q.query('COMMIT');return {status:status==='queued'?'queued':'stored',thread:String(thread.id)};
    }catch(e){await q.query('ROLLBACK').catch(()=>{});throw e}finally{q.release()}
@@ -116,10 +116,10 @@ export function createChannelStore(pool){
    return (await pool.query("SELECT id::text,direction,body,created_at,status,source FROM (SELECT m.id,m.direction,m.body,m.created_at,m.status,m.source FROM public.knj_channel_messages m JOIN public.knj_channel_threads t ON t.id=m.thread_id WHERE t.bot_id=$1 AND t.kind='webchat' AND t.peer=$2 ORDER BY m.id DESC LIMIT 100) recent ORDER BY id::bigint",[bot,peer])).rows;
   },
   async operatorThreads(bot,actor,kind='webchat'){
-   return (await pool.query(`SELECT recent.id::text,recent.kind,recent.name,recent.manual,recent.last_inbound_at,recent.body,recent.created_at,recent.direction,
+   return (await pool.query(`SELECT recent.id::text,recent.kind,recent.peer,recent.name,recent.manual,recent.last_inbound_at,recent.body,recent.created_at,recent.direction,
     (SELECT count(*)::int FROM public.knj_channel_messages m WHERE m.thread_id=recent.id
       AND m.direction='in' AND m.id>coalesce(r.through_id,0)) AS unread
-    FROM (SELECT t.id,t.kind,t.name,t.manual,t.last_inbound_at,last_msg.id AS latest,last_msg.body,last_msg.created_at,last_msg.direction
+    FROM (SELECT t.id,t.kind,t.peer,t.name,t.manual,t.last_inbound_at,last_msg.id AS latest,last_msg.body,last_msg.created_at,last_msg.direction
      FROM public.knj_channel_threads t JOIN LATERAL
       (SELECT id,left(body,150) AS body,created_at,direction FROM public.knj_channel_messages
        WHERE thread_id=t.id ORDER BY id DESC LIMIT 1) last_msg ON true
@@ -135,7 +135,10 @@ export function createChannelStore(pool){
     WHERE r.through_id<excluded.through_id`,[bot,id,actor,through,kind]);
   },
   async threads(bot,kind='all'){
-   return (await pool.query("SELECT t.id::text,t.kind,t.name,t.manual,t.stage,t.last_inbound_at,latest.body,latest.created_at,latest.direction,latest.status FROM public.knj_channel_threads t JOIN LATERAL (SELECT body,created_at,direction,status,id FROM public.knj_channel_messages m WHERE m.thread_id=t.id ORDER BY m.id DESC LIMIT 1) latest ON true WHERE t.bot_id=$1 AND ($2='all' OR t.kind=$2) ORDER BY latest.id DESC LIMIT 200",[bot,kind])).rows;
+   return (await pool.query("SELECT t.id::text,t.kind,t.peer,t.name,t.manual,t.stage,t.last_inbound_at,latest.body,latest.created_at,latest.direction,latest.status FROM public.knj_channel_threads t JOIN LATERAL (SELECT body,created_at,direction,status,id FROM public.knj_channel_messages m WHERE m.thread_id=t.id ORDER BY m.id DESC LIMIT 1) latest ON true WHERE t.bot_id=$1 AND ($2='all' OR t.kind=$2) ORDER BY latest.id DESC LIMIT 200",[bot,kind])).rows;
+  },
+  async updateThreadName(bot,id,name){
+   return one(pool,"UPDATE public.knj_channel_threads SET name=$3 WHERE bot_id=$1 AND id=$2 AND kind='instagram' AND $3<>'' RETURNING id",[bot,id,name]);
   },
   async thread(bot,id){return one(pool,"SELECT t.id::text,t.kind,t.peer,t.name,t.manual,t.stage,t.last_inbound_at,ch.enabled,("+active+") AS allowed FROM public.knj_channel_threads t JOIN public.knj_bot_channels ch ON ch.bot_id=t.bot_id AND ch.kind=t.kind JOIN public.knj_managed_bots b ON b.id=ch.bot_id JOIN public.knj_companies c ON c.id=b.company_id WHERE t.bot_id=$1 AND t.id=$2 AND "+base,[bot,id])},
   async history(bot,thread,before=null){
