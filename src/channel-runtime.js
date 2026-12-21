@@ -1,12 +1,13 @@
 import {labeledReply,visitorMessage} from './reply-label.js';
-import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
+import {randomBytes,createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {vault} from './multibot.js';
 import {tenantTextReply} from './tenant-reply.js';
 import {flowStages} from './visual-flow.js';
 import {sleep} from './rate-guard.js';
+import {createInstagramClient,instagramAuthorizeUrl,instagramEvents,instagramScopes,instagramWindowOpen,metaConfig,parseSignedRequest,verifyMetaSignature} from './instagram-client.js';
 
 const error=(code,message)=>Object.assign(Error(message),{code});
-export const channelKinds=['telegram','webchat'];
+export const channelKinds=['telegram','webchat','instagram'];
 export const channelKey=v=>typeof v==='string'&&/^[a-f0-9]{48}$/.test(v);
 export const visitorToken=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 export const channelId=v=>typeof v==='string'&&/^[1-9]\d{0,17}$/.test(v);
@@ -76,13 +77,49 @@ export function createTelegramClient({request=fetch,now=Date.now,wait=sleep,minI
   return task;
  };
 }
-export function createChannels({db,store=db.channels,studio,key,baseUrl='',telegram=createTelegramClient(),warn=console.warn}){
- const origin=channelBaseUrl(baseUrl),keyReady=/^[a-f0-9]{64}$/i.test(key||''),configuring=new Set();let active=0,ticking=false;
+export function createChannels({db,store=db.channels,studio,key,baseUrl='',telegram=createTelegramClient(),meta=metaConfig(process.env),instagram=null,warn=console.warn}){
+ const origin=channelBaseUrl(baseUrl),keyReady=/^[a-f0-9]{64}$/i.test(key||''),configuring=new Set();let active=0,ticking=false,lastTokenSweep=0;
+ const ig=instagram||createInstagramClient(meta);
+ const instagramReady=()=>keyReady&&!!origin&&meta.ready===true;
+ const instagramRedirect=()=>origin+'/channels/instagram/callback';
+ // OAuth state binds the bot and actor that started the connection; it is
+ // signed, expires in 10 minutes and is consumed on first use, so a caller
+ // cannot substitute another bot in the callback.
+ const consumedStates=new Set();
+ const signState=payload=>{
+  const body=Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const signature=createHmac('sha256',Buffer.from(key,'hex')).update('instagram-oauth:'+body).digest('base64url');
+  return body+'.'+signature;
+ };
+ const readState=value=>{
+  if(typeof value!=='string'||value.length>1024)return null;
+  const [body,signature,extra]=value.split('.');
+  if(!body||!signature||extra!==undefined)return null;
+  const expected=createHmac('sha256',Buffer.from(key,'hex')).update('instagram-oauth:'+body).digest('base64url');
+  if(signature.length!==expected.length||!timingSafeEqual(Buffer.from(signature),Buffer.from(expected)))return null;
+  try{
+   const payload=JSON.parse(Buffer.from(body,'base64url').toString('utf8'));
+   if(!channelId(String(payload?.bot))||typeof payload.actor!=='string'||!payload.actor
+    ||typeof payload.nonce!=='string'||payload.nonce.length<16
+    ||!Number.isFinite(payload.exp)||payload.exp<Date.now())return null;
+   return payload;
+  }catch{return null}
+ };
  const webhookUrl=k=>origin+'/channels/telegram/'+k;
  const validThread=async(bot,id)=>{if(!channelId(String(id)))throw error('CHANNEL_THREAD','Conversación inválida.');const thread=await store.thread(bot,id);if(!thread)throw error('CHANNEL_THREAD','Conversación no disponible.');return thread};
  async function deliver(bot,thread,body,source){
   const cfg=await store.config(bot,thread.kind);if(!cfg?.enabled||!cfg.allowed)throw error('CHANNEL_INACTIVE','Canal o suscripción inactivos.');
   if(thread.kind==='webchat')return 'web:'+random(16);
+  if(thread.kind==='instagram'){
+   if(!instagramReady()||!cfg.secret_cipher||!cfg.provider_id)throw error('CHANNEL_INSTAGRAM_CONFIG','Instagram no está configurado en la plataforma o falta reconectar la cuenta.');
+   if(cfg.token_expires_at&&Date.parse(cfg.token_expires_at)<=Date.now())throw error('CHANNEL_INSTAGRAM_TOKEN','La conexión de Instagram venció. Reconecta la cuenta desde Canales.');
+   // Meta only allows replies within 24 hours of the customer's last
+   // message; there is no cold outreach and no human-agent tag yet.
+   if(!instagramWindowOpen(thread.last_inbound_at))throw error('CHANNEL_INSTAGRAM_WINDOW','Fuera de la ventana de 24 horas de Instagram: solo se puede responder hasta 24 horas después del último mensaje del cliente.');
+   let igToken;try{igToken=vault(key,bot).open(cfg.secret_cipher,'channel:instagram:token')}catch{throw error('CHANNEL_INSTAGRAM_TOKEN','No se pudo recuperar la credencial. Vuelve a conectar Instagram.')}
+   const ids=await ig.sendText(igToken,cfg.provider_id,thread.peer,labeledReply(body,source));
+   return 'instagram:'+ids.join(',');
+  }
   if(!keyReady||!cfg.secret_cipher)throw error('CHANNEL_KEY','Falta configurar la credencial de Telegram.');
   let token;try{token=vault(key,bot).open(cfg.secret_cipher,'channel:telegram:token')}catch{throw error('CHANNEL_KEY','No se pudo recuperar la credencial. Vuelve a conectar Telegram.')}
   const sent=await telegram(token,'sendMessage',{chat_id:thread.peer,text:labeledReply(body,source)});
@@ -94,6 +131,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    const cfg=await db.runtimeConfig(job.bot_id),thread=await store.thread(job.bot_id,job.thread_id);
    if(!thread?.enabled||!thread.allowed||!cfg?.ai_enabled)return await store.finish(job.id,!cfg?.ai_enabled?'bot_disabled':'inactive');
    if(thread.manual)return await store.finish(job.id,'manual');
+   if(job.kind==='instagram'&&!instagramWindowOpen(thread.last_inbound_at))return await store.finish(job.id,'inactive');
    const history=await store.history(job.bot_id,job.thread_id,job.id);
    const adapter={tenantRules:id=>db.tenantRules(id),tenantKnowledge:id=>db.tenantKnowledge(id),runtimeReserve:id=>store.reserve(id,job.kind),visualFlowContactStage:async()=>thread.stage};
    const result=await db.bookingReply?.(job.bot_id,job.kind+':'+job.thread_id,job.body)??await tenantTextReply({db:adapter,id:job.bot_id,cfg:{...cfg,channel:job.kind},body:job.body,history,studio,kind:job.kind,contact:job.thread_id});
@@ -108,7 +146,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
   }
  }
  return {
-  ready:()=>true,telegramReady:()=>keyReady&&!!origin,origin,
+  ready:()=>true,telegramReady:()=>keyReady&&!!origin,instagramReady,origin,
   settings:bot=>store.settings(bot),config:(bot,kind)=>store.config(bot,kind),publicConfig:(publicKey,kind)=>store.publicConfig(publicKey,kind),
   widgetConfig:(key,site)=>store.widgetConfig(key,site),
   async saveWidget(bot,settings,actor){
@@ -135,6 +173,129 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
     return {username:me.username};
    }finally{configuring.delete(bot)}
   },
+  instagramConnectUrl(bot,actor){
+   if(!instagramReady())throw error('CHANNEL_INSTAGRAM_CONFIG','Configura META_APP_ID, META_APP_SECRET, META_OAUTH_CONFIG_ID, META_WEBHOOK_VERIFY_TOKEN y el dominio HTTPS público para conectar Instagram.');
+   const state=signState({bot:String(bot),actor:String(actor),nonce:random(16),exp:Date.now()+10*60*1000});
+   return instagramAuthorizeUrl(meta,{redirectUri:instagramRedirect(),state});
+  },
+  async instagramCallback({code,state,error:oauthError}={}){
+   const payload=keyReady?readState(state):null;
+   if(!payload)throw error('CHANNEL_INSTAGRAM_STATE','La conexión de Instagram venció o no es válida. Inténtalo de nuevo desde Canales.');
+   if(consumedStates.has(payload.nonce))throw error('CHANNEL_INSTAGRAM_STATE','La conexión de Instagram ya fue utilizada. Inténtalo de nuevo desde Canales.');
+   consumedStates.add(payload.nonce);
+   if(consumedStates.size>500)consumedStates.clear();
+   if(oauthError||typeof code!=='string'||!code||code.length>2048)
+    throw Object.assign(error('CHANNEL_INSTAGRAM_CANCELLED','La conexión de Instagram fue cancelada o Meta no la autorizó.'),{bot:payload.bot});
+   if(!instagramReady())throw error('CHANNEL_INSTAGRAM_CONFIG','Instagram no está configurado en la plataforma.');
+   const bot=payload.bot;
+   if(configuring.has(bot))throw error('CHANNEL_BUSY','Ya hay una configuración en curso.');
+   configuring.add(bot);
+   try{
+    const {token,expiresAt}=await ig.exchangeCode(code,instagramRedirect());
+    const [accounts,scopes,clientBusinessId]=await Promise.all([
+     ig.assignedAccounts(token),ig.grantedScopes(token),ig.identity(token)]);
+    if(scopes&&!instagramScopes.every(scope=>scopes.includes(scope)))
+     throw error('CHANNEL_INSTAGRAM_SCOPE','Faltan permisos de Instagram (instagram_basic e instagram_manage_messages). Reconecta aceptando ambos permisos.');
+    if(!accounts.length)
+     throw error('CHANNEL_INSTAGRAM_ACCOUNT','Meta no compartió ninguna cuenta profesional de Instagram. Verifica que la cuenta sea profesional y que la hayas seleccionado en la autorización.');
+    const previous=await store.config(bot,'instagram');
+    let account=accounts.find(row=>row.id===previous?.provider_id);
+    if(!account&&accounts.length===1)account=accounts[0];
+    if(!account)
+     throw error('CHANNEL_INSTAGRAM_ACCOUNT','Se compartieron varias cuentas de Instagram. Comparte solo la cuenta de este bot o desconecta la cuenta actual antes de cambiarla.');
+    if(previous?.provider_id&&previous.provider_id!==account.id)
+     throw error('CHANNEL_INSTAGRAM_ID','Esta instancia ya está asociada a otra cuenta de Instagram. Desconecta la actual antes de conectar una distinta.');
+    const cipher=vault(key,bot).seal(token,'channel:instagram:token');
+    let prepared;
+    try{
+     prepared=await store.instagramPrepare(bot,{key:previous?.public_key||random(24),providerId:account.id,
+      username:account.username||'',cipher,scopes:(scopes||instagramScopes).join(','),
+      expiresAt,clientBusinessId},payload.actor);
+    }catch(e){
+     if(e.code==='23505')throw error('CHANNEL_INSTAGRAM_ID','Esta cuenta de Instagram ya está conectada a otra instancia.');
+     throw e;
+    }
+    if(!prepared)throw error('CHANNEL_INSTAGRAM_ID','Esta instancia ya está asociada a otra cuenta de Instagram. Desconecta la actual antes de conectar una distinta.');
+    await ig.subscribe(token,account.id);
+    if(!await store.enableInstagram(bot,payload.actor))throw error('CHANNEL_INSTAGRAM_CONFIG','La configuración cambió durante la conexión. Intenta nuevamente.');
+    return {bot,username:account.username||''};
+   }catch(e){
+    if(!e.bot)e.bot=bot;
+    throw e;
+   }finally{configuring.delete(bot)}
+  },
+  async enableInstagram(bot,actor){
+   if(!instagramReady())throw error('CHANNEL_INSTAGRAM_CONFIG','Instagram no está configurado en la plataforma.');
+   const cfg=await store.config(bot,'instagram');
+   if(!cfg?.provider_id||!cfg.secret_cipher)throw error('CHANNEL_INSTAGRAM_TOKEN','Conecta primero la cuenta de Instagram.');
+   if(cfg.token_expires_at&&Date.parse(cfg.token_expires_at)<=Date.now())throw error('CHANNEL_INSTAGRAM_TOKEN','La conexión de Instagram venció. Reconecta la cuenta.');
+   let token;try{token=vault(key,bot).open(cfg.secret_cipher,'channel:instagram:token')}catch{throw error('CHANNEL_INSTAGRAM_TOKEN','No se pudo recuperar la credencial. Vuelve a conectar Instagram.')}
+   await ig.subscribe(token,cfg.provider_id);
+   if(!await store.enableInstagram(bot,actor))throw error('CHANNEL_INACTIVE','Canal no disponible.');
+  },
+  async disconnectInstagram(bot,actor){
+   const cfg=await store.config(bot,'instagram');
+   if(cfg?.provider_id&&cfg.secret_cipher&&instagramReady()){
+    // Best effort: local erasure must not depend on Meta answering.
+    try{
+     const token=vault(key,bot).open(cfg.secret_cipher,'channel:instagram:token');
+     await ig.unsubscribe(token,cfg.provider_id);
+    }catch{warn('Instagram unsubscribe failed',String(bot))}
+   }
+   if(!await store.disconnectInstagram(bot,actor))throw error('CHANNEL_INACTIVE','Canal no disponible.');
+  },
+  verifyInstagramWebhook(params){
+   const mode=params.get('hub.mode'),token=params.get('hub.verify_token'),challenge=params.get('hub.challenge');
+   if(!meta.ready||mode!=='subscribe'||typeof challenge!=='string'||!challenge||challenge.length>512)return null;
+   if(typeof token!=='string'||token.length!==meta.verifyToken.length
+    ||!timingSafeEqual(Buffer.from(token),Buffer.from(meta.verifyToken)))return null;
+   return challenge;
+  },
+  async receiveInstagramWebhook(rawBody,signature){
+   if(!meta.ready||!verifyMetaSignature(rawBody,signature,meta.appSecret))
+    throw error('CHANNEL_FORBIDDEN','Webhook no autorizado.');
+   let payload;try{payload=JSON.parse(rawBody.toString('utf8'))}catch{throw error('CHANNEL_MESSAGE','Solicitud inválida.')}
+   let queued=0,accepted=0;
+   for(const event of instagramEvents(payload)){
+    try{
+     if(event.type==='echo'){
+      const result=await store.receiveEcho({providerId:event.account,peer:event.peer,external:event.external,body:event.body});
+      if(result.status!=='inactive')accepted++;
+      continue;
+     }
+     // Display name only on first contact, to keep Graph calls budgeted.
+     let name='';
+     const cfg=await store.configByProvider?.('instagram',event.account).catch(()=>null);
+     if(cfg&&keyReady&&cfg.secret_cipher){
+      const known=await store.threadByPeer(String(cfg.bot_id),'instagram',event.peer).catch(()=>null);
+      if(!known){
+       try{
+        const token=vault(key,String(cfg.bot_id)).open(cfg.secret_cipher,'channel:instagram:token');
+        name=await ig.senderProfile(token,event.peer);
+       }catch{name=''}
+      }
+     }
+     const result=await store.receive({bot:cfg?String(cfg.bot_id):null,kind:'instagram',key:null,
+      providerId:event.account,peer:event.peer,name:name||'Contacto de Instagram',
+      external:event.external,body:event.body,inboundAt:event.at?event.at.toISOString():null,
+      status:event.attachment?'manual':'queued'});
+     if(result.status==='queued')queued++;
+     if(result.status!=='inactive')accepted++;
+    }catch(e){
+     // One bad event must not make Meta retry the whole batch forever.
+     warn('Instagram webhook event failed',String(e?.code||e?.name||'error').slice(0,80));
+    }
+   }
+   return {queued,accepted};
+  },
+  async instagramDeauthorize(signedRequest){
+   const payload=meta.ready?parseSignedRequest(signedRequest,meta.appSecret):null;
+   if(!payload)return false;
+   const providerId=String(payload.instagram_account_id||payload.user_id||'');
+   if(/^[1-9]\d{0,24}$/.test(providerId))
+    await store.disconnectInstagramByProvider(providerId,'meta:deauthorize').catch(()=>null);
+   return true;
+  },
   async pause(bot,kind,actor){if(!channelKinds.includes(kind)||!await store.disable(bot,kind,actor))throw error('CHANNEL_INACTIVE','Canal no disponible.')},
   async receiveWeb(cfg,token,external,body){
    if(!visitorToken(token)||typeof external!=='string'||!/^[a-zA-Z0-9_-]{12,80}$/.test(external))throw error('CHANNEL_MESSAGE','Sesión o identificador inválidos.');
@@ -158,6 +319,12 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    await store.manualMessage(bot,id,external,text,'rule');
   },
   async tick(){
+   if(Date.now()-lastTokenSweep>10*60*1000){
+    lastTokenSweep=Date.now();
+    // Unified Login has no refresh grant: an expired token disables the
+    // channel visibly instead of failing silently on the next reply.
+    await store.expireInstagramTokens?.().catch(()=>{});
+   }
    if(ticking||active>=4)return;ticking=true;
    try{await store.expireClaims();const jobs=await store.claim(4-active);for(const j of jobs){active++;void processClaim(j).finally(()=>active--).catch(()=>{})}}finally{ticking=false}
   }

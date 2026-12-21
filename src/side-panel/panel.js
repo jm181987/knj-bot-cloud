@@ -13,7 +13,7 @@
  };
  const drafts=new Map();
  let filter='all',readId='';
- const channels={all:'Todos',whatsapp:'WhatsApp',telegram:'Telegram',webchat:'Chat web'};
+ const channels={all:'Todos',whatsapp:'WhatsApp',telegram:'Telegram',instagram:'Instagram',webchat:'Chat web'};
  const label=t=>(t.name||'Cliente')+(t.kind==='whatsapp'?'':' #'+t.id.split(':').at(-1));
  for(const kind of Object.keys(channels))el(kind).onclick=()=>{filter=kind;list()};
  const stamp=v=>v?new Date(v).toLocaleString('es',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'';

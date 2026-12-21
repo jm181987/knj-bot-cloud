@@ -1,7 +1,7 @@
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id),el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
-const labels={telegram:'Telegram',webchat:'Chat web'},statuses={queued:'En cola',processing:'Procesando',sent:'Enviada',manual:'Atención humana',inactive:'Canal inactivo',bot_disabled:'IA pausada',quota:'Cuota agotada',gateway_disabled:'IA no configurada',skipped:'Configuración cambió',error:'Error de envío',uncertain:'Entrega no confirmada'};
+const labels={telegram:'Telegram',webchat:'Chat web',instagram:'Instagram'},statuses={queued:'En cola',processing:'Procesando',sent:'Enviada',manual:'Atención humana',inactive:'Canal inactivo',bot_disabled:'IA pausada',quota:'Cuota agotada',gateway_disabled:'IA no configurada',skipped:'Configuración cambió',error:'Error de envío',uncertain:'Entrega no confirmada'};
 const stamp=v=>{const d=new Date(v);return Number.isNaN(d.getTime())?'':d.toLocaleString('es',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})};
 const atBottom=e=>e.scrollHeight-e.scrollTop-e.clientHeight<100;
 function drawMessages(log,messages,web){
@@ -81,7 +81,7 @@ if(inbox){
   list.replaceChildren(...threads.map(t=>{
    const u=new URL(base.pathname,location.origin);u.searchParams.set('bot',base.searchParams.get('bot'));u.searchParams.set('kind',base.searchParams.get('kind'));u.searchParams.set('thread',t.id);
    const a=el('a','channel-thread'+(String(t.id)===selected?' is-selected':''));a.href=u.pathname+u.search;
-   const icon=el('span','channel-icon '+(t.kind==='telegram'?'tg':'web'),t.kind==='telegram'?'✈':'▤'),main=el('span','channel-thread-main');
+   const icon=el('span','channel-icon '+(t.kind==='telegram'?'tg':t.kind==='instagram'?'ig':'web'),t.kind==='telegram'?'✈':t.kind==='instagram'?'◎':'▤'),main=el('span','channel-thread-main');
    main.append(el('strong','',t.name||labels[t.kind]),el('small','',labels[t.kind]+' · '+(t.body||'')));
    a.append(icon,main,el('time','',stamp(t.created_at)));return a
   }));

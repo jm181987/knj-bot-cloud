@@ -1,5 +1,6 @@
 import {labeledReply} from './reply-label.js';
 import {createChannels} from './channel-runtime.js';
+import {metaConfig} from './instagram-client.js';
 import {publicChannelRequest} from './channel-public.js';
 import {createManagementApi} from './management-api.js';
 import {createWebhookDispatcher} from './messaging-webhook.js';
@@ -84,7 +85,7 @@ async function initialize(){
  try{await database.initTeam();teamReady=true;console.log('Team access ready')}catch(e){console.error('Team initialization failed:',e?.code||e?.name||'unknown')}
  try{if(workspaceReady){await database.initCommercial();await database.initAdvanced();await database.initCentralAccounts();await database.initExtensionPasswords();await database.initRuntime();await database.initRuntimeInbox();await database.initRuntimeAttachments();await database.initTenantWorkspace();await database.initAgenda();await database.initTenantNames();await database.initTenantMedia();await database.initProfitability();await database.initConversationEnhancements();await database.initOutboundQueue();commercialReady=true;const expireArchives=async()=>{try{for(let batch=0;batch<10;batch++){const [attachments,documents]=await Promise.all([database.runtimeExpireAttachments(),database.runtimeExpireDocumentTexts()]);if(attachments<200&&documents<200)break}}catch{console.error('Attachment expiry cleanup failed')}};void expireArchives();const archiveTimer=setInterval(()=>void expireArchives(),15*60*1000);archiveTimer.unref();if(process.env.SAAS_ADMIN_ENABLED==='true'){const webhookDispatcher=createWebhookDispatcher({getConfig:id=>database.management.webhookConfigForDispatch(id),getMessage:(id,messageId)=>database.management.messageForDispatch(id,messageId)});
 multi=createMultiBot({db:database,key:process.env.MASTER_ENCRYPTION_KEY,sharedAI:studio,notifyConnection:createRuntimeTelegram(),max:runtimeCapacity(process.env.MULTIBOT_MAX_SESSIONS,{warn:console.warn}),onMessage:(id,event,message)=>webhookDispatcher.dispatch(id,event,message)});const timer=setInterval(()=>void multi.tick().catch(()=>console.error('Multibot reconciliation failed')),10000);timer.unref();void multi.tick().catch(()=>{})};console.log('Commercial CRM ready')}}catch(e){console.error('Commercial CRM initialization failed:',e?.code||e?.name||'unknown')}
- if(process.env.SAAS_ADMIN_ENABLED==='true'&&commercialReady){try{await database.channels.init();channelRuntime=createChannels({db:database,studio,key:process.env.MASTER_ENCRYPTION_KEY,baseUrl:process.env.CHANNEL_PUBLIC_BASE_URL||process.env.SAAS_PUBLIC_URL});const timer=setInterval(()=>void channelRuntime.tick().catch(()=>console.error('Channel reconciliation failed')),3000);timer.unref();void channelRuntime.tick().catch(()=>{});let reminding=false;
+ if(process.env.SAAS_ADMIN_ENABLED==='true'&&commercialReady){try{await database.channels.init();channelRuntime=createChannels({db:database,studio,key:process.env.MASTER_ENCRYPTION_KEY,baseUrl:process.env.CHANNEL_PUBLIC_BASE_URL||process.env.SAAS_PUBLIC_URL,meta:metaConfig(process.env)});const timer=setInterval(()=>void channelRuntime.tick().catch(()=>console.error('Channel reconciliation failed')),3000);timer.unref();void channelRuntime.tick().catch(()=>{});let reminding=false;
  const reminders=setInterval(async()=>{
   if(reminding)return;
   reminding=true;
@@ -94,7 +95,7 @@ multi=createMultiBot({db:database,key:process.env.MASTER_ENCRYPTION_KEY,sharedAI
    return channelRuntime.notifyBooking(id,peer,text);
   })}catch{console.warn('Agenda unavailable')}finally{reminding=false}
  },60000);reminders.unref();
- console.log('Multichannel ready', 'Telegram configured:',channelRuntime.telegramReady())}catch(e){console.error('Multichannel initialization failed',e?.code||e?.name)}}
+ console.log('Multichannel ready', 'Telegram configured:',channelRuntime.telegramReady(), 'Instagram configured:',channelRuntime.instagramReady())}catch(e){console.error('Multichannel initialization failed',e?.code||e?.name)}}
  if(process.env.SAAS_ADMIN_ENABLED==='true'&&commercialReady&&teamReady){try{await database.managementKeys.init();managementReady=true;const expire=()=>void database.managementKeys.expireRequests().catch(()=>console.error('API activity cleanup failed'));expire();const timer=setInterval(expire,15*60*1000);timer.unref();console.log('Management API ready')}catch(e){console.error('Management API initialization failed:',e?.code||e?.name||'unknown')}}
  await refreshBinding();const bindingTimer=setInterval(()=>void refreshBinding(),30000);bindingTimer.unref();
  try{await database.initSubscription();usageReady=true;console.log('Subscription usage ready')}catch(e){console.error('Usage initialization failed:',e?.code||e?.name||'unknown')}

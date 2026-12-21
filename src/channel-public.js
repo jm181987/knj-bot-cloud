@@ -9,6 +9,10 @@ const shell=(title,body)=>'<!doctype html><html lang="es"><head><meta charset="u
 const visitor=req=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('knj_webchat='))?.slice(12)||'';
 const csrf=token=>digest('webchat-csrf:'+token);
 const same=(a,b)=>typeof a==='string'&&/^[a-f0-9]{64}$/.test(a)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+async function readRaw(req,limit=262144){
+ const chunks=[];let bytes=0;for await(const chunk of req){bytes+=chunk.length;if(bytes>limit)throw Error('body_limit');chunks.push(chunk)}
+ return Buffer.concat(chunks);
+}
 async function readJson(req,limit=65536){
  if(!String(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw Error('content_type');
  const chunks=[];let bytes=0;for await(const chunk of req){bytes+=chunk.length;if(bytes>limit)throw Error('body_limit');chunks.push(chunk)}
@@ -21,8 +25,58 @@ function chatPage(cfg,token){
 // and browser visitors can only access the thread identified by their scoped HttpOnly cookie.
 export async function publicChannelRequest(req,res,url,runtime){
  const web=url.pathname.match(/^\/chat-web\/([a-f0-9]{48})$/),tg=url.pathname.match(/^\/channels\/telegram\/([a-f0-9]{48})$/);
- if(!web&&!tg)return widgetRequest(req,res,url,runtime,json,readJson);
+ const ig=url.pathname.match(/^\/channels\/instagram\/(webhook|callback|deauthorize|data-deletion)$/);
+ if(!web&&!tg&&!ig)return widgetRequest(req,res,url,runtime,json,readJson);
  if(!runtime)return json(res,503,{message:'Canales temporalmente no disponibles.'});
+ if(ig){
+  // Instagram Direct (Unified Login): one webhook for every tenant, routed
+  // by the receiving account id inside the signed payload.
+  if(ig[1]==='webhook'){
+   if(req.method==='GET'){
+    const challenge=runtime.verifyInstagramWebhook(url.searchParams);
+    if(challenge===null)return json(res,403,{message:'Webhook no autorizado.'});
+    res.writeHead(200,{...common,'Content-Type':'text/plain; charset=utf-8'});res.end(challenge);return true;
+   }
+   if(req.method!=='POST')return json(res,405,{message:'Método no permitido.'});
+   let raw;try{raw=await readRaw(req)}catch{return json(res,400,{message:'Solicitud inválida.'})}
+   try{
+    const result=await runtime.receiveInstagramWebhook(raw,req.headers['x-hub-signature-256']);
+    if(result.queued)void runtime.tick().catch(()=>{});
+    return json(res,200,{ok:true});
+   }catch(e){
+    return json(res,e?.code==='CHANNEL_FORBIDDEN'?403:400,{message:'Webhook no autorizado.'});
+   }
+  }
+  if(ig[1]==='callback'){
+   if(req.method!=='GET')return json(res,405,{message:'Método no permitido.'});
+   const back=(bot,params)=>{res.writeHead(303,{...common,Location:'/channels?'+new URLSearchParams({bot,...params}).toString()});res.end();return true};
+   try{
+    const result=await runtime.instagramCallback({code:url.searchParams.get('code'),
+     state:url.searchParams.get('state'),error:url.searchParams.get('error')});
+    return back(result.bot,{saved:'instagram'});
+   }catch(e){
+    // Never reflect Meta error details or the code back into the page.
+    if(e?.bot)return back(e.bot,{instagram_error:'1'});
+    return html(res,400,shell('Instagram','<main class="webchat-unavailable"><h1>Conexión no válida</h1><p>Vuelve a Canales e inténtalo de nuevo.</p></main>'));
+   }
+  }
+  if(ig[1]==='data-deletion'&&req.method==='GET')
+   return html(res,200,shell('Eliminación de datos','<main class="webchat-unavailable"><h1>Eliminación de datos</h1><p>La conexión de Instagram fue retirada y su credencial eliminada de KNJ. Conserva tu código de confirmación como comprobante.</p></main>'));
+  // deauthorize / data-deletion: Meta posts a signed_request form field.
+  if(req.method!=='POST')return json(res,405,{message:'Método no permitido.'});
+  let signed=null;
+  try{
+   const raw=await readRaw(req,16384);
+   signed=new URLSearchParams(raw.toString('utf8')).get('signed_request');
+  }catch{return json(res,400,{message:'Solicitud inválida.'})}
+  const accepted=await runtime.instagramDeauthorize(signed).catch(()=>false);
+  if(!accepted)return json(res,403,{message:'Solicitud no autorizada.'});
+  if(ig[1]==='data-deletion'){
+   const code=digest('instagram-data-deletion:'+String(signed).slice(0,64)).slice(0,24);
+   return json(res,200,{url:(runtime.origin||'')+'/channels/instagram/data-deletion',confirmation_code:code});
+  }
+  return json(res,200,{ok:true});
+ }
  if(tg){
   if(req.method!=='POST')return json(res,405,{message:'Método no permitido.'});
   const cfg=await runtime.publicConfig(tg[1],'telegram'),header=req.headers['x-telegram-bot-api-secret-token'];

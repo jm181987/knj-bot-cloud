@@ -7,13 +7,14 @@ async function mergedThreads(bot,actor,runtime,wa){
  // se muestra con las demás y el fallo queda en el registro del servidor.
  const source=(kind,load)=>Promise.resolve().then(load).catch(e=>{
   console.error('Operator inbox source failed:',kind,e?.code||e?.name||'unknown');return []});
- const [web,telegram,whatsapp]=await Promise.all([
+ const [web,telegram,instagram,whatsapp]=await Promise.all([
   source('webchat',()=>runtime.operatorThreads(bot,actor,'webchat')),
   source('telegram',()=>runtime.operatorThreads(bot,actor,'telegram')),
+  source('instagram',()=>runtime.operatorThreads(bot,actor,'instagram')),
   source('whatsapp',()=>wa.tenant('runtimeOperatorChats',bot,actor))
  ]);
  const tag=(rows,kind)=>rows.map(t=>({...t,kind,id:kind+':'+t.id}));
- return [...tag(web,'webchat'),...tag(telegram,'telegram'),
+ return [...tag(web,'webchat'),...tag(telegram,'telegram'),...tag(instagram,'instagram'),
   ...tag(whatsapp.filter(t=>validContact(t.contact)).map(({contact,...t})=>({...t,name:displayContact(contact,t.name)})),'whatsapp')]
   .sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));
 }
@@ -27,7 +28,7 @@ export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime
  if(!actor||!csrf||!allowed||!['owner','agent','viewer'].includes(role)){console.warn('Operator inbox rejected: operator_forbidden');return reply(403,{code:'operator_forbidden',message:'Esta sesión no puede atender la bandeja de este bot.'})}
  const multi=q.get('operator')==='2',key=q.get('thread')||'';
  const [kind,id]=multi&&key?key.split(':'):['webchat',key];
- if(key&&(!channelId(id)||!['whatsapp','telegram','webchat'].includes(kind)||(multi&&key!==kind+':'+id)))return reply(400,{});
+ if(key&&(!channelId(id)||!['whatsapp','telegram','webchat','instagram'].includes(kind)||(multi&&key!==kind+':'+id)))return reply(400,{});
  const whatsapp=kind==='whatsapp';
  const list=()=>multi?mergedThreads(bot,actor,runtime,wa):runtime.operatorThreads(bot,actor);
  const token=createHmac('sha256',csrf).update((multi?'operator-v2:':'operator:')+bot).digest('hex');
@@ -78,7 +79,7 @@ export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime
     body:m.wa_revoked_at?'[Mensaje eliminado]':m.body||m.attachment_name||'[Adjunto]'
    }));
   }else if(thread)messages=await runtime.history(bot,id);
-  return reply(200,{token,write,threads,thread:thread&&{id:key,kind,name:thread.name,manual:thread.manual,enabled:thread.enabled},
+  return reply(200,{token,write,threads,thread:thread&&{id:key,kind,name:thread.name,manual:thread.manual,enabled:thread.enabled,last_inbound_at:thread.last_inbound_at||null},
    messages:messages.map(({id,direction,body,source,created_at})=>({id,direction,body,source,created_at}))});
  }catch(e){return reply(400,{message:String(e.code||'').startsWith('CHANNEL_')?e.message:'No se pudo completar la operación.'})}
 }

@@ -119,11 +119,11 @@ test('central and tenant channel panels restrict configuration to owners and cha
  assert.equal((await call(op,ag,reply,headers)).status,404);
 
  const route='/channel-inbox?bot=7&operator=2';
- runtime.operatorThreads=async(bot,email,kind)=>[{id:kind==='telegram'?'2':'1',name:'Cliente',kind,unread:kind==='telegram'?4:2,created_at:kind==='telegram'?'2027-03-09':'2027-03-08'}];
- runtime.thread=async(bot,id)=>({kind:id==='2'?'telegram':'webchat',name:'Cliente',peer:'private',enabled:true,allowed:true});
+ runtime.operatorThreads=async(bot,email,kind)=>[{id:kind==='telegram'?'2':kind==='instagram'?'3':'1',name:'Cliente',kind,unread:kind==='telegram'?4:kind==='instagram'?1:2,created_at:kind==='telegram'?'2027-03-09':kind==='instagram'?'2027-03-07':'2027-03-08'}];
+ runtime.thread=async(bot,id)=>({kind:id==='2'?'telegram':id==='3'?'instagram':'webchat',name:'Cliente',peer:'private',enabled:true,allowed:true});
  const merged=await (await call(route,ag)).json();
- assert.deepEqual(merged.threads.map(t=>t.id),['whatsapp:1','telegram:2','webchat:1']);
- assert.deepEqual(await (await call(route+'&badge=1',ag)).json(),{unread:9});
+ assert.deepEqual(merged.threads.map(t=>t.id),['whatsapp:1','telegram:2','webchat:1','instagram:3']);
+ assert.deepEqual(await (await call(route+'&badge=1',ag)).json(),{unread:10});
  const multiHeaders={...headers,'X-Operator-Token':merged.token};
  const wa=route+'&thread=whatsapp:1';
  const data=await (await call(wa,ag)).json();
@@ -135,7 +135,7 @@ test('central and tenant channel panels restrict configuration to owners and cha
  assert.deepEqual(calls.at(-1),['runtimeReadThrough',agent,contact,'45']);
  assert.equal((await call(wa,ag,{action:'auto'},multiHeaders)).status,200);
  assert.deepEqual(calls.at(-1),['mode','7',contact,false]);
- for(const [kind,id] of [['telegram','2'],['webchat','1']]){
+ for(const [kind,id] of [['telegram','2'],['webchat','1'],['instagram','3']]){
   assert.equal((await call(route+'&thread='+kind+':'+id,ag,reply,multiHeaders)).status,200);
   assert.deepEqual(calls.at(-1),['7',id,reply.body,agent]);
  }
