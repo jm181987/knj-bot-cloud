@@ -46,6 +46,14 @@ test('guides reflect disabled, paused and connected channel configurations',()=>
  assert.doesNotMatch(guide(restricted,'web'),/data-channel-guide-focus/);
 });
 
+test('instagram connect buttons submit the oauth start form directly',()=>{
+ const html=render({instagramReady:true});
+ assert.match(html,/<button type="submit" formaction="\/channels\?bot=17" id="channel-instagram-connect">Conectar Instagram<\/button>/);
+ const modal=guide(html,'ig');
+ assert.match(modal,/<form method="post" action="\/channels\?bot=17"><input type="hidden" name="csrf" value="csrf-sample"><input type="hidden" name="action" value="instagram-connect"><button type="submit">Conectar Instagram<\/button><\/form>/);
+ assert.doesNotMatch(modal,/data-channel-guide-focus="channel-instagram-connect"/);
+});
+
 test('modal controls open, close, restore focus and move to configuration without submitting',()=>{
  const events=[];
  function control(name,dataset={}){
