@@ -217,9 +217,10 @@ export function createInstagramClient(meta,{request=fetch,now=Date.now,wait=slee
    // Called once per new thread; failure only costs the display name.
    try{
     const result=await call('/'+peer+'?fields=name,username',{token});
-    const username=typeof result?.username==='string'?result.username.slice(0,64):'';
+    const username=typeof result?.username==='string'&&/^[A-Za-z0-9._]{1,64}$/.test(result.username)?result.username:'';
     const name=safeText(result?.name).slice(0,120);
-    return name||(username?'@'+username:'');
+    // Jorge must know who wrote: keep both display name and @username.
+    return name&&username?name+' (@'+username+')':name||(username?'@'+username:'');
    }catch{return ''}
   },
   async sendText(token,account,peer,text){

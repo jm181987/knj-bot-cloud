@@ -82,6 +82,33 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
  const ig=instagram||createInstagramClient(meta);
  const instagramReady=()=>keyReady&&!!origin&&meta.ready===true;
  const instagramRedirect=()=>origin+'/channels/instagram/callback';
+ const genericIgName=name=>!String(name||'').trim()||String(name).trim()==='Contacto de Instagram';
+ const profileAttempts=new Map();
+ async function instagramProfileName(cfg,peer){
+  if(!cfg||!keyReady||!cfg.secret_cipher||!instagramReady())return '';
+  try{
+   const token=vault(key,String(cfg.bot_id)).open(cfg.secret_cipher,'channel:instagram:token');
+   return await ig.senderProfile(token,peer);
+  }catch{return ''}
+ }
+ async function enrichInstagramNames(bot,rows){
+  const candidates=(rows||[]).filter(t=>t.kind==='instagram'&&genericIgName(t.name)&&t.peer).slice(0,10);
+  if(candidates.length&&store.updateThreadName){
+   const cfg=await store.config(bot,'instagram').catch(()=>null);
+   for(const thread of candidates){
+    const cacheKey=String(bot)+':'+thread.peer,last=profileAttempts.get(cacheKey)||0;
+    if(Date.now()-last<10*60*1000)continue;
+    profileAttempts.set(cacheKey,Date.now());
+    const name=await instagramProfileName(cfg,thread.peer);
+    if(name&&!genericIgName(name)){
+     thread.name=name;
+     await store.updateThreadName(bot,thread.id,name).catch(()=>null);
+    }
+   }
+  }
+  for(const thread of rows||[])delete thread.peer;
+  return rows;
+ }
  // OAuth state binds the bot and actor that started the connection; it is
  // signed, expires in 10 minutes and is consumed on first use, so a caller
  // cannot substitute another bot in the callback.
@@ -263,23 +290,20 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    for(const event of events){
     try{
      if(event.type==='echo'){
-      const result=await store.receiveEcho({providerId:event.account,peer:event.peer,external:event.external,body:event.body});
+      const cfg=await store.configByProvider?.('instagram',event.account).catch(()=>null);
+      const known=cfg?await store.threadByPeer(String(cfg.bot_id),'instagram',event.peer).catch(()=>null):null;
+      const name=!known||genericIgName(known.name)?await instagramProfileName(cfg,event.peer):'';
+      const result=await store.receiveEcho({providerId:event.account,peer:event.peer,external:event.external,body:event.body,name});
       if(result.status==='inactive')warn('Instagram webhook echo discarded','inactive');
       if(result.status!=='inactive')accepted++;
       continue;
      }
      // Display name only on first contact, to keep Graph calls budgeted.
-     let name='';
      const cfg=await store.configByProvider?.('instagram',event.account).catch(()=>null);
-     if(cfg&&keyReady&&cfg.secret_cipher){
-      const known=await store.threadByPeer(String(cfg.bot_id),'instagram',event.peer).catch(()=>null);
-      if(!known){
-       try{
-        const token=vault(key,String(cfg.bot_id)).open(cfg.secret_cipher,'channel:instagram:token');
-        name=await ig.senderProfile(token,event.peer);
-       }catch{name=''}
-      }
-     }
+     const known=cfg?await store.threadByPeer(String(cfg.bot_id),'instagram',event.peer).catch(()=>null):null;
+     // Retry until a real name/@username is stored: threads created by an
+     // echo or a failed first profile lookup must not stay anonymous.
+     const name=!known||genericIgName(known.name)?await instagramProfileName(cfg,event.peer):known.name;
      const result=await store.receive({bot:cfg?String(cfg.bot_id):null,kind:'instagram',key:null,
       providerId:event.account,peer:event.peer,name:name||'Contacto de Instagram',
       external:event.external,body:event.body,inboundAt:event.at?event.at.toISOString():null,
@@ -313,9 +337,9 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    const message=telegramIncoming(update);if(!message)return {status:'ignored'};
    return store.receive({bot:String(cfg.bot_id),kind:'telegram',key:cfg.public_key,webhookHash:cfg.webhook_hash,...message});
   },
-  operatorThreads:(bot,actor,kind)=>store.operatorThreads(bot,actor,kind),
+  operatorThreads:async(bot,actor,kind)=>enrichInstagramNames(bot,await store.operatorThreads(bot,actor,kind)),
   operatorRead:(bot,id,actor,through,kind)=>store.operatorRead(bot,id,actor,through,kind),
-  threads:(bot,kind)=>store.threads(bot,kind),thread:(bot,id)=>validThread(bot,id),history:(bot,id)=>store.history(bot,id),
+  threads:async(bot,kind)=>enrichInstagramNames(bot,await store.threads(bot,kind)),thread:(bot,id)=>validThread(bot,id),history:(bot,id)=>store.history(bot,id),
   async mode(bot,id,manual,actor){await validThread(bot,id);if(!await store.setThread(bot,id,{manual:!!manual},actor))throw error('CHANNEL_INACTIVE','No se pudo cambiar el modo de atención.')},
   async stage(bot,id,stage,actor){await validThread(bot,id);if(!flowStages.includes(stage)||!await store.setThread(bot,id,{stage},actor))throw error('CHANNEL_MESSAGE','Etapa comercial inválida.')},
   async send(bot,id,body,actor){const text=channelMessage(body),thread=await validThread(bot,id);if(!thread.enabled||!thread.allowed)throw error('CHANNEL_INACTIVE','Canal o suscripción inactivos.');if(!await store.setThread(bot,id,{manual:true},actor))throw error('CHANNEL_INACTIVE','No se pudo activar la atención humana.');const external=await deliver(bot,thread,text,'manual');await store.manualMessage(bot,id,external,text);return true},

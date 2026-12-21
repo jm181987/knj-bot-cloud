@@ -60,7 +60,7 @@ function mockInstagram(overrides={}){
   identity:async()=>'555000111',
   subscribe:async(token,id)=>{calls.push(['subscribe',token,id]);return true},
   unsubscribe:async()=>true,
-  senderProfile:async()=> 'Ana Cliente',
+  senderProfile:async()=> 'Ana Cliente (@ana.cliente)',
   sendText:async(token,id,to,text)=>{calls.push(['send',token,id,to,text]);return ['mid-out-1']},
   ...overrides
  };
@@ -208,7 +208,7 @@ test('signed webhook routes by account, names new peers, holds attachments for h
  assert.equal(result.queued,1);
  assert.equal(state.received.length,2);
  assert.equal(state.received[0].providerId,account);
- assert.equal(state.received[0].name,'Ana Cliente');
+ assert.equal(state.received[0].name,'Ana Cliente (@ana.cliente)');
  assert.equal(state.received[0].status,'queued');
  assert.equal(state.received[1].status,'manual');
  assert.deepEqual(state.echoes.map(e=>e.body),['desde la app']);
@@ -216,6 +216,40 @@ test('signed webhook routes by account, names new peers, holds attachments for h
   {'hub.mode':'subscribe','hub.verify_token':meta.verifyToken,'hub.challenge':'challenge-1'})),'challenge-1');
  assert.equal(runtime.verifyInstagramWebhook(new URLSearchParams(
   {'hub.mode':'subscribe','hub.verify_token':'wrong','hub.challenge':'challenge-1'})),null);
+});
+
+
+test('sender profile keeps display name and @username from Graph',async()=>{
+ const calls=[];
+ const request=async(url,opts)=>{calls.push({url,opts});return new Response(JSON.stringify({name:'Ana Cliente',username:'ana.cliente'}),{status:200,headers:{'Content-Type':'application/json'}})};
+ const client=createInstagramClient(meta,{request});
+ assert.equal(await client.senderProfile('token',peer),'Ana Cliente (@ana.cliente)');
+ assert.equal(calls[0].url,'https://graph.facebook.com/v27.0/'+peer+'?fields=name,username');
+ assert.equal(calls[0].opts.headers.Authorization,'Bearer token');
+});
+
+test('anonymous existing Instagram thread retries profile and inbox backfills its name',async()=>{
+ let profileCalls=0;const updates=[];
+ const {store,state}=mockStore({
+  threadByPeer:async()=>({id:'5',name:'Contacto de Instagram'}),
+  threads:async()=>[{id:'5',kind:'instagram',peer,name:'Contacto de Instagram',body:'hola'}],
+  updateThreadName:async(bot,id,name)=>{updates.push([bot,id,name]);return {id}}
+ });
+ const {ig}=mockInstagram({senderProfile:async()=>{profileCalls++;return 'Ana Cliente (@ana.cliente)'}});
+ state.cfg={bot_id:'7',kind:'instagram',provider_id:account,enabled:true,allowed:true,
+  secret_cipher:vault(key,'7').seal('ig-token-value','channel:instagram:token')};
+ const runtime=runtimeWith(store,ig);
+ const payload=JSON.stringify({object:'instagram',entry:[{id:account,messaging:[
+  {sender:{id:peer},recipient:{id:account},timestamp:Date.now(),message:{mid:'m-name',text:'hola'}}
+ ]}]});
+ const raw=Buffer.from(payload);
+ await runtime.receiveInstagramWebhook(raw,'sha256='+createHmac('sha256',meta.appSecret).update(raw).digest('hex'));
+ assert.equal(state.received[0].name,'Ana Cliente (@ana.cliente)');
+ const threads=await runtime.threads('7','instagram');
+ assert.equal(threads[0].name,'Ana Cliente (@ana.cliente)');
+ assert.equal('peer' in threads[0],false);
+ assert.deepEqual(updates,[['7','5','Ana Cliente (@ana.cliente)']]);
+ assert.equal(profileCalls,2);
 });
 
 test('manual and AI sends respect the 24h window and label the sender',async()=>{
