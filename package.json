@@ -11,8 +11,8 @@
     "node": ">=22"
   },
   "dependencies": {
-    "@builderbot/bot": "latest",
-    "@builderbot/provider-baileys": "latest",
+    "@builderbot/bot": "1.6.0",
+    "@builderbot/provider-baileys": "1.6.0",
     "pg": "^8.16.3",
     "pdfkit": "^0.17.2",
     "qrcode": "^1.5.4",

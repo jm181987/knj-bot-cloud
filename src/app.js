@@ -21,6 +21,7 @@ import {createAdmin} from './admin.js';
 import {attachHistory,normalizeMessage} from './history.js';
 import {createStudio} from './studio.js';
 import {createConnectionState,attachConnection,startWhatsAppProvider} from './connection.js';
+import {versionInfo} from './version.js';
 const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
@@ -55,6 +56,7 @@ const server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname;
   if(req.method==='GET'&&path==='/'){req.url='/login';return void await admin(req,res)}
   if(['GET','HEAD'].includes(req.method)&&path==='/health'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:'ok',service:'KNJ BOT CLOUD'}))}
+  if(['GET','HEAD'].includes(req.method)&&path==='/version'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify(versionInfo()))}
   if(req.method==='GET'&&path==='/ready'){
    let ready=false;try{if(state.database==='ok'){await database.health();ready=true}}catch{}
    res.writeHead(ready?200:503,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:ready?'ready':'unavailable'}))

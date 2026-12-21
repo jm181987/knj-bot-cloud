@@ -1,11 +1,16 @@
 services:
   bot:
-    build: .
+    build:
+      context: .
+      args:
+        # Variable predefinida de Coolify; vacia fuera de Coolify -> /version "unknown".
+        SOURCE_COMMIT: ${SOURCE_COMMIT:-}
     restart: unless-stopped
     expose:
       - '3000'
     environment:
       PORT: '3000'
+      SOURCE_COMMIT: ${SOURCE_COMMIT:-}
       SERVICE_URL_BOT_3000: ${SERVICE_URL_BOT_3000:-https://bots.knjpro.site:3000}
       MULTIBOT_MAX_SESSIONS: ${MULTIBOT_MAX_SESSIONS:-10}
       MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY:-}
