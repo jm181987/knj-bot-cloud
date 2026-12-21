@@ -11,7 +11,7 @@ import {readChatAttachment,safeAttachmentName,inlineAttachmentMime,attachmentRan
 import {sampleVoice} from './voice-picker.js';
 import {manifest,icons,worker,offline,offlineCSS,normalizeIcon} from './pwa.js';
 import {profitabilityView,economicsInput,rateInput,decimal} from './profitability.js';
-import {brandMark,brandingView,validateBrandImage} from './branding.js';
+import {brandMark,brandOrigin,brandingView,validateBrandImage} from './branding.js';
 import {upgradeManagementInput,upgradeInbox} from './upgrade-inbox.js';
 import {telegramConfig,telegramConfigured,upgradeMessage,sendUpgradeTelegram} from './plan-telegram.js';
 import {runtimeTelegramEnabled} from './runtime-telegram.js';
@@ -45,7 +45,8 @@ import {crmInput,ruleInput,stages} from './workspace.js';
 import {canAccess,normalizeEmail,normalizeAccessPassword,hashPassword,verifyPassword,roles} from './access.js';
 import {randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const html=(res,status,body)=>{res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src data: 'self'"+(pageContext.getStore()?.path==='/customer-inbox'?' blob:':'')+"; media-src 'self'"+(pageContext.getStore()?.path==='/customer-inbox'?' blob:':'')+"; frame-src "+(pageContext.getStore()?.path==='/customer-inbox'?"'self'":"'none'")+"; form-action 'self'"+(pageContext.getStore()?.path==='/channels'?' https://www.facebook.com':'')+"; base-uri 'none'; frame-ancestors 'none'"});res.end(body)};
+export function adminContentSecurityPolicy(path,env=process.env){let origin;try{const u=new URL(env.CHANNEL_PUBLIC_BASE_URL||env.SAAS_PUBLIC_URL||'https://bots.knjpro.site');origin=u.protocol==='https:'&&!u.username&&!u.password?u.origin:brandOrigin(env)}catch{origin=brandOrigin(env)}return "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src data: 'self'"+(path==='/customer-inbox'?' blob:':'')+"; media-src 'self'"+(path==='/customer-inbox'?' blob:':'')+"; frame-src "+(path==='/customer-inbox'?"'self'":"'none'")+"; form-action 'self' "+origin+(path==='/channels'?' https://www.facebook.com https://facebook.com':'')+"; base-uri 'none'; frame-ancestors 'none'"}
+const html=(res,status,body)=>{res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':adminContentSecurityPolicy(pageContext.getStore()?.path)});res.end(body)};
 import {page,pageContext} from './layout.js';
 import {readFileSync} from 'node:fs';
 const assets=new Map([['/assets/app.css',['text/css; charset=utf-8',readFileSync(new URL('./app.css',import.meta.url))]],['/assets/app.js',['application/javascript; charset=utf-8',readFileSync(new URL('./app-ui.js',import.meta.url))]]]);
