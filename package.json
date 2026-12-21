@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "start": "node src/app.js",
-    "test": "node --test"
+    "test": "node --test",
+    "backup": "node scripts/backup.mjs backup",
+    "restore": "node scripts/backup.mjs restore",
+    "verify-secrets": "node scripts/backup.mjs verify-secrets"
   },
   "engines": {
     "node": ">=22"

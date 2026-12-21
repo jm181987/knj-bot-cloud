@@ -340,6 +340,7 @@ Los bots externos preexistentes pueden seguir sincronizando su estado con el con
 
 - HTTPS obligatorio para las cookies de sesión y conexiones externas. Las contraseñas de cuentas almacenadas utilizan scrypt; las credenciales de AI Studio y las claves de WhatsApp del runtime local se cifran con AES-256-GCM.
 - Mantener `AI_SETTINGS_KEY` y `MASTER_ENCRYPTION_KEY` estables, diferentes y respaldadas fuera de la base de datos. No rotarlas sin un procedimiento de migración de los datos cifrados.
+- Backup y restore probado de la base y de las sesiones cifradas: ver [docs/backup-restore.md](docs/backup-restore.md) (`scripts/backup.mjs`: `backup`, `restore`, `export-secrets`, `import-secrets`, `verify-secrets`). Las sesiones de WhatsApp viven cifradas en PostgreSQL (`knj_runtime_secrets`): dump sin `MASTER_ENCRYPTION_KEY` no restaura sesiones.
 - Utilizar roles, secretos de runtime, permisos mínimos de base de datos y copias de seguridad de PostgreSQL y volúmenes. Definir retención de conversaciones y auditar los accesos.
 - Solo conectar cuentas de WhatsApp autorizadas. Respetar las condiciones de WhatsApp, del gateway y el consentimiento de los clientes. Baileys no es la API oficial de WhatsApp Business.
 - Los archivos de conversaciones se almacenan temporalmente y su acceso está restringido al bot y contacto autorizados. Revisar la [retención de multimedia](#historial-y-retención-de-multimedia) y respaldar PostgreSQL conforme a la política de protección de datos de la empresa.
