@@ -150,7 +150,7 @@ test('Graph client exchanges code, discovers accounts, subscribes and sends with
  assert.equal(send.opts.headers.Authorization,'Bearer system-token');
  assert.deepEqual(JSON.parse(send.opts.body),{recipient:{id:peer},message:{text:'Hola'}});
  const subscribe=calls.find(c=>c.url.includes('/subscribed_apps'));
- assert.match(subscribe.opts.body,/subscribed_fields=messages%2Cmessaging_postbacks/);
+ assert.equal(new URLSearchParams(subscribe.opts.body).get('subscribed_fields'),'messages,messaging_postbacks,messaging_seen,message_reactions');
 });
 
 test('OAuth connect binds bot+actor in signed state, stores token encrypted, subscribes and enables once',async()=>{
