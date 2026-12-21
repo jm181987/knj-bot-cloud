@@ -23,6 +23,7 @@ import {attachHistory,normalizeMessage} from './history.js';
 import {createStudio} from './studio.js';
 import {createConnectionState,attachConnection,startWhatsAppProvider} from './connection.js';
 import {versionInfo} from './version.js';
+import {serveLegal} from './legal-pages.js';
 const connection=createConnectionState();
 
 const state={database:'starting',bot:'starting',ai:'disabled'};
@@ -56,6 +57,7 @@ const server=createServer(async(req,res)=>{
  try{
   const path=new URL(req.url,'http://localhost').pathname;
   if(req.method==='GET'&&path==='/'){req.url='/login';return void await admin(req,res)}
+  if(serveLegal(req,res,path))return;
   if(['GET','HEAD'].includes(req.method)&&path==='/health'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify({status:'ok',service:'KNJ BOT CLOUD'}))}
   if(['GET','HEAD'].includes(req.method)&&path==='/version'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify(versionInfo()))}
   if(req.method==='GET'&&path==='/ready'){
