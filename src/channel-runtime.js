@@ -256,10 +256,15 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
     throw error('CHANNEL_FORBIDDEN','Webhook no autorizado.');
    let payload;try{payload=JSON.parse(rawBody.toString('utf8'))}catch{throw error('CHANNEL_MESSAGE','Solicitud inválida.')}
    let queued=0,accepted=0;
-   for(const event of instagramEvents(payload)){
+   const events=instagramEvents(payload);
+   // No body/peer/token in logs: only shape and outcome, so a silent
+   // discard (wrong account, paused channel, unparsed payload) is visible.
+   if(!events.length)warn('Instagram webhook ignored','object='+String(payload?.object||'').slice(0,32),'entries='+(Array.isArray(payload?.entry)?payload.entry.length:0));
+   for(const event of events){
     try{
      if(event.type==='echo'){
       const result=await store.receiveEcho({providerId:event.account,peer:event.peer,external:event.external,body:event.body});
+      if(result.status==='inactive')warn('Instagram webhook echo discarded','inactive');
       if(result.status!=='inactive')accepted++;
       continue;
      }
@@ -280,6 +285,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
       external:event.external,body:event.body,inboundAt:event.at?event.at.toISOString():null,
       status:event.attachment?'manual':'queued'});
      if(result.status==='queued')queued++;
+     if(result.status==='inactive'||result.status==='rate')warn('Instagram webhook message discarded',result.status,'bot='+(cfg?String(cfg.bot_id):'none'),'enabled='+(cfg?String(!!cfg.enabled):'none'));
      if(result.status!=='inactive')accepted++;
     }catch(e){
      // One bad event must not make Meta retry the whole batch forever.

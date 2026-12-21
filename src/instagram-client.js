@@ -8,7 +8,7 @@ import {sleep} from './rate-guard.js';
 
 const error=(code,message)=>Object.assign(Error(message),{code});
 export const instagramScopes=['instagram_basic','instagram_manage_messages'];
-export const instagramWebhookFields=['messages','messaging_postbacks','messaging_seen','messaging_reactions'];
+export const instagramWebhookFields=['messages','messaging_postbacks','messaging_seen','message_reactions'];
 export const instagramWindowMs=24*60*60*1000;
 // Meta caps a Direct text at 1000 bytes (not characters).
 export const instagramTextBytes=1000;
