@@ -105,7 +105,7 @@ No publicar directamente los puertos de `bot`, PostgreSQL ni `speech`. Compose n
 
 1. Respaldar PostgreSQL, los volúmenes y las claves de cifrado antes de actualizar.
 2. Redesplegar la rama `main` en Coolify. Las nuevas columnas, tablas e índices se inicializan al arrancar; no es necesario crear manualmente las tablas del chat.
-3. Comprobar `/health`, `/ready`, el estado de los bots y los logs de inicialización. Puede ocurrir una reconexión temporal de WhatsApp.
+3. Comprobar `/health`, `/ready`, `/version` (el commit debe coincidir con el desplegado), el estado de los bots y los logs de inicialización. Puede ocurrir una reconexión temporal de WhatsApp.
 4. Recargar la interfaz (por ejemplo, `Ctrl+F5` en escritorio) o actualizar la PWA instalada si ofrece una actualización.
 5. Probar con un contacto autorizado el envío de texto, cita, reacción, archivo, foto y video, además de la búsqueda y las marcas internas. Confirmar la recepción desde el teléfono.
 
@@ -353,6 +353,7 @@ Los bots externos preexistentes pueden seguir sincronizando su estado con el con
 | --- | --- |
 | `GET /health` | El proceso HTTP responde. No comprueba PostgreSQL ni WhatsApp. |
 | `GET /ready` | Comprueba PostgreSQL; devuelve 200 o 503. No certifica el estado de todo el runtime. |
+| `GET /version` | Commit desplegado (`commit`/`commitShort`), leído de `SOURCE_COMMIT` (variable predefinida de Coolify, mapeada en `compose.yaml` como build arg y variable de runtime; también acepta `GIT_COMMIT`/`GIT_SHA`). Si no hay un SHA válido responde `unknown`: no se inventa. No expone secretos. Si tras desplegar muestra `unknown`, en Coolify hay que asegurarse de que la variable predefinida `SOURCE_COMMIT` esté disponible para el recurso (en algunos casos hay que agregarla en Environment Variables con valor `$SOURCE_COMMIT` o activar «Include Source Commit in Build») y redesplegar. |
 | Estado del bot y QR | Estado de la conexión real de WhatsApp; verificar en el panel del bot. |
 | AI Studio → Probar | Comprueba la configuración de IA; puede generar consumo. |
 | Conversaciones → Cámara | Comprueba permisos del navegador, uso de HTTPS y cámara/micrófono disponibles. La opción de cámara del dispositivo permite intentar una captura alternativa. |
@@ -363,6 +364,7 @@ Desde el contenedor:
 ```bash
 node -e "fetch('http://127.0.0.1:3000/health').then(async r=>console.log(r.status,await r.text()))"
 node -e "fetch('http://127.0.0.1:3000/ready').then(async r=>console.log(r.status,await r.text()))"
+node -e "fetch('http://127.0.0.1:3000/version').then(async r=>console.log(r.status,await r.text()))"
 ```
 
 Si el HTTP funciona dentro del contenedor pero no en el dominio, revisar DNS, asignación al servicio `bot` y proxy HTTPS de Coolify. Si falla `/ready`, revisar hostname, red, permisos y certificados de PostgreSQL. Si falla el QR, verificar estado y logs privados; no borrar credenciales válidas ni el volumen para forzar sincronización.
@@ -372,7 +374,7 @@ Si el HTTP funciona dentro del contenedor pero no en el dominio, revisar DNS, as
 ```bash
 git clone https://github.com/jm181987/knj-bot-cloud.git
 cd knj-bot-cloud
-npm install
+npm ci
 npm test
 ```
 

@@ -7,8 +7,8 @@ RUN set -eu; cd /opt/piper-voices; for f in es_AR-daniela-medium.onnx es_AR-dani
 RUN python3 -m venv /opt/whisper && /opt/whisper/bin/pip install --no-cache-dir faster-whisper==1.2.1
 RUN /opt/whisper/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-small', local_dir='/opt/whisper-model')"
 WORKDIR /app
-COPY package.json ./
-RUN npm install --omit=dev
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 COPY src ./src
 RUN find src -name '*.js' -print0 | xargs -0 -n1 node --check && node --input-type=module -e "await import('./src/db.js'); const b=await import('@whiskeysockets/baileys'); if(typeof (b.makeWASocket||b.default)!=='function'||!b.BufferJSON||!b.initAuthCreds||!b.proto?.Message?.AppStateSyncKeyData?.create) throw Error('Baileys v7 exports unavailable')"
 RUN mkdir -p /app/voice-samples && node --input-type=module -e "const {localSpeech}=await import('./src/speech.js'); const {voices,sampleFor}=await import('./src/voice-picker.js'); const {writeFile}=await import('node:fs/promises'); for(const v of voices.filter(v=>v.model)) await writeFile('/app/voice-samples/'+v.id+'.ogg',await localSpeech(sampleFor(v.id),v.id,{speed:1}))"
@@ -16,6 +16,10 @@ RUN /opt/whisper/bin/python -c "from faster_whisper import WhisperModel; Whisper
 RUN mkdir /app/runtime && chown -R node:node /app
 USER node
 WORKDIR /app/runtime
-ENV NODE_ENV=production PORT=3000
+# Commit desplegado para GET /version. Coolify expone SOURCE_COMMIT como
+# variable predefinida; en Compose se pasa como build arg (ver compose.yaml).
+# Sin valor, /version responde commit "unknown" (no se inventa).
+ARG SOURCE_COMMIT=
+ENV NODE_ENV=production PORT=3000 SOURCE_COMMIT=${SOURCE_COMMIT}
 EXPOSE 3000
 CMD ["node", "/app/src/app.js"]
