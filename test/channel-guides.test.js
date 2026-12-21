@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {channelSettingsView} from '../src/channel-panel.js';
+import {channelSettingsView,channelPanelRequest} from '../src/channel-panel.js';
 
 const config={bot:{id:'17',name:'Bot de prueba'},rows:[],csrf:'csrf-sample',editable:true,telegramReady:true,origin:'https://bots.example.com',portal:true};
 const render=changes=>channelSettingsView({...config,...changes});
@@ -46,12 +46,33 @@ test('guides reflect disabled, paused and connected channel configurations',()=>
  assert.doesNotMatch(guide(restricted,'web'),/data-channel-guide-focus/);
 });
 
-test('instagram connect buttons submit the oauth start form directly',()=>{
+test('instagram connect buttons start oauth via fetch, never a form post blocked by CSP form-action',()=>{
  const html=render({instagramReady:true});
- assert.match(html,/<form method="post" action="\/channels\?bot=17"><input type="hidden" name="csrf" value="csrf-sample"><input type="hidden" name="action" value="instagram-connect"><button type="submit" id="channel-instagram-connect" data-instagram-connect="3">Conectar Instagram<\/button><\/form>/);
+ assert.match(html,/<button type="button" id="channel-instagram-connect" data-instagram-connect="4" data-instagram-url="\/channels\?bot=17" data-instagram-csrf="csrf-sample">Conectar Instagram<\/button>/);
  const modal=guide(html,'ig');
- assert.match(modal,/<form method="post" action="\/channels\?bot=17"><input type="hidden" name="csrf" value="csrf-sample"><input type="hidden" name="action" value="instagram-connect"><button type="submit" data-instagram-connect="3">Conectar Instagram<\/button><\/form>/);
+ assert.match(modal,/<button type="button" data-instagram-connect="4" data-instagram-url="\/channels\?bot=17" data-instagram-csrf="csrf-sample">Conectar Instagram<\/button>/);
+ assert.doesNotMatch(html,/name="action" value="instagram-connect"/);
  assert.doesNotMatch(modal,/data-channel-guide-focus="channel-instagram-connect"/);
+ const ui=readFileSync(new URL('../src/channel-ui.js',import.meta.url),'utf8');
+ assert.match(ui,/querySelectorAll\('\[data-instagram-connect\]'\)/);
+ assert.match(ui,/action:'instagram-connect',ajax:'1'/);
+ assert.match(ui,/location\.assign\(url\.href\)/);
+});
+
+test('instagram connect ajax returns the meta oauth url as json only for an authorized owner',async()=>{
+ const oauth='https://www.facebook.com/dialog/oauth?client_id=1&state=x';
+ async function apply({role='owner',csrf='ok',allowed=true,ajax='1'}={}){
+  let status,headers,body,redirected;
+  const res={writeHead:(s,h)=>{status=s;headers=h},end:v=>body=v};
+  await channelPanelRequest({req:{url:'/channels?bot=7',method:'POST',headers:{}},res,bot:{id:'7'},path:'/channels',role,allowed,actor:'owner',csrf:'ok',readForm:async()=>new URLSearchParams({csrf,action:'instagram-connect',ajax}),runtime:{instagramConnectUrl:()=>'https://www.facebook.com/dialog/oauth?client_id=1&state=x',settings:async()=>[],telegramReady:()=>false},html:(_,s)=>status=s,page:()=>'',redirect:(_,url)=>redirected=url});
+  return {status,headers,body,redirected};
+ }
+ const ok=await apply();
+ assert.equal(ok.status,200);assert.match(ok.headers['Content-Type'],/application\/json/);
+ assert.deepEqual(JSON.parse(ok.body),{url:oauth});assert.equal(ok.redirected,undefined);
+ assert.equal((await apply({csrf:'bad'})).status,403);
+ assert.equal((await apply({role:'agent'})).status,403);
+ assert.equal((await apply({ajax:''})).redirected,oauth);
 });
 
 test('modal controls open, close, restore focus and move to configuration without submitting',()=>{
