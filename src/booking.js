@@ -279,7 +279,7 @@ export function bookingStore(pool){
     const r=d.rows.find(x=>x.id===get('id')&&x.status!=='cancelada'&&x.start>Date.now());
     if(act==='new'&&d.config.enabled){
      const who=get('who'),[kind,peer]=who.split(':');
-     if(!['whatsapp','telegram','webchat'].includes(kind)||!peer||who!==kind+':'+peer||!get('customer')||!/^\+?[0-9 -]{7,22}$/.test(get('phone')))throw Error('contact');
+     if(!['whatsapp','telegram','webchat','instagram'].includes(kind)||!peer||who!==kind+':'+peer||!get('customer')||!/^\+?[0-9 -]{7,22}$/.test(get('phone')))throw Error('contact');
      if(kind!=='whatsapp'&&d.config.clientWhatsApp&&form.has('waConsent')&&!phoneNumber(get('phone')))throw Error('contact');
      const found=kind==='whatsapp'?await q.query('SELECT 1 FROM public.knj_runtime_messages WHERE bot_id=$1 AND contact=$2 LIMIT 1',[id,peer]):await q.query('SELECT 1 FROM public.knj_channel_threads WHERE bot_id=$1 AND kind=$2 AND id=$3',[id,kind,peer]);
      if(!found.rowCount)throw Error('unknown');
@@ -341,7 +341,7 @@ export function agendaView({config:c,rows},bot,csrf,owner,q,error,now=Date.now()
  const select=(name,label,opts,selected)=>'<label>'+label+'<select name="'+name+'" required>'+opts.map(([value,text])=>'<option value="'+esc(value)+'" '+(String(value)===String(selected)?'selected':'')+'>'+esc(text)+'</option>').join('')+'</select></label>';
  const link=(label,href,cls='secondary')=>'<a class="agenda-link '+cls+'" href="'+esc(href)+'">'+esc(label)+'</a>';
  const niceDate=d=>new Intl.DateTimeFormat('es-UY',{weekday:'long',day:'numeric',month:'long',timeZone:'UTC'}).format(new Date(d+'T00:00:00Z'));
- const channel={whatsapp:'WhatsApp',telegram:'Telegram',webchat:'Chat web'};
+ const channel={whatsapp:'WhatsApp',telegram:'Telegram',webchat:'Chat web',instagram:'Instagram'};
  const stateLabel={pendiente:'Por confirmar',confirmada:'Confirmada',cancelada:'Cancelada'};
  const pending=rows.filter(r=>r.status==='pendiente'&&r.start>now);
  const upcoming=rows.filter(r=>r.status==='confirmada'&&r.start>now);

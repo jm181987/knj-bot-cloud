@@ -159,6 +159,7 @@ El archivo `.env.example` contiene la configuración básica; [`compose.yaml`](c
 | `SAAS_PUBLIC_SIGNUP` | Habilita solicitudes públicas desde `/plans` en la central. |
 | `PLAN_TELEGRAM_TOKEN`, `PLAN_TELEGRAM_CHAT_ID` | Bot y chat privado de Telegram para avisos de solicitudes de ampliación y conexión de WhatsApp. |
 | `RUNTIME_TELEGRAM_ALERTS` | Activo por defecto cuando Telegram está configurado; `false` desactiva solo los avisos de conexión de WhatsApp. |
+| `META_APP_ID`, `META_APP_SECRET`, `META_OAUTH_CONFIG_ID`, `META_WEBHOOK_VERIFY_TOKEN`, `META_GRAPH_VERSION` | Instagram Direct (Unified Login): app de Meta, configuración de login con `instagram_basic` + `instagram_manage_messages`, verify token del webhook y versión Graph. Solo en Coolify. Ver `docs/instagram-direct.md`. |
 | `SAAS_CONTROL_URL`, `SAAS_BOT_TOKEN` | Inscripción heredada de bots externos; no son necesarios para bots locales nuevos. |
 | `BOT_PLAN`, `BOT_SUBSCRIPTION_STATUS` | Plan y estado local del despliegue independiente. |
 | `BOT_SUBSCRIPTION_EXPIRES` | Vencimiento local (YYYY-MM-DD). |
@@ -209,15 +210,16 @@ El asistente devuelve un grafo con conexiones y posiciones calculadas; el servid
 
 La generación usa tokens del proveedor y registra su consumo como `flow_design` en costos de IA del bot, sin descontar la cuota mensual de respuestas WhatsApp. Se limita a cinco solicitudes por bot en cinco minutos y dos generaciones simultáneas por proceso. Los propietarios autorizados de bots con suscripción activa pueden usarla, y el operador central también puede preparar bots antes de vincular WhatsApp.
 
-### Canales de comunicación: Telegram y chat web
+### Canales de comunicación: Telegram, Instagram y chat web
 
-En **Canales de comunicación**, selecciona un bot local. Cada tarjeta incluye el botón **Cómo conectar**, que abre una guía paso a paso con requisitos, instrucciones y un acceso directo a la configuración correspondiente. WhatsApp conserva su conexión y bandeja actual; la nueva **Bandeja multicanal** muestra Telegram y chat web, permite filtrar por canal, responder como agente, activar/pausar la atención automática por contacto y ajustar su etapa comercial. Los chats no se combinan entre canales ni entre empresas.
+En **Canales de comunicación**, selecciona un bot local. Cada tarjeta incluye el botón **Cómo conectar**, que abre una guía paso a paso con requisitos, instrucciones y un acceso directo a la configuración correspondiente. WhatsApp conserva su conexión y bandeja actual; la nueva **Bandeja multicanal** muestra Telegram, Instagram y chat web, permite filtrar por canal, responder como agente, activar/pausar la atención automática por contacto y ajustar su etapa comercial. Los chats no se combinan entre canales ni entre empresas.
 
 - **Chat web:** pulsa **Activar chat web** y copia el enlace HTTPS público `/chat-web/<clave>`. El sitio abre un chat directo para el visitante y no requiere iniciar sesión. Cada navegador conserva su sesión privada mediante una cookie HttpOnly; no se comparten conversaciones. Los mensajes y las respuestas humanas/automáticas aparecen mediante actualización periódica.
 - **Telegram:** crea un bot dedicado con [BotFather](https://t.me/BotFather). En Coolify configura `CHANNEL_PUBLIC_BASE_URL=https://tu-dominio-publico` (también se acepta `SAAS_PUBLIC_URL` como alternativa). Debe ser un dominio HTTPS con certificado válido, sin ruta ni puerto personalizado. Conserva el `MASTER_ENCRYPTION_KEY` actual. En **Canales de comunicación → Telegram**, introduce el token de BotFather. El sistema verifica la identidad con `getMe`, cifra el token, registra un webhook autenticado automáticamente y muestra el nombre del bot. Abre su enlace `t.me` para enviar un mensaje privado. No se sustituye un webhook que pertenezca a otra aplicación.
-- Ambos canales funcionan aunque WhatsApp esté detenido. Utilizan el prompt, el conocimiento, las reglas y el flujo visual publicados del mismo bot; las respuestas automáticas consumen la misma cuota mensual y registran el costo de IA por canal. Se aplican controles de suscripción, deduplicación y límites de entrada. El operador puede pausar el canal desde el panel; los mensajes durante la pausa no se incorporan. La conexión Telegram permanece registrada para facilitar su reactivación; reconecta con el mismo bot de Telegram.
-- Los propietarios autorizados configuran canales, los agentes pueden atender conversaciones y los usuarios Consulta solo pueden leer. Las credenciales de Telegram, claves públicas del chat y conversaciones **no se copian** al duplicar bots.
-- Alcance inicial: conversaciones de texto, chats privados de Telegram y chat web mediante enlace directo o widget. No incluye archivos/voz, grupos de Telegram, unificación de identidades del CRM de WhatsApp o gestión de canales desde la API REST. La bandeja incluye acceso a la bandeja WhatsApp existente en lugar de mezclar su historial.
+- **Instagram:** cuenta profesional con «Permitir acceso a mensajes» activado. Con las variables `META_*` cargadas, en **Canales de comunicación → Instagram** el propietario autoriza la cuenta en Meta (Unified Login, sin compartir contraseña); el token se cifra por bot y se suscribe el webhook firmado. Solo se responde dentro de las 24 horas posteriores al mensaje del cliente, sin mensajes en frío; responder desde la app de Instagram pausa la IA de ese hilo. Detalle y trámites de App Review en `docs/instagram-direct.md`.
+- Estos canales funcionan aunque WhatsApp esté detenido. Utilizan el prompt, el conocimiento, las reglas y el flujo visual publicados del mismo bot; las respuestas automáticas consumen la misma cuota mensual y registran el costo de IA por canal. Se aplican controles de suscripción, deduplicación y límites de entrada. El operador puede pausar el canal desde el panel; los mensajes durante la pausa no se incorporan. La conexión Telegram permanece registrada para facilitar su reactivación; reconecta con el mismo bot de Telegram.
+- Los propietarios autorizados configuran canales, los agentes pueden atender conversaciones y los usuarios Consulta solo pueden leer. Las credenciales de Telegram e Instagram, claves públicas del chat y conversaciones **no se copian** al duplicar bots.
+- Alcance inicial: conversaciones de texto, chats privados de Telegram, Direct de Instagram y chat web mediante enlace directo o widget. No incluye archivos/voz (en Instagram quedan visibles para atención humana), grupos de Telegram, unificación de identidades del CRM de WhatsApp o gestión de canales desde la API REST. La bandeja incluye acceso a la bandeja WhatsApp existente en lugar de mezclar su historial.
 
 ### Instalar el widget en un sitio externo
 
@@ -241,8 +243,9 @@ El propietario del bot configura el asistente y gestiona los usuarios. Los agent
 | `/companies`, `/managed-bots` | Registro y administración de empresas y bots. |
 | `/client-accounts` | Cuentas del portal asociadas a bots. |
 | `/runtime-admin`, `/runtime-conversations` | Configuración y consulta de conversaciones de bots locales por el operador. |
-| `/channels?bot=ID`, `/channel-inbox?bot=ID` | Configuración y bandeja de Telegram/chat web por bot. |
+| `/channels?bot=ID`, `/channel-inbox?bot=ID` | Configuración y bandeja de Telegram/Instagram/chat web por bot. |
 | `/chat-web/:clave`, `/channels/telegram/:clave` | Chat público con sesión privada y webhook autenticado de Telegram. |
+| `/channels/instagram/callback`, `/channels/instagram/webhook` | Callback OAuth y webhook firmado de Instagram Direct (Unified Login). |
 | `/visual-flows?bot=ID` | Constructor visual, borrador, publicación, pausa y simulación sin envío. Operador o propietario autorizado del bot local. |
 | `/ai-studio` | IA central: gateway, modelo, prompt maestro y prueba. |
 | `/profitability` | Consumo por modelo, bot y empresa; estimaciones económicas. |
