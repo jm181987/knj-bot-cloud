@@ -77,6 +77,7 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     await db.initTenantNames();
     await db.initTenantMedia();
     await db.initConversationEnhancements();
+    await db.initOutboundQueue();await db.initOutboundQueue();
     // Two or more distinct companies; same external ID/contact in two tenants.
     for (let i = 1; i <= 13; i++) {
       const created = await db.manualActivate({
@@ -155,6 +156,26 @@ test('runtime capacity, recovery, isolation and quotas with PostgreSQL', {
     assert.equal(sockets.length, 13);
     assert.equal(sockets[12].opts.auth.creds.registered, true);
     assert.equal(sockets[12].opts.auth.creds.sequence, active[0].opts.auth.creds.sequence);
+
+    // Persistent outbound queue: idempotent intent, atomic claim,
+    // confirmed rows are never due again, tenants stay isolated.
+    {
+      const intent={key:'integration-key-1',waId:'3EB0'+'C'.repeat(36),
+        contact,body:'cola',historyBody:'cola',source:'api'};
+      const row=await db.outboundEnqueue(ids[0],intent);
+      assert.equal(row.status,'pending');
+      assert.equal((await db.outboundEnqueue(ids[0],intent)).id,row.id,
+        'same idempotency key returns the same row');
+      const claims=await Promise.all([
+        db.outboundClaim(ids[0],row.id),db.outboundClaim(ids[0],row.id)]);
+      assert.equal(claims.filter(Boolean).length,1,'only one claim wins');
+      assert.equal(await db.outboundClaim(ids[1],row.id),null,'tenant isolated');
+      await db.outboundConfirm(ids[0],row.id,row.wa_message_id);
+      assert.equal(await db.outboundClaim(ids[0],row.id),null,
+        'confirmed is never claimable');
+      assert.deepEqual(await db.outboundDue(ids[0]),[],
+        'confirmed is never due');
+    }
 
     // Shared DB, distinct tenants and duplicate delivery protection.
     assert.equal(await db.runtimeMessage(ids[0], contact, 'same-event', 'in', 'company one'), true);
