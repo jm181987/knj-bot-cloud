@@ -18,7 +18,7 @@ Permisos (scopes) nuevos, independientes del resto:
 |---|---|
 | `messages:write` | Enviar mensajes; pausar/activar IA por conversación |
 | `messages:read` | Leer mensaje, conversaciones e historial; estado de IA por conversación |
-| `settings:write` / `settings:read` | Alternativa a messages:* para pausar/consultar IA por conversación; `ai_enabled` global del bot |
+| `settings:write` / `settings:read` | Alternativa a messages:* para pausar/consultar IA por conversación; `ai_enabled` global del bot; sincronizar agenda (citas CRM) |
 | `webhooks:write` | Crear/reemplazar/borrar el webhook de la instancia |
 | `webhooks:read` | Consultar el webhook (nunca devuelve el secreto) |
 
@@ -441,9 +441,11 @@ curl -sS -X PUT "$BASE/instances/456/webhook" \
   `message.reaction` (reacción puesta/retirada, del cliente o propia, con
   `reaction:{emoji,target_message_id,from_me}` y `id` = mensaje destino),
   `message.edited` (texto editado, con el `body` nuevo y `edited:true`) y
-  `message.deleted` (eliminado para todos, `deleted:true`). Es opt-in: un
+  `message.deleted` (eliminado para todos, `deleted:true`) y
+  `appointment.created`/`appointment.updated`/`appointment.cancelled`
+  (cambios de agenda hechos en KNJ, ver «Agenda»). Es opt-in: un
   webhook existente no recibe un evento nuevo hasta agregarlo con PUT —
-  **para paridad completa el CRM debe suscribir los seis**. Los entrantes
+  **para paridad completa el CRM debe suscribir los seis de mensajes**. Los entrantes
   de ubicación/contacto/sticker/nota de voz y las respuestas citadas viajan
   en `message.received`/`message.sent` con su `type` y los campos de la
   tabla de identidad (`location`, `contact_card`, `ptt`,
@@ -609,6 +611,46 @@ function verify(secret,rawBody,header){
 Responde `2xx` rápido y procesa en segundo plano. Los eventos pueden llegar
 fuera de orden o repetidos ante reconexiones: deduplica por `message.id` +
 `event` + `status`.
+
+## Agenda: sincronización de citas (sin doble reserva)
+
+La agenda KNJ y la del CRM se comunican en los dos sentidos sobre la misma
+instancia, para que un horario ocupado en un lado no se ofrezca en el otro.
+
+**KNJ → CRM (webhook).** Suscribe `appointment.created`,
+`appointment.updated` y `appointment.cancelled` en el webhook de la
+instancia. Cada cambio de una cita hecha en KNJ (chat o panel: nueva,
+reprogramada, confirmada, cancelada) se entrega con el mismo sobre y firma
+HMAC que los mensajes, pero con `appointment` en vez de `message`:
+
+```json
+{"event":"appointment.created","instance_id":"456","company_id":"123","appointment":{"id":"…","customer":"María","phone":"+59899123456","service":"Consulta","person":"Ana","start_at":"2027-03-02T12:00:00.000Z","end_at":"2027-03-02T12:30:00.000Z","status":"pendiente","channel":"whatsapp"}}
+```
+
+`status` es `pendiente|confirmada|cancelada`; `channel` es
+`whatsapp|telegram|webchat|instagram`. Guarda idempotente por
+`appointment.id`. Como toda entrega webhook es sin reintentos: si pierdes
+un evento, reconcilia con el GET de abajo.
+
+**CRM → KNJ (API, scopes `settings:read`/`settings:write` existentes).**
+
+- `PUT /instances/{id}/appointments/{external_id}` — upsert idempotente por
+  `external_id` (`[A-Za-z0-9._-]{1,128}`, el id de la cita en el CRM).
+  Body: `{"customer","phone","service","person","start_at","end_at","status"}`
+  con `start_at`/`end_at` ISO 8601 con zona (obligatorios, `end_at`
+  posterior) y `status` `scheduled|cancelled` (defecto `scheduled`); el
+  resto es opcional. La cita se guarda con `source:"crm"`, bloquea la
+  disponibilidad KNJ como una confirmada y **no se reemite por webhook**
+  (sin loops). Si `person` no es un nombre exacto del staff configurado en
+  la agenda KNJ se guarda `"*"` y bloquea a **todos** los profesionales.
+  Sin `service` se nombra `Cita CRM`. Reintentar el mismo PUT actualiza la
+  misma fila, nunca duplica.
+- `DELETE /instances/{id}/appointments/{external_id}` — marca la cita
+  `cancelada` y libera el horario (idempotente si ya estaba cancelada;
+  `404` si el `external_id` no existe).
+- `GET /instances/{id}/appointments` — citas futuras no canceladas
+  (origen KNJ y CRM), ordenadas por `start_at`, para reconciliación. Cada
+  fila trae además `source` (`knj|crm`) y `external_id` (null en las KNJ).
 
 ## Limitaciones reales
 

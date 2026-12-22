@@ -3,6 +3,7 @@ import {enhancementSettings} from './conversation-enhancements.js';
 import {conflict,missing,invalid} from './management-api-validation.js';
 import {messageStatus,phoneToJid,senderIdentityFields,parityFields} from './messaging-webhook.js';
 import {contactIdentityFields} from './identity.js';
+import {defaults as agendaDefaults,appointmentPayload,upsertCrmAppointment,cancelCrmAppointment} from './booking.js';
 
 // Projections intentionally exclude token_hash, ai_secret, runtime_qr and credential tables.
 const companySelect='c.id::text AS id,c.name,c.slug,c.plan,c.status,c.currency,c.fee_cents::text AS fee_cents,c.email';
@@ -68,6 +69,10 @@ const messageResult=(instanceId,r)=>{
   ...senderIdentityFields({direction:r.direction,origin:r.origin,contact_name:r.contact_name||null}),
   status:messageStatus(r.wa_status,r.direction),created_at:r.created_at};
 };
+// Agenda sync projection: the webhook appointment shape plus origin, so a
+// CRM reconciling via GET can tell its own rows (source:'crm', external_id)
+// from KNJ-originated ones (source:'knj', external_id null, id is KNJ's).
+const appointmentResult=r=>({...appointmentPayload(r),source:r.source==='crm'?'crm':'knj',external_id:r.external_id??null});
 const webhookResult=(instanceId,r)=>({instance_id:String(instanceId),url:r?.url??null,events:r?.events??[],enabled:!!r?.enabled,secret_set:!!r?.secret_set});
 // Conversation AI state from chat_modes rows for the phone JID and its LID
 // alias. manual = any active pause; paused_until = null when indefinite.
@@ -91,7 +96,7 @@ async function conversationAiRow(q,id,phone){
   FROM public.knj_managed_bots b WHERE b.id=$1`,[id,pn]);
 }
 export function createManagementStore(pool){
- let webhookTable=null,messagingTables=null;
+ let webhookTable=null,messagingTables=null,agendaTable=null;
  const ensureMessaging=()=>messagingTables??=(async()=>{
   await pool.query("CREATE TABLE IF NOT EXISTS public.knj_runtime_chat_modes(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id),contact text NOT NULL,manual boolean NOT NULL DEFAULT false,PRIMARY KEY(bot_id,contact))");
   await pool.query("ALTER TABLE public.knj_runtime_chat_modes ADD COLUMN IF NOT EXISTS paused_until timestamptz, ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(), ADD COLUMN IF NOT EXISTS updated_by text");
@@ -102,6 +107,7 @@ export function createManagementStore(pool){
   await pool.query("CREATE TABLE IF NOT EXISTS public.knj_tenant_names(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id),contact text NOT NULL,source text NOT NULL,name text NOT NULL,PRIMARY KEY(bot_id,contact,source))");
   await pool.query("CREATE TABLE IF NOT EXISTS public.knj_tenant_contacts(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id),contact text NOT NULL,name text NOT NULL DEFAULT '',stage text NOT NULL DEFAULT 'nuevo',tags text[] NOT NULL DEFAULT '{}',notes text NOT NULL DEFAULT '',PRIMARY KEY(bot_id,contact))");
  })().catch(e=>{messagingTables=null;throw e});
+ const ensureAgenda=()=>agendaTable??=pool.query('CREATE TABLE IF NOT EXISTS public.knj_agenda(bot_id bigint PRIMARY KEY REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,data jsonb NOT NULL)').catch(e=>{agendaTable=null;throw e});
  const ensureWebhooks=()=>webhookTable??=pool.query("CREATE TABLE IF NOT EXISTS public.knj_bot_webhooks (bot_id bigint PRIMARY KEY REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,url text NOT NULL,secret text NOT NULL,events text[] NOT NULL DEFAULT '{}',enabled boolean NOT NULL DEFAULT true,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now())").catch(e=>{webhookTable=null;throw e});
  return {
   async listCompanies(scope,after,limit){return (await pool.query('SELECT '+companySelect+' FROM public.knj_companies c WHERE c.deleted_at IS NULL AND c.id>$1 AND ($2::bigint IS NULL OR c.id=$2) ORDER BY c.id LIMIT $3',[after,scope,limit])).rows.map(companyResult)},
@@ -274,6 +280,44 @@ export function createManagementStore(pool){
       await q.query('DELETE FROM public.knj_bot_webhooks WHERE bot_id=$1',[id]);
       await audit(q,actor,'webhook.delete',auditTarget(b.company_id,id));
       return webhookResult(id,null);
+    });
+  },
+  // CRM -> KNJ agenda sync. Same knj_agenda row the booking flow locks
+  // (SELECT ... FOR UPDATE), so a CRM upsert and a chat booking serialize
+  // and availability always sees both. Company scope is enforced by the
+  // bot lookup (another company's instance is the generic 404).
+  async listAppointments(id,scope){
+    const b=await bot(pool,id,scope);if(!b?.local_runtime)throw missing();
+    await ensureAgenda();
+    const r=await row(pool,'SELECT data FROM public.knj_agenda WHERE bot_id=$1',[id]);
+    const nowMs=Date.now();
+    return (r?.data?.rows||[]).filter(x=>x.status!=='cancelada'&&x.start>nowMs)
+      .sort((a,b)=>a.start-b.start).map(appointmentResult);
+  },
+  async putAppointment(id,scope,externalId,fields,actor){
+    await ensureAgenda();
+    return transaction(pool,async q=>{
+      const b=await bot(q,id,scope,true);if(!b?.local_runtime)throw missing();
+      await q.query('INSERT INTO public.knj_agenda(bot_id,data) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,{config:agendaDefaults,rows:[],sessions:{}}]);
+      const d=(await q.query('SELECT data FROM public.knj_agenda WHERE bot_id=$1 FOR UPDATE',[id])).rows[0].data;
+      d.config={...agendaDefaults,...d.config};d.rows??=[];d.sessions??={};
+      const saved=upsertCrmAppointment(d,externalId,fields);
+      await q.query('UPDATE public.knj_agenda SET data=$2 WHERE bot_id=$1',[id,d]);
+      await audit(q,actor,'appointment.upsert',auditTarget(b.company_id,id,fieldList(fields)));
+      return appointmentResult(saved);
+    });
+  },
+  async deleteAppointment(id,scope,externalId,actor){
+    await ensureAgenda();
+    return transaction(pool,async q=>{
+      const b=await bot(q,id,scope,true);if(!b?.local_runtime)throw missing();
+      await q.query('INSERT INTO public.knj_agenda(bot_id,data) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,{config:agendaDefaults,rows:[],sessions:{}}]);
+      const d=(await q.query('SELECT data FROM public.knj_agenda WHERE bot_id=$1 FOR UPDATE',[id])).rows[0].data;
+      const saved=cancelCrmAppointment(d,externalId);
+      if(!saved)throw missing();
+      await q.query('UPDATE public.knj_agenda SET data=$2 WHERE bot_id=$1',[id,d]);
+      await audit(q,actor,'appointment.delete',auditTarget(b.company_id,id));
+      return appointmentResult(saved);
     });
   },
   // Internal only (webhook dispatch): includes the secret, never expose via API.

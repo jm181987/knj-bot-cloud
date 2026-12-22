@@ -345,7 +345,7 @@ test('conversation AI pause/resume: scopes, isolation, validation, pause_ai send
 });
 
 test('identity resolution: LID to phone, names, ai fields units',()=>{
- assert.deepEqual(webhookEvents,['message.received','message.sent','message.status','message.reaction','message.edited','message.deleted']);
+ assert.deepEqual(webhookEvents,['message.received','message.sent','message.status','message.reaction','message.edited','message.deleted','appointment.created','appointment.updated','appointment.cancelled']);
  const byAlt=messageIdentity({remoteJid:'123456@lid',remoteJidAlt:'59894920949@s.whatsapp.net'});
  assert.equal(byAlt.phone,'59894920949');assert.equal(byAlt.lid,'123456@lid');assert.equal(byAlt.contact,'123456@lid');
  assert.equal(messageIdentity({remoteJid:'123456@lid',senderPn:'59894920949'}).phone,'59894920949');

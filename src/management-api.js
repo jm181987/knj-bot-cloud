@@ -1,7 +1,7 @@
 import {createHash,timingSafeEqual,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {hashPassword} from './access.js';
-import {ManagementError,invalid,missing,conflict,identifier,object,companyFields,botFields,settingsFields,accountFields,email} from './management-api-validation.js';
+import {ManagementError,invalid,missing,conflict,identifier,object,companyFields,botFields,settingsFields,accountFields,email,crmAppointmentFields,crmAppointmentExternalId} from './management-api-validation.js';
 import {messageFields,messageActionFields,webhookFields,baileysPayload,normalizePhone,phoneToJid,conversationAiFields,conversationAiResumeFields,senderIdentityFields} from './messaging-webhook.js';
 import {safeAttachmentName,inlineAttachmentMime,attachmentRange} from './chat-attachments.js';
 
@@ -251,7 +251,8 @@ export function managementRoute(path){
   if(/^\/(companies|bots|instances)\/\d{1,18}$/.test(tail))return '/'+tail.split('/')[1]+'/{id}';
   if(/^\/bots\/\d{1,18}\/(settings|accounts)$/.test(tail))return '/bots/{id}/'+tail.split('/')[3];
   if(/^\/bots\/\d{1,18}\/accounts\/[^/]+$/.test(tail))return '/bots/{id}/accounts/{email}';
-  if(/^\/instances\/\d{1,18}\/(actions|qr|messages|conversations|webhook)$/.test(tail))return '/instances/{id}/'+tail.split('/')[3];
+  if(/^\/instances\/\d{1,18}\/(actions|qr|messages|conversations|webhook|appointments)$/.test(tail))return '/instances/{id}/'+tail.split('/')[3];
+  if(/^\/instances\/\d{1,18}\/appointments\/[^/]+$/.test(tail))return '/instances/{id}/appointments/{external_id}';
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+\/actions$/.test(tail))return '/instances/{id}/messages/{message_id}/actions';
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+$/.test(tail))return '/instances/{id}/messages/{message_id}';
   if(/^\/instances\/\d{1,18}\/conversations\/[^/]+\/messages$/.test(tail))return '/instances/{id}/conversations/{phone}/messages';
@@ -664,6 +665,30 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         const fields=conversationAiResumeFields(raw);
         const data=await store.setConversationAi(id,scope,phone,fields,actor);
         return result(200,await withPendingReply(id,phone,fields,data));
+      }
+      if(resource==='instances'&&sub==='appointments'&&parts.length===3){
+        // Reconciliation read for the CRM: future, non-cancelled agenda
+        // rows (KNJ- and CRM-originated) so a lost webhook cannot leave a
+        // double booking. Existing settings scopes; no new scope to issue.
+        method(req,res,['GET']);query(url);requireScope(key,'settings:read');
+        await limitBotDestination(id);
+        if(typeof store.listAppointments!=='function')throw unavailable();
+        return result(200,await store.listAppointments(id,scope));
+      }
+      if(resource==='instances'&&sub==='appointments'&&parts.length===4){
+        // CRM -> KNJ upsert/delete, idempotent by external_id: the row is
+        // stored with source:'crm' (never echoed back by webhook) and
+        // blocks KNJ availability like any confirmed appointment.
+        method(req,res,['PUT','DELETE']);query(url);requireScope(key,'settings:write');
+        const externalId=crmAppointmentExternalId(decodePart(extra));
+        await limitBotDestination(id);
+        if(req.method==='DELETE'){
+          if(typeof store.deleteAppointment!=='function')throw unavailable();
+          return result(200,await store.deleteAppointment(id,scope,externalId,actor));
+        }
+        const fields=crmAppointmentFields(await readJson(req));
+        if(typeof store.putAppointment!=='function')throw unavailable();
+        return result(200,await store.putAppointment(id,scope,externalId,fields,actor));
       }
       if(resource==='instances'&&sub==='webhook'&&parts.length===3){
         method(req,res,['GET','PUT','DELETE']);
