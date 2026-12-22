@@ -28,6 +28,7 @@ export function queueChange(r,change,notify=false){
 export function collectAlerts(d,now,summary){
  const c=d.config,staff=staffNumbers(c),jobs=[];
  for(const r of d.rows){
+  if(r.source==='crm')continue; // CRM-originated: the CRM owns its notices
   if(r.start<=now)continue;
   const elapsed=elapsedWindows(r.start,now);
   const h=elapsed.at(-1),due=h&&enabled(c,h)&&!r.sent?.includes(h);

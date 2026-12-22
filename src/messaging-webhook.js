@@ -11,7 +11,10 @@ import {buildVcard,parseVcard} from './wa-content.js';
 // message.reaction/edited/deleted are opt-in like message.sent: a webhook
 // created before they existed does not receive them until the CRM adds
 // them with PUT (history GETs always carry the reconciled state).
-export const webhookEvents=Object.freeze(['message.received','message.sent','message.status','message.reaction','message.edited','message.deleted']);
+// appointment.created/updated/cancelled are likewise opt-in: agenda changes
+// made in KNJ (chat/panel) are pushed to the CRM so it cannot double-book;
+// CRM-originated appointments (source:'crm') are never emitted back.
+export const webhookEvents=Object.freeze(['message.received','message.sent','message.status','message.reaction','message.edited','message.deleted','appointment.created','appointment.updated','appointment.cancelled']);
 export const messageTypes=Object.freeze(['text','image','document','audio','video','sticker','location','contact','reaction']);
 
 // wa_status (Baileys WAMessageStatus) -> API status. null depends on direction.
@@ -418,9 +421,13 @@ export const signWebhook=(secret,rawBody)=>'sha256='+createHmac('sha256',secret)
 
 // One delivery attempt. Never follows redirects (a 3xx is a failure), so a
 // public URL cannot bounce the payload to a private host.
-export async function deliverWebhook({config,event,instance_id,company_id,message,fetchImpl=globalThis.fetch,timeoutMs=10000}){
+export async function deliverWebhook({config,event,instance_id,company_id,message,appointment,fetchImpl=globalThis.fetch,timeoutMs=10000}){
   if(!config?.enabled||!config.url||!config.secret||!config.events?.includes(event))return false;
-  const rawBody=JSON.stringify({event,instance_id:String(instance_id),company_id:company_id==null?null:String(company_id),message:normalizeWebhookMessage(event,message)});
+  // Appointment events carry {appointment} instead of {message}; the
+  // envelope (event/instance_id/company_id) and HMAC signing are identical.
+  const rawBody=JSON.stringify(appointment!=null
+    ?{event,instance_id:String(instance_id),company_id:company_id==null?null:String(company_id),appointment}
+    :{event,instance_id:String(instance_id),company_id:company_id==null?null:String(company_id),message:normalizeWebhookMessage(event,message)});
   const response=await fetchImpl(config.url,{
     method:'POST',
     redirect:'manual',
@@ -490,12 +497,12 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
     return promise;
   };
   async function run(job){
-    const {instanceId,event,message,statusKey,rank}=job;
+    const {instanceId,event,message,appointment,statusKey,rank}=job;
     try{
       const config=await configFor(instanceId);
       if(!config?.enabled||!config.events?.includes(event)){count(event,'skipped');return false}
       let full=message;
-      if(getMessage&&message?.body===undefined){
+      if(!appointment&&getMessage&&message?.body===undefined){
         const stored=await getMessage(instanceId,message.id).catch(()=>null);
         // Stored row enriches body/name/phone/origin; the event wins,
         // except nulls (e.g. unresolved LID) never erase known values, and
@@ -505,7 +512,7 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
           if(eventFields.origin==='unknown'&&stored.origin&&stored.origin!=='unknown'){delete eventFields.origin;delete eventFields.sender_type;delete eventFields.sender_name}
           full={...stored,...eventFields}}
       }
-      const delivered=await deliverWebhook({config,event,instance_id:instanceId,company_id:config.company_id,message:full,fetchImpl,timeoutMs});
+      const delivered=await deliverWebhook({config,event,instance_id:instanceId,company_id:config.company_id,message:full,appointment,fetchImpl,timeoutMs});
       if(delivered)cooldowns.delete(String(instanceId));
       count(event,delivered?'delivered':'skipped');
       return delivered;
@@ -547,7 +554,7 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
   };
   return {
     stats,
-    dispatch(instanceId,event,message){
+    dispatch(instanceId,event,message,appointment){
       let statusKey=null,rank=null;
       if(event==='message.status'&&message?.id&&Object.hasOwn(statusRank,message.status)){
         rank=statusRank[message.status];
@@ -558,7 +565,7 @@ export function createWebhookDispatcher({getConfig,getMessage,fetchImpl,timeoutM
         if(statusSeen.size>5000)for(const [k,v] of statusSeen){if(now()-v.at>600000||statusSeen.size>5000)statusSeen.delete(k);else break}
       }
       return new Promise(resolve=>{
-        const job={instanceId,event,message,statusKey,rank,resolve};
+        const job={instanceId,event,message,appointment,statusKey,rank,resolve};
         const instanceQueued=queuedByInstance.get(String(instanceId))||0;
         const instanceFull=instanceQueued>=maxQueuePerInstance;
         const globalFull=queue.length>=maxQueue;

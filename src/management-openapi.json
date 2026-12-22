@@ -2563,7 +2563,180 @@
           }
         }
       }
-    }
+    },
+      "/instances/{id}/appointments": {
+        "get": {
+          "summary": "Listar citas futuras para reconciliación",
+          "description": "Permiso: settings:read. Filas futuras no canceladas (origen KNJ y CRM), ordenadas por start_at.",
+          "parameters": [
+            {
+              "name": "id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,17}$"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Correcto",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "data": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/Appointment"
+                        }
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "data"
+                    ]
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error. 400/401/403/404/405/429/503 según el caso.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/instances/{id}/appointments/{external_id}": {
+        "put": {
+          "summary": "Crear o actualizar cita del CRM (idempotente por external_id)",
+          "description": "Permiso: settings:write. Se guarda con source:'crm' y bloquea la disponibilidad KNJ; no se reemite por webhook.",
+          "parameters": [
+            {
+              "name": "id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,17}$"
+              }
+            },
+            {
+              "name": "external_id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,128}$"
+              }
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppointmentPut"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Correcto",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "data": {
+                        "$ref": "#/components/schemas/Appointment"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "data"
+                    ]
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error. 400/401/403/404/405/429/503 según el caso.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "delete": {
+          "summary": "Cancelar cita del CRM",
+          "description": "Permiso: settings:write. Marca cancelada (idempotente si ya estaba cancelada); 404 si external_id no existe.",
+          "parameters": [
+            {
+              "name": "id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,17}$"
+              }
+            },
+            {
+              "name": "external_id",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,128}$"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "Correcto",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "data": {
+                        "$ref": "#/components/schemas/Appointment"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "data"
+                    ]
+                  }
+                }
+              }
+            },
+            "default": {
+              "description": "Error. 400/401/403/404/405/429/503 según el caso.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
   },
   "components": {
     "securitySchemes": {
@@ -4308,11 +4481,14 @@
                 "message.status",
                 "message.reaction",
                 "message.edited",
-                "message.deleted"
+                "message.deleted",
+                "appointment.created",
+                "appointment.updated",
+                "appointment.cancelled"
               ]
             },
             "uniqueItems": true,
-            "description": "message.received=entrante, message.sent=saliente bot/humano (ver origin), message.status=acuses."
+            "description": "message.received=entrante, message.sent=saliente bot/humano (ver origin), message.status=acuses. appointment.created/updated/cancelled=cambios de agenda hechos en KNJ (payload {event,instance_id,company_id,appointment:{id,customer,phone,service,person,start_at,end_at,status,channel}}); las citas originadas en el CRM no se reemiten."
           },
           "enabled": {
             "type": "boolean",
@@ -4350,7 +4526,10 @@
                 "message.status",
                 "message.reaction",
                 "message.edited",
-                "message.deleted"
+                "message.deleted",
+                "appointment.created",
+                "appointment.updated",
+                "appointment.cancelled"
               ]
             }
           },
@@ -4381,7 +4560,150 @@
             "description": "Solo con ai_enabled:true; por defecto true atiende el mensaje pendiente, false solo cambia el flag."
           }
         }
-      }
+      },
+        "Appointment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "customer",
+            "phone",
+            "service",
+            "person",
+            "start_at",
+            "end_at",
+            "status",
+            "channel",
+            "source",
+            "external_id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Id KNJ; en filas CRM es 'crm:'+external_id."
+            },
+            "customer": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "service": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "person": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Profesional configurado, o '*' si la cita CRM no calza con el staff (bloquea a todos)."
+            },
+            "start_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "end_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "pendiente",
+                "confirmada",
+                "cancelada"
+              ]
+            },
+            "channel": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "whatsapp|telegram|webchat|instagram|crm"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "knj",
+                "crm"
+              ]
+            },
+            "external_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "AppointmentPut": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start_at",
+            "end_at"
+          ],
+          "properties": {
+            "customer": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "phone": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "service": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "person": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Nombre exacto del staff configurado; si no calza se guarda '*' y bloquea a todos."
+            },
+            "start_at": {
+              "type": "string",
+              "format": "date-time",
+              "description": "ISO 8601 con zona (Z u offset)."
+            },
+            "end_at": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Posterior a start_at (máx. 31 días)."
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "scheduled",
+                "cancelled"
+              ],
+              "default": "scheduled"
+            }
+          }
+        }
     }
   }
 }

@@ -32,10 +32,64 @@ export function available(c,rows,date,index,person,now,except){
   if(c.pause&&time(i)<to&&time(i+duration)>from)continue;
   const start=instant(c,date,time(i)),end=start+duration*60000;
   if(start<=now||local(c,start)!==date+' '+time(i)||local(c,end)!==date+' '+time(i+duration))continue;
-  if(rows.filter(r=>r.id!==except&&r.status!=='cancelada'&&r.person===person&&r.start<end&&r.end>start).length<c.capacity)
+  if(rows.filter(r=>r.id!==except&&r.status!=='cancelada'&&(r.person===person||r.person==='*')&&r.start<end&&r.end>start).length<c.capacity)
    slots.push({start,end,name,price,person,when:date+' '+time(i)});
  }
  return slots;
+}
+// Agenda <-> CRM sync (appointment.* webhooks out, CRM appointments in).
+// Rows written by the CRM carry source:'crm' and are never emitted back,
+// so a CRM-originated change cannot loop. A CRM row whose person is not
+// configured staff gets person:'*', which available() treats as blocking
+// every professional (no double booking against an unassigned CRM slot).
+export function appointmentPayload(r){
+ const iso=ms=>Number.isFinite(ms)?new Date(ms).toISOString():null;
+ return {id:r.id,customer:r.customer||null,phone:r.phone||null,service:r.name||null,
+  person:r.person||null,start_at:iso(r.start),end_at:iso(r.end),status:r.status,
+  channel:typeof r.who==='string'&&r.who.includes(':')?r.who.split(':')[0]:null};
+}
+const appointmentDiffFields=['start','end','status','person','customer','name','phone'];
+export function appointmentEvents(before=[],after=[]){
+ const previous=new Map((before||[]).filter(r=>r?.id).map(r=>[r.id,r]));
+ const current=new Set((after||[]).filter(r=>r?.id).map(r=>r.id));
+ const events=[];
+ for(const r of after||[]){
+  if(!r?.id||r.source==='crm')continue;
+  const old=previous.get(r.id);
+  if(!old){
+   events.push({event:r.status==='cancelada'?'appointment.cancelled':'appointment.created',appointment:appointmentPayload(r)});
+  }else if(old.source!=='crm'&&appointmentDiffFields.some(k=>old[k]!==r[k])){
+   events.push({event:r.status==='cancelada'&&old.status!=='cancelada'?'appointment.cancelled':'appointment.updated',appointment:appointmentPayload(r)});
+  }
+ }
+ // Rows are not deleted today; if one ever disappears, the CRM hears a
+ // cancellation instead of keeping a phantom booking.
+ for(const old of previous.values())
+  if(!current.has(old.id)&&old.source!=='crm'&&old.status!=='cancelada')
+   events.push({event:'appointment.cancelled',appointment:appointmentPayload({...old,status:'cancelada'})});
+ return events;
+}
+export function upsertCrmAppointment(data,externalId,fields){
+ data.rows??=[];
+ const cfg={...defaults,...(data.config||{})};
+ if(!Intl.supportedValuesOf('timeZone').concat('UTC').includes(cfg.zone))cfg.zone=defaults.zone;
+ const id='crm:'+externalId;
+ let row=data.rows.find(r=>r.id===id||(r.source==='crm'&&r.external_id===externalId));
+ if(!row){row={id};data.rows.push(row)}
+ Object.assign(row,{id,who:id,source:'crm',external_id:externalId,
+  customer:fields.customer||'',phone:fields.phone||'',name:fields.service||'Cita CRM',
+  person:list(cfg.staff||defaults.staff).includes(fields.person)?fields.person:'*',
+  start:fields.start,end:fields.end,when:local(cfg,fields.start),
+  status:fields.status==='cancelada'?'cancelada':'confirmada',price:row.price??'0',notify:false});
+ // CRM rows never trigger booking alerts/reminders (collectAlerts also skips them).
+ delete row.change;delete row.retry;delete row.replaces;delete row.waConsent;delete row.failed;delete row.sent;
+ return row;
+}
+export function cancelCrmAppointment(data,externalId){
+ const row=(data.rows||[]).find(r=>r.id==='crm:'+externalId||(r.source==='crm'&&r.external_id===externalId));
+ if(!row)return null;
+ row.status='cancelada';row.notify=false;delete row.change;delete row.retry;
+ return row;
 }
 const menu=items=>items.map((v,i)=>(i+1)+'. '+v).join('\n');
 const summary=r=>r.name+' · '+r.person+' · '+r.when+' · $'+r.price;
@@ -238,7 +292,8 @@ function retire(old,person){
  if(old.person!==person)old.change='reassigned';
 }
 
-export function bookingStore(pool){
+export function bookingStore(pool,options={}){
+ let onAppointment=typeof options==='function'?options:options?.onAppointment;
  async function locked(id,fn,create=false){
   const q=await pool.connect();
   try{
@@ -246,19 +301,28 @@ export function bookingStore(pool){
    if(create)await q.query("INSERT INTO public.knj_agenda(bot_id,data) VALUES($1,$2) ON CONFLICT DO NOTHING",[id,{config:defaults,rows:[],sessions:{}}]);
    const d=(await q.query('SELECT data FROM public.knj_agenda WHERE bot_id=$1 FOR UPDATE',[id])).rows[0]?.data;
    if(!d){await q.query('COMMIT');return null}
-   const before=JSON.stringify(d),count=d.rows.length;
+   const before=JSON.stringify(d),count=d.rows.length,beforeRows=onAppointment?JSON.parse(JSON.stringify(d.rows||[])):[];
    for(const [key,s] of Object.entries(d.sessions))if(s.until<Date.now())delete d.sessions[key];
    const result=await fn(d,q);
-   if(before!==JSON.stringify(d)){
+   const changed=before!==JSON.stringify(d);
+   if(changed){
     for(const r of d.rows.slice(count)){
      if(d.config.crm&&r.who.startsWith('whatsapp:'))await q.query("INSERT INTO public.knj_tenant_contacts(bot_id,contact,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",[id,r.who.slice(9),r.customer]);
     }
     await q.query('UPDATE public.knj_agenda SET data=$2 WHERE bot_id=$1',[id,d]);
    }
-   await q.query('COMMIT');return result;
+   const events=onAppointment&&changed?appointmentEvents(beforeRows,d.rows||[]):[];
+   await q.query('COMMIT');
+   // Emit only after the commit, fire-and-forget: a slow CRM webhook must
+   // never block or fail the booking that produced the event.
+   for(const {event,appointment} of events){
+    try{const sent=onAppointment(id,event,appointment);if(sent?.catch)sent.catch(()=>{})}catch{}
+   }
+   return result;
   }catch(e){await q.query('ROLLBACK');throw e}finally{q.release()}
  }
  return {
+  setOnAppointment(fn){onAppointment=typeof fn==='function'?fn:null},
   async initAgenda(){await pool.query('CREATE TABLE IF NOT EXISTS public.knj_agenda(bot_id bigint PRIMARY KEY REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,data jsonb NOT NULL)')},
   async bookingReply(id,who,body){
    const answer=await locked(id,d=>converse(d,who,body))??(bookingIntent(body)?unavailable:null);

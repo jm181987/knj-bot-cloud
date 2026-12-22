@@ -79,3 +79,36 @@ export function accountFields(v,{create=false}={}){
   if(Object.hasOwn(v,'enabled'))out.enabled=bool(v.enabled,'enabled');
   return out;
 }
+
+// CRM -> KNJ agenda sync: PUT /instances/{id}/appointments/{external_id}
+// body {customer,phone,service,person,start_at,end_at,status}. Only
+// start_at/end_at are required (ISO 8601 with offset, so the instant is
+// unambiguous); status defaults to scheduled. Returns normalized fields
+// with epoch-ms start/end and the KNJ agenda status vocabulary.
+export function crmAppointmentExternalId(value){
+  if(typeof value!=='string'||!/^[A-Za-z0-9._-]{1,128}$/.test(value))throw invalid('Identificador externo de cita inválido.');
+  return value;
+}
+export function crmAppointmentFields(v){
+  object(v,['customer','phone','service','person','start_at','end_at','status']);
+  const text=(key,max)=>{
+    if(!Object.hasOwn(v,key)||v[key]===null||v[key]===undefined)return null;
+    if(typeof v[key]!=='string'||v[key].length>max||/[\u0000-\u001f\u007f]/.test(v[key]))
+      throw invalid('Campo inválido: '+key+'.');
+    return v[key].trim()||null;
+  };
+  const instant=key=>{
+    const value=v[key];
+    if(typeof value!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:?\d\d)$/.test(value)||!Number.isFinite(Date.parse(value)))
+      throw invalid('Campo inválido: '+key+' (ISO 8601 con zona, ej. 2027-03-02T12:00:00Z).');
+    return Date.parse(value);
+  };
+  const phone=text('phone',32);
+  if(phone&&!/^\+?[0-9][0-9 ()-]{5,30}$/.test(phone))throw invalid('Campo inválido: phone.');
+  const start=instant('start_at'),end=instant('end_at');
+  if(end<=start||end-start>31*86400000)throw invalid('end_at debe ser posterior a start_at (máx. 31 días).');
+  const status=v.status===undefined||v.status===null?'scheduled':v.status;
+  if(!['scheduled','cancelled'].includes(status))throw invalid('Campo inválido: status (scheduled|cancelled).');
+  return {customer:text('customer',120),phone,service:text('service',120),person:text('person',80),
+    start,end,status:status==='cancelled'?'cancelada':'confirmada'};
+}
