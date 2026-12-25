@@ -22,7 +22,7 @@ export async function tenantTextReply({db,id,cfg,body,history=[],studio,kind='te
   // Aviso al dueño: si se cumple la regla de interesado (regla automática
   // con esa palabra clave, marcador en el mensaje o en la respuesta), se
   // marca para avisar y el marcador nunca llega al cliente.
-  const withAlert=(result,ruleKeyword=null)=>{const rule=interestedRuleMet({settings:cfg.conversation_settings,body,answer:result.answer,ruleKeyword});return rule?{...result,answer:stripInterestedMarker(result.answer,cfg.conversation_settings)||result.answer,alert:{rule}}:result};
+  const withAlert=(result,ruleKeyword=null)=>{const rule=interestedRuleMet({settings:cfg.conversation_settings,body,answer:result.answer,ruleKeyword});const answer=stripInterestedMarker(result.answer,cfg.conversation_settings)||'Gracias por tu mensaje.';return rule?{...result,answer,alert:{rule}}:{...result,answer}};
   if(cfg.visual_flow){const stage=contact&&cfg.visual_flow.nodes.some(n=>n.type==='condition'&&n.mode==='stage')?await db.visualFlowContactStage(id,contact):'nuevo';const flow=evaluateFlow(cfg.visual_flow,{body,stage});if(flow.answer){if(!await db.runtimeReserve(id))return {status:'quota'};return withAlert({status:'generated',source:'flow',...routed(flow.answer)})}}
   const ruleEntry=matchRuleEntry(await db.tenantRules(id),body);const rule=ruleEntry?.answer||null;
   if(!rule&&(!studio?.view().enabled||!studio.view().hasKey))return {status:'gateway_disabled'};
