@@ -4,10 +4,14 @@
 // «sin datos». Nunca guarda la clave: solo código, modelo y origen.
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const AI_STATUS_STALE_MS=24*60*60*1000;
-let lastSuccess=null,lastError=null;
-export function recordAiResult({ok,code=null,model='',gateway='',at=Date.now()}={}){
- const entry={at,code:ok?null:String(code||'AI_ERROR').slice(0,64),model:String(model||'').slice(0,200),gateway:String(gateway||'').slice(0,200)};
+let lastSuccess=null,lastError=null,listener=null;
+// Oyente opcional (alerta Telegram de fallo de IA): recibe cada resultado
+// real. Nunca puede romper el flujo del bot: errores se tragan acá.
+export function setAiResultListener(fn){listener=typeof fn==='function'?fn:null}
+export function recordAiResult({ok,code=null,model='',gateway='',bot=null,at=Date.now()}={}){
+ const entry={at,ok:!!ok,code:ok?null:String(code||'AI_ERROR').slice(0,64),model:String(model||'').slice(0,200),gateway:String(gateway||'').slice(0,200),bot:bot==null?null:String(bot).slice(0,64)};
  if(ok)lastSuccess=entry;else lastError=entry;
+ try{listener?.(entry)}catch{}
  return entry;
 }
 export function resetAiStatus(){lastSuccess=null;lastError=null}
