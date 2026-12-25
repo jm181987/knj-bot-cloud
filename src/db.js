@@ -1,6 +1,7 @@
 import {bookingStore} from './booking.js';
 import {createChannelStore} from './channel-store.js';
 import {createOutboundQueueStore} from './outbound-queue.js';
+import {createScheduledStore} from './scheduled-messages.js';
 import {normalizeFlow} from './visual-flow.js';
 import {duplicateManagedBot} from './bot-duplication.js';
 import {createManagementKeyStore} from './management-key-store.js';
@@ -51,7 +52,7 @@ export function createDatabase(url=process.env.DATABASE_URL){
   const pool=new Pool({connectionString:parsed.toString(),ssl:{rejectUnauthorized:mode==='verify-full',...(ca?{ca}:{})},max:databasePoolMax(),connectionTimeoutMillis:5000,idleTimeoutMillis:30000,statement_timeout:10000});
   pool.on('error',()=>console.error('Database idle connection error'));
   return {
-    ...bookingStore(pool),...createOutboundQueueStore(pool),channels:createChannelStore(pool),
+    ...bookingStore(pool),...createOutboundQueueStore(pool),...createScheduledStore(pool),channels:createChannelStore(pool),
     management:createManagementStore(pool),
     managementKeys:createManagementKeyStore(pool),
     async init(){
