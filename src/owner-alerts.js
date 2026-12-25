@@ -54,10 +54,28 @@ export function interestedRuleMet({settings,body='',answer='',ruleKeyword=null}=
 // Quita el marcador de la respuesta al cliente sin dejar huecos raros.
 export function stripInterestedMarker(text,settings){
  const cfg=ownerAlertConfig(settings);
- const rule=cfg?.rule||DEFAULT_INTERESTED_RULE;
- return String(text||'')
-  .replace(new RegExp('(^|[^A-Z0-9_])'+rule.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![A-Z0-9_])','gi'),'$1')
-  .replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+ // Siempre quitar el marcador (configurado y el de defecto), aunque el
+ // aviso esté desactivado: nunca debe llegar al cliente.
+ let out=String(text||'');
+ for(const rule of [...new Set([cfg?.rule,DEFAULT_INTERESTED_RULE].filter(Boolean))])
+  out=out.replace(new RegExp('(^|[^A-Z0-9_])'+rule.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![A-Z0-9_])','gi'),'$1');
+ return out.replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+}
+
+// Instrucción lista para pegar en el prompt del bot (no se aplica sola).
+export function ownerAlertPromptSnippet(rule=DEFAULT_INTERESTED_RULE){
+ const r=/^[A-Z0-9_]{3,60}$/.test(String(rule||'').trim().toUpperCase())?String(rule).trim().toUpperCase():DEFAULT_INTERESTED_RULE;
+ return 'AVISO INTERNO AL DUEÑO: cuando el cliente muestre interés concreto de compra (pide precio para avanzar, quiere contratar/comprar, pide que lo contacten o deja sus datos para cerrar), agregá al final de tu respuesta, en una línea aparte, exactamente este marcador: '+r+'. No lo menciones, no lo expliques y no lo uses en saludos ni consultas generales. El sistema lo quita antes de enviar tu respuesta y avisa al dueño por WhatsApp.';
+}
+
+// Texto del aviso de prueba con la plantilla configurada.
+export function ownerAlertTestText(settings,botName=''){
+ const cfg=ownerAlertConfig(settings);
+ if(!cfg?.phone)return '';
+ return renderOwnerAlert(cfg.template,{bot:botName,nombre:'Prueba del panel',
+  telefono:'+'+cfg.phone,regla:cfg.rule,
+  mensaje:'✅ Aviso de prueba: así te llegará el aviso cuando un cliente se marque interesado.',
+  enlace:'https://bots.knjpro.site/scheduled-messages'});
 }
 
 // El dueño no es un cliente: si responde al aviso, la IA no debe
@@ -81,7 +99,7 @@ export function renderOwnerAlert(template,{bot='',nombre='',telefono='',regla=''
 // null si ya se avisó); send() manda por WhatsApp; record() guarda el
 // resultado. Un fallo queda registrado con motivo y no bloquea el
 // próximo aviso tras el enfriamiento de reintento corto del claim.
-export async function sendOwnerAlert({settings,contact,contactName='',botName='',message='',link='',claim,send,record}){
+export async function sendOwnerAlert({settings,contact,contactName='',botName='',message='',link='',claim,send,record,queued=false}){
  const cfg=ownerAlertConfig(settings);
  if(!cfg?.enabled||!cfg.phone)return {status:'disabled'};
  if(isOwnerAlertContact(settings,contact))return {status:'owner_contact'};
@@ -97,8 +115,10 @@ export async function sendOwnerAlert({settings,contact,contactName='',botName=''
  if(!claimId)return {status:'duplicate'};
  try{
   await send(cfg.phone+'@s.whatsapp.net',text);
-  await record?.(claimId,'sent',null).catch(()=>{});
-  return {status:'sent',claimId};
+  // queued: quedó en la cola persistente (envío programado inmediato)
+  // con reintentos acotados y estado visible en el panel.
+  await record?.(claimId,queued?'queued':'sent',null).catch(()=>{});
+  return {status:queued?'queued':'sent',claimId};
  }catch(e){
   const reason=String(e?.code||e?.message||e?.name||'send_failed').slice(0,160);
   await record?.(claimId,'failed',reason).catch(()=>{});
