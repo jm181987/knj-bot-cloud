@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {tokenUsage} from './profitability.js';
 import {conversationPolicy} from './conversation.js';
 import {backoffMs,retryAfterMsFromHeaders} from './rate-guard.js';
+import {recordAiResult} from './ai-status.js';
 // Claude-compatible gateways require a user-first, alternating conversation.
 export function compatibleMessages(prompt,message){
  const turns=[];
@@ -94,6 +95,7 @@ export function createAI({url,key,model,prompt,request=fetch,onUsage=async()=>{}
       let data;try{data=await response.json()}catch{throw Object.assign(Error('Invalid gateway response'),{code:'AI_RESPONSE_INVALID'})}try{await onUsage({model,usage:tokenUsage(data)})}catch{console.error('AI usage recording failed')}console.log('AI gateway latency ms:',Date.now()-started);
       const answer=data?.choices?.[0]?.message?.content;
       if(typeof answer!=='string'||!answer.trim()) throw Object.assign(new Error('Empty gateway response'),{code:'AI_EMPTY_RESPONSE'});
+      recordAiResult({ok:true,model,gateway:base.origin,at:now()});
       return answer.trim().slice(0,outputLimit);
     }catch(e){
       // Network/timeout failures also cool down (shorter: same backoff,
@@ -103,6 +105,7 @@ export function createAI({url,key,model,prompt,request=fetch,onUsage=async()=>{}
         gate.lastCode='AI_NETWORK';
         gate.until=now()+backoffMs(gate.failures,{baseMs:gate.backoffBaseMs,capMs:gate.backoffCapMs,random});
       }
+      recordAiResult({ok:false,code:e?.code?.startsWith?.('AI_')?e.code:'AI_NETWORK',model,gateway:base.origin,at:now()});
       throw e;
     }finally{releaseAiSlot(gate)}
   };
