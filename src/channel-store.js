@@ -1,9 +1,11 @@
 // Independent, tenant-scoped channel identities and conversation histories.
+import {createQuotaAlertStore,createQuotaAlerter} from './quota-alerts.js';
 const base="b.local_runtime AND b.deleted_at IS NULL AND c.deleted_at IS NULL";
 const active=base+" AND b.enabled AND c.status IN ('active','trial') AND (b.expires IS NULL OR b.expires>=CURRENT_DATE)";
 const joined="public.knj_bot_channels ch JOIN public.knj_managed_bots b ON b.id=ch.bot_id JOIN public.knj_companies c ON c.id=b.company_id";
 const one=async(q,s,v)=>(await q.query(s,v)).rows[0];
 export function createChannelStore(pool){
+ const quotaAlerter=createQuotaAlerter({store:createQuotaAlertStore(pool)});
  return {
   async init(){
    await pool.query("CREATE TABLE IF NOT EXISTS public.knj_bot_channels(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,kind text NOT NULL CHECK(kind IN ('telegram','webchat','instagram')),public_key text NOT NULL UNIQUE,enabled boolean NOT NULL DEFAULT false,provider_id text UNIQUE,username text,secret_cipher text,webhook_hash text,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(bot_id,kind))");
@@ -148,7 +150,9 @@ export function createChannelStore(pool){
    return one(pool,"WITH changed AS (UPDATE public.knj_channel_threads t SET manual=coalesce($3::boolean,t.manual),stage=coalesce($4::text,t.stage) FROM public.knj_bot_channels ch JOIN public.knj_managed_bots b ON b.id=ch.bot_id JOIN public.knj_companies c ON c.id=b.company_id WHERE t.bot_id=$1 AND t.id=$2 AND ch.bot_id=t.bot_id AND ch.kind=t.kind AND "+active+" RETURNING t.bot_id,t.id), audit AS (INSERT INTO public.knj_tenant_audit(bot_id,actor,action) SELECT bot_id,$5,'channel:thread:update' FROM changed) SELECT id FROM changed",[bot,id,manual,stage,actor]);
   },
   async reserve(bot,kind){
-   return !!await one(pool,"INSERT INTO public.knj_runtime_usage(bot_id,period,replies) SELECT b.id,to_char(now() AT TIME ZONE 'UTC','YYYY-MM'),1 FROM "+joined+" WHERE ch.bot_id=$1 AND ch.kind=$2 AND ch.enabled AND b.ai_enabled AND b.reply_limit>0 AND "+active+" ON CONFLICT(bot_id,period) DO UPDATE SET replies=knj_runtime_usage.replies+1 WHERE knj_runtime_usage.replies<(SELECT reply_limit FROM public.knj_managed_bots WHERE id=$1) RETURNING replies",[bot,kind]);
+   const row=await one(pool,"INSERT INTO public.knj_runtime_usage(bot_id,period,replies) SELECT b.id,to_char(now() AT TIME ZONE 'UTC','YYYY-MM'),1 FROM "+joined+" WHERE ch.bot_id=$1 AND ch.kind=$2 AND ch.enabled AND b.ai_enabled AND b.reply_limit>0 AND "+active+" ON CONFLICT(bot_id,period) DO UPDATE SET replies=knj_runtime_usage.replies+1 WHERE knj_runtime_usage.replies<(SELECT reply_limit FROM public.knj_managed_bots WHERE id=$1) RETURNING replies,period,(SELECT reply_limit FROM public.knj_managed_bots WHERE id=$1) AS reply_limit,(SELECT name FROM public.knj_managed_bots WHERE id=$1) AS bot_name,(SELECT c.name FROM public.knj_companies c JOIN public.knj_managed_bots b ON b.company_id=c.id WHERE b.id=$1) AS company_name",[bot,kind]);
+   if(row)quotaAlerter.check({botId:bot,company:row.company_name,bot:row.bot_name,used:row.replies,limit:row.reply_limit,period:row.period});else quotaAlerter.checkUnknown(bot);
+   return !!row;
   },
   async expireClaims(){await pool.query("UPDATE public.knj_channel_messages SET status='uncertain' WHERE status='processing' AND claimed_at<now()-interval '5 minutes'")},
   async claim(limit){

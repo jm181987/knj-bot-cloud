@@ -2,6 +2,7 @@ import {bookingStore} from './booking.js';
 import {createChannelStore} from './channel-store.js';
 import {createOutboundQueueStore} from './outbound-queue.js';
 import {createScheduledStore} from './scheduled-messages.js';
+import {createQuotaAlertStore,createQuotaAlerter} from './quota-alerts.js';
 import {normalizeFlow} from './visual-flow.js';
 import {duplicateManagedBot} from './bot-duplication.js';
 import {createManagementKeyStore} from './management-key-store.js';
@@ -51,8 +52,10 @@ export function createDatabase(url=process.env.DATABASE_URL){
   if(mode==='require')console.warn('Database TLS encryption enabled without certificate verification; use verify-full for production');
   const pool=new Pool({connectionString:parsed.toString(),ssl:{rejectUnauthorized:mode==='verify-full',...(ca?{ca}:{})},max:databasePoolMax(),connectionTimeoutMillis:5000,idleTimeoutMillis:30000,statement_timeout:10000});
   pool.on('error',()=>console.error('Database idle connection error'));
+  const quotaAlertStore=createQuotaAlertStore(pool);
+  const quotaAlerter=createQuotaAlerter({store:quotaAlertStore});
   return {
-    ...bookingStore(pool),...createOutboundQueueStore(pool),...createScheduledStore(pool),channels:createChannelStore(pool),
+    ...bookingStore(pool),...createOutboundQueueStore(pool),...createScheduledStore(pool),...quotaAlertStore,channels:createChannelStore(pool),
     management:createManagementStore(pool),
     managementKeys:createManagementKeyStore(pool),
     async init(){
@@ -472,7 +475,7 @@ async initRuntime(){await pool.query("ALTER TABLE public.knj_companies ADD COLUM
     async runtimeContactAliasSave(id,lid,pn){if(!/^\d+@lid$/.test(lid||'')||!/^\d+@s\.whatsapp\.net$/.test(pn||''))return;await pool.query("INSERT INTO public.knj_runtime_contact_aliases(bot_id,lid,pn) VALUES($1,$2,$3) ON CONFLICT(bot_id,lid) DO UPDATE SET pn=excluded.pn,updated_at=now() WHERE knj_runtime_contact_aliases.pn=excluded.pn",[id,lid,pn])},
     async runtimeContactAlias(id,contact){const r=(await pool.query("SELECT lid,pn FROM public.knj_runtime_contact_aliases WHERE bot_id=$1 AND (lid=$2 OR pn=$2) LIMIT 1",[id,contact])).rows[0];return r||null},
     async runtimeHistory(id){return (await pool.query("SELECT contact,direction,body,created_at FROM public.knj_runtime_messages WHERE bot_id=$1 ORDER BY id DESC LIMIT 100",[id])).rows},
-    async runtimeReserve(id){return (await pool.query("INSERT INTO public.knj_runtime_usage(bot_id,period,replies) SELECT b.id,to_char(now() AT TIME ZONE 'UTC','YYYY-MM'),1 FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE b.id=$1 AND b.deleted_at IS NULL AND c.deleted_at IS NULL AND b.local_runtime AND b.desired_running AND b.enabled AND b.reply_limit>0 AND c.status IN ('active','trial') AND (b.expires IS NULL OR b.expires>=CURRENT_DATE) ON CONFLICT(bot_id,period) DO UPDATE SET replies=knj_runtime_usage.replies+1 WHERE knj_runtime_usage.replies<(SELECT reply_limit FROM public.knj_managed_bots WHERE id=$1) RETURNING replies",[id])).rowCount>0},
+    async runtimeReserve(id){const row=(await pool.query("INSERT INTO public.knj_runtime_usage(bot_id,period,replies) SELECT b.id,to_char(now() AT TIME ZONE 'UTC','YYYY-MM'),1 FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE b.id=$1 AND b.deleted_at IS NULL AND c.deleted_at IS NULL AND b.local_runtime AND b.desired_running AND b.enabled AND b.reply_limit>0 AND c.status IN ('active','trial') AND (b.expires IS NULL OR b.expires>=CURRENT_DATE) ON CONFLICT(bot_id,period) DO UPDATE SET replies=knj_runtime_usage.replies+1 WHERE knj_runtime_usage.replies<(SELECT reply_limit FROM public.knj_managed_bots WHERE id=$1) RETURNING replies,period,(SELECT reply_limit FROM public.knj_managed_bots WHERE id=$1) AS reply_limit,(SELECT name FROM public.knj_managed_bots WHERE id=$1) AS bot_name,(SELECT c.name FROM public.knj_companies c JOIN public.knj_managed_bots b ON b.company_id=c.id WHERE b.id=$1) AS company_name",[id])).rows[0];if(row)quotaAlerter.check({botId:id,company:row.company_name,bot:row.bot_name,used:row.replies,limit:row.reply_limit,period:row.period});else quotaAlerter.checkUnknown(id);return !!row},
     async portalCandidates(email){return (await pool.query("SELECT a.*,c.slug FROM public.knj_central_accounts a JOIN public.knj_managed_bots b ON b.id=a.bot_id JOIN public.knj_companies c ON c.id=b.company_id WHERE lower(btrim(a.email))=lower($1) AND a.enabled AND b.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY a.bot_id LIMIT 21",[email])).rows},
     async portalBots(email,ids){return (await pool.query("SELECT a.bot_id,a.role,a.revision,b.name,b.last_seen,b.local_runtime,b.enabled,b.runtime_status,c.status AS company_status,(b.enabled AND c.status IN ('active','trial') AND (b.expires IS NULL OR b.expires>=CURRENT_DATE)) AS allowed,c.name AS company_name,c.plan,CASE WHEN b.id=(SELECT min(x.id) FROM public.knj_managed_bots x WHERE x.company_id=b.company_id) THEN c.domain ELSE NULL END AS domain FROM public.knj_central_accounts a JOIN public.knj_managed_bots b ON b.id=a.bot_id JOIN public.knj_companies c ON c.id=b.company_id WHERE lower(btrim(a.email))=lower($1) AND a.enabled AND b.deleted_at IS NULL AND c.deleted_at IS NULL AND a.bot_id=ANY($2::bigint[])",[email,ids])).rows},
     // Contraseña compartida de acceso a la extensión, una por bot. Solo se
