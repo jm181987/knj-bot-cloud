@@ -5,6 +5,10 @@ import {telegramConfigured,sendUpgradeTelegram} from './plan-telegram.js';
 // WhatsApp). Respeta el toggle existente RUNTIME_TELEGRAM_ALERTS y suma uno
 // propio, AI_TELEGRAM_ALERTS, ambos activados por defecto: poner cualquiera
 // en 'false' apaga estas alertas. Sin canal nuevo ni clave en el mensaje.
+// Con respaldo configurado hay tres estados: principal OK (silencio o
+// recuperación), principal caída pero respaldo respondiendo (aviso amarillo,
+// no es caída total: los bots responden, hay que renovar la principal) y
+// caída total (rojo, con ambos códigos si también falló el respaldo).
 export const aiTelegramEnabled=env=>String(env.AI_TELEGRAM_ALERTS??'true').trim().toLowerCase()!=='false'
  &&String(env.RUNTIME_TELEGRAM_ALERTS??'true').trim().toLowerCase()!=='false'
  &&telegramConfigured(env);
@@ -18,30 +22,41 @@ const hint=code=>({'AI_HTTP_401':'La clave de IA fue rechazada: revisá/renová 
  'AI_HTTP_429':'Límite de solicitudes o cuota del proveedor.',
  'AI_NETWORK':'No se pudo contactar el gateway de IA (red o timeout).'}[code]
  ||(code.startsWith('AI_HTTP_5')?'Error del proveedor de IA (5xx).':'Revisá el estado de la IA en el panel.'));
-export function aiFailureMessage({code,model,gateway,bot,at,failures,reminder=false}){
+export function aiFailureMessage({code,backupCode,model,gateway,backupModel,backupGateway,bot,at,failures,reminder=false}){
  return ['KNJ BOT CLOUD | 🔴 IA sin responder'+(reminder?' (sigue fallando)':''),
-  'Código: '+clean(code),
+  ...(backupCode?['Código principal: '+clean(code),'Código respaldo: '+clean(backupCode)]:['Código: '+clean(code)]),
   ...(bot?['Bot afectado: #'+clean(bot)]:[]),
   ...(model?['Modelo: '+clean(model)+(gateway?' · '+clean(gateway):'')]:[]),
+  ...(backupCode&&backupModel?['Respaldo: '+clean(backupModel)+(backupGateway?' · '+clean(backupGateway):'')]:[]),
   ...(failures>1?['Fallos consecutivos: '+failures]:[]),
   'Hora: '+hora(at)+' (Uruguay)',
-  'Los bots no están generando respuestas. '+hint(code)].join('\n');
+  'Los bots no están generando respuestas.'+(backupCode?' También falló el respaldo.':'')+' '+hint(code)].join('\n');
 }
-export function aiRecoveryMessage({model,gateway,at,failures}){
+export function aiBackupMessage({primaryCode,model,gateway,bot,at,uses,reminder=false}){
+ const code=clean(primaryCode)||'AI_ERROR';
+ return ['KNJ BOT CLOUD | 🟡 IA respondiendo con respaldo'+(reminder?' (la principal sigue caída)':''),
+  'Código principal: '+code,
+  ...(bot?['Bot afectado: #'+clean(bot)]:[]),
+  ...(model?['Respaldo: '+clean(model)+(gateway?' · '+clean(gateway):'')]:[]),
+  ...(uses>1?['Respuestas con respaldo: '+uses]:[]),
+  'Hora: '+hora(at)+' (Uruguay)',
+  'Los bots están respondiendo con la clave de respaldo. '+hint(code)].join('\n');
+}
+export function aiRecoveryMessage({model,gateway,at,failures,wasBackup=false}){
  return ['KNJ BOT CLOUD | 🟢 IA recuperada',
   ...(model?['Modelo: '+clean(model)+(gateway?' · '+clean(gateway):'')]:[]),
-  ...(failures>1?['Fallos durante la caída: '+failures]:[]),
+  ...(failures>1?[(wasBackup?'Respuestas con respaldo: ':'Fallos durante la caída: ')+failures]:[]),
   'Hora: '+hora(at)+' (Uruguay)',
-  'La IA volvió a responder.'].join('\n');
+  wasBackup?'La clave principal volvió a responder; ya no se usa el respaldo.':'La IA volvió a responder.'].join('\n');
 }
-// Anti-spam: alerta al pasar a error, de nuevo si cambia el código, y como
-// máximo un recordatorio cada reminderMs mientras siga fallando igual. El
-// envío nunca bloquea ni rompe el flujo del bot: corre en su propia cola y
-// cualquier fallo de Telegram solo se loguea (con reintento acotado en el
-// próximo fallo, no en bucle).
+// Anti-spam: alerta al cambiar de estado (caída, respaldo en uso, cambio de
+// código) y como máximo un recordatorio cada reminderMs mientras el estado
+// siga igual. El envío nunca bloquea ni rompe el flujo del bot: corre en su
+// propia cola y cualquier fallo de Telegram solo se loguea (con reintento
+// acotado en el próximo evento, no en bucle).
 export function createAiTelegramAlerter({env=process.env,send=sendUpgradeTelegram,warn=console.warn,reminderMs=AI_ALERT_REMINDER_MS}={}){
  if(!aiTelegramEnabled(env))return ()=>{};
- let alertedCode=null,lastAlertAt=0,lastAttemptAt=0,failures=0,tail=Promise.resolve();
+ let alertedKey=null,lastAlertAt=0,lastAttemptAt=0,lastAttemptKey=null,failures=0,backupUses=0,tail=Promise.resolve();
  const enqueue=(text,onSent)=>{
   tail=tail.then(async()=>{
    try{await send(env,text);onSent?.()}
@@ -51,23 +66,27 @@ export function createAiTelegramAlerter({env=process.env,send=sendUpgradeTelegra
  };
  return result=>{
   const at=result?.at??Date.now();
-  if(result?.ok){
-   const wasAlerted=alertedCode!==null,count=failures;
-   alertedCode=null;lastAlertAt=0;lastAttemptAt=0;failures=0;
-   if(wasAlerted)return enqueue(aiRecoveryMessage({...result,at,failures:count}));
+  if(result?.ok&&!result?.viaBackup){
+   const wasAlerted=alertedKey!==null,wasBackup=alertedKey?.startsWith('backup:')??false,count=wasBackup?backupUses:failures;
+   alertedKey=null;lastAlertAt=0;lastAttemptAt=0;lastAttemptKey=null;failures=0;backupUses=0;
+   if(wasAlerted)return enqueue(aiRecoveryMessage({...result,at,failures:count,wasBackup}));
    return;
   }
-  const code=clean(result?.code)||'AI_ERROR';
-  failures++;
-  const changed=alertedCode!==null&&alertedCode!==code;
-  const first=alertedCode===null;
-  const reminder=!first&&!changed&&at-lastAlertAt>=reminderMs;
-  if(!first&&!changed&&!reminder)return;
-  // Si Telegram falló hace poco, no martillar: reintentar en el próximo
-  // fallo pasados unos minutos (o ya, si cambió el código).
-  if(!changed&&lastAttemptAt&&at-lastAttemptAt<AI_ALERT_RETRY_MS&&at-lastAlertAt>=reminderMs)return;
-  lastAttemptAt=at;
-  return enqueue(aiFailureMessage({...result,code,at,failures,reminder}),
-   ()=>{alertedCode=code;lastAlertAt=at});
+  const viaBackup=!!result?.ok;
+  const code=clean(viaBackup?result?.primaryCode:result?.code)||'AI_ERROR';
+  const backupCode=viaBackup?null:clean(result?.backupCode)||null;
+  const key=(viaBackup?'backup:':'down:')+code+(backupCode?'+'+backupCode:'');
+  if(viaBackup){backupUses++;failures=0}else{failures++;backupUses=0}
+  const reminder=alertedKey===key&&at-lastAlertAt>=reminderMs;
+  if(alertedKey===key&&!reminder)return;
+  // Si Telegram falló hace poco para este mismo estado, no martillar:
+  // reintentar en el próximo evento pasados unos minutos. Un cambio de
+  // estado o de código avisa ya.
+  if(lastAttemptKey===key&&lastAttemptAt>lastAlertAt&&at-lastAttemptAt<AI_ALERT_RETRY_MS)return;
+  lastAttemptAt=at;lastAttemptKey=key;
+  const text=viaBackup
+   ?aiBackupMessage({...result,primaryCode:code,at,uses:backupUses,reminder})
+   :aiFailureMessage({...result,code,backupCode,at,failures,reminder});
+  return enqueue(text,()=>{alertedKey=key;lastAlertAt=at});
  };
 }

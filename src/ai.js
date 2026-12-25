@@ -62,21 +62,46 @@ function releaseAiSlot(gate){
   if(next)next(); // slot transfers; active count unchanged
   else gate.active--;
 }
-export function createAI({url,key,model,prompt,bot=null,request=fetch,onUsage=async()=>{},maxTokens=500,inputLimit=8000,outputLimit=4000,timeoutMs=25000,gateLimits,now=Date.now,random=Math.random}) {
-  const base = new URL(url);
-  if (!['https:','http:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error('Invalid gateway URL');
+// Respaldo automático opcional: si la principal falla con 401 (clave
+// rechazada/vencida), 429 (cuota), 5xx o red/timeout, se reintenta UNA vez
+// con la clave/proveedor de respaldo (mismo prompt e historial; URL y modelo
+// propios si se configuraron, si no los de la principal). Otros errores
+// (400/403/404, respuesta vacía/inválida, cola llena) no disparan el
+// respaldo: son de configuración o de contenido y reintentar con otra clave
+// no los arregla. Sin respaldo, el comportamiento es el de siempre.
+export function aiBackupEligible(code){
+ return code==='AI_HTTP_401'||code==='AI_HTTP_429'||code==='AI_NETWORK'||/^AI_HTTP_5\d\d$/.test(code||'');
+}
+const errorCode=e=>e?.code?.startsWith?.('AI_')?e.code:'AI_NETWORK';
+function gatewayEndpoint(url){
+ const base=new URL(url);
+ if(!['https:','http:'].includes(base.protocol)||base.username||base.password||base.search||base.hash)throw new Error('Invalid gateway URL');
+ return {base,endpoint:base.href.replace(/\/$/,'')+'/chat/completions'};
+}
+export function createAI({url,key,model,prompt,bot=null,request=fetch,onUsage=async()=>{},maxTokens=500,inputLimit=8000,outputLimit=4000,timeoutMs=25000,gateLimits,now=Date.now,random=Math.random,backup=null,backupUrl='',backupKey='',backupModel=''}) {
+  const primary=gatewayEndpoint(url);
   if (!key || !model) throw new Error('Missing gateway credentials or model');
-  const endpoint = base.href.replace(/\/$/,'') + '/chat/completions';
-  const gate=gateFor(endpoint,model,key,{...aiGateLimits,...gateLimits});
-  return async function reply(message) {
-    const started=Date.now();const structured=message&&Array.isArray(message.turns);
-    const messages=structured?compatibleMessages(prompt,message):[{role:'system',content:prompt},{role:'user',content:Array.isArray(message)?message:String(message).slice(0,inputLimit)}];
-    const queued=acquireAiSlot(gate,now);if(queued)await queued;
+  const backupConfig=backup||(backupKey?{url:backupUrl||url,key:backupKey,model:backupModel||model}:null);
+  const attempts=[{...primary,key,model}];
+  if(backupConfig?.key){
+    const b=gatewayEndpoint(backupConfig.url||url);
+    attempts.push({...b,key:backupConfig.key,model:backupConfig.model||model});
+  }
+  for(const attempt of attempts)attempt.gate=gateFor(attempt.endpoint,attempt.model,attempt.key,{...aiGateLimits,...gateLimits});
+  // Un intento contra un gateway, sin registrar estado: el registro (y la
+  // alerta) se hace una sola vez por respuesta, ya sabiendo si el respaldo
+  // salvó o si cayeron los dos. Los rechazos del gate (cooldown/cola) se
+  // marcan fromGate para conservar el comportamiento histórico sin respaldo.
+  async function attemptOnce(cfg,messages){
+    const started=Date.now();
+    let queued;
+    try{queued=acquireAiSlot(cfg.gate,now);if(queued)await queued}
+    catch(e){e.fromGate=true;throw e}
     try{
-      const response = await request(endpoint,{
+      const response = await request(cfg.endpoint,{
         method:'POST', redirect:'error', signal:AbortSignal.timeout(timeoutMs),
-        headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
-        body:JSON.stringify({model,messages,max_tokens:maxTokens})
+        headers:{'Content-Type':'application/json',Authorization:'Bearer '+cfg.key},
+        body:JSON.stringify({model:cfg.model,messages,max_tokens:maxTokens})
       });
       if (!response.ok) {
         const retryAfterMs=retryAfterMsFromHeaders(response.headers,now());
@@ -84,34 +109,59 @@ export function createAI({url,key,model,prompt,bot=null,request=fetch,onUsage=as
         // 429 and 5xx open the cooldown; other 4xx are configuration
         // errors that retrying later will not fix, so they do not.
         if(response.status===429||response.status>=500){
-          gate.failures++;
-          gate.lastCode='AI_HTTP_'+response.status;
-          gate.until=now()+backoffMs(gate.failures,{baseMs:gate.backoffBaseMs,capMs:gate.backoffCapMs,retryAfterMs,random});
+          cfg.gate.failures++;
+          cfg.gate.lastCode='AI_HTTP_'+response.status;
+          cfg.gate.until=now()+backoffMs(cfg.gate.failures,{baseMs:cfg.gate.backoffBaseMs,capMs:cfg.gate.backoffCapMs,retryAfterMs,random});
         }
         throw Object.assign(new Error('Gateway HTTP '+response.status),
           {code:'AI_HTTP_'+response.status,...(retryAfterMs?{retryAfterMs}:{})});
       }
-      gate.failures=0;gate.until=0;gate.lastCode=null;
-      let data;try{data=await response.json()}catch{throw Object.assign(Error('Invalid gateway response'),{code:'AI_RESPONSE_INVALID'})}try{await onUsage({model,usage:tokenUsage(data)})}catch{console.error('AI usage recording failed')}console.log('AI gateway latency ms:',Date.now()-started);
+      cfg.gate.failures=0;cfg.gate.until=0;cfg.gate.lastCode=null;
+      let data;try{data=await response.json()}catch{throw Object.assign(Error('Invalid gateway response'),{code:'AI_RESPONSE_INVALID'})}try{await onUsage({model:cfg.model,usage:tokenUsage(data)})}catch{console.error('AI usage recording failed')}console.log('AI gateway latency ms:',Date.now()-started);
       const answer=data?.choices?.[0]?.message?.content;
       if(typeof answer!=='string'||!answer.trim()) throw Object.assign(new Error('Empty gateway response'),{code:'AI_EMPTY_RESPONSE'});
-      recordAiResult({ok:true,model,gateway:base.origin,bot,at:now()});
       return answer.trim().slice(0,outputLimit);
     }catch(e){
       // Network/timeout failures also cool down (shorter: same backoff,
       // they usually mean the provider or network is struggling).
       if(!e?.code?.startsWith?.('AI_')){
-        gate.failures++;
-        gate.lastCode='AI_NETWORK';
-        gate.until=now()+backoffMs(gate.failures,{baseMs:gate.backoffBaseMs,capMs:gate.backoffCapMs,random});
+        cfg.gate.failures++;
+        cfg.gate.lastCode='AI_NETWORK';
+        cfg.gate.until=now()+backoffMs(cfg.gate.failures,{baseMs:cfg.gate.backoffBaseMs,capMs:cfg.gate.backoffCapMs,random});
       }
-      recordAiResult({ok:false,code:e?.code?.startsWith?.('AI_')?e.code:'AI_NETWORK',model,gateway:base.origin,bot,at:now()});
       throw e;
-    }finally{releaseAiSlot(gate)}
+    }finally{releaseAiSlot(cfg.gate)}
+  }
+  return async function reply(message) {
+    const structured=message&&Array.isArray(message.turns);
+    const messages=structured?compatibleMessages(prompt,message):[{role:'system',content:prompt},{role:'user',content:Array.isArray(message)?message:String(message).slice(0,inputLimit)}];
+    const [main,spare]=attempts;
+    try{
+      const answer=await attemptOnce(main,messages);
+      recordAiResult({ok:true,model:main.model,gateway:main.base.origin,bot,at:now()});
+      return answer;
+    }catch(e){
+      const code=errorCode(e),fromGate=!!e?.fromGate;delete e?.fromGate;
+      if(!spare||!aiBackupEligible(code)){
+        if(!fromGate)recordAiResult({ok:false,code,model:main.model,gateway:main.base.origin,bot,at:now()});
+        throw e;
+      }
+      console.warn('AI primary failed, trying backup:',code);
+      try{
+        const answer=await attemptOnce(spare,messages);
+        recordAiResult({ok:true,viaBackup:true,primaryCode:code,model:spare.model,gateway:spare.base.origin,bot,at:now()});
+        return answer;
+      }catch(backupError){
+        const backupCode=errorCode(backupError);delete backupError?.fromGate;
+        recordAiResult({ok:false,code,backupCode,model:main.model,gateway:main.base.origin,backupModel:spare.model,backupGateway:spare.base.origin,bot,at:now()});
+        throw Object.assign(new Error('Gateway principal '+code+', respaldo '+backupCode),
+          {code,primaryCode:code,backupCode});
+      }
+    }
   };
 }
 
-export function configureReply({url,key,model,prompt,bot=null,fallback='Gracias por tu mensaje. Nuestro equipo te atenderá a la brevedad.',request=fetch,onUsage}={}) {
+export function configureReply({url,key,model,prompt,bot=null,fallback='Gracias por tu mensaje. Nuestro equipo te atenderá a la brevedad.',request=fetch,onUsage,backup=null,backupUrl='',backupKey='',backupModel=''}={}) {
   if (!url?.trim() || !key?.trim()) return {enabled:false,reply:async()=>fallback};
-  return {enabled:true,reply:createAI({url,key,model,prompt,bot,request,onUsage})};
+  return {enabled:true,reply:createAI({url,key,model,prompt,bot,request,onUsage,backup,backupUrl,backupKey,backupModel})};
 }
