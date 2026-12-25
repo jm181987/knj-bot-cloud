@@ -62,7 +62,7 @@ function releaseAiSlot(gate){
   if(next)next(); // slot transfers; active count unchanged
   else gate.active--;
 }
-export function createAI({url,key,model,prompt,request=fetch,onUsage=async()=>{},maxTokens=500,inputLimit=8000,outputLimit=4000,timeoutMs=25000,gateLimits,now=Date.now,random=Math.random}) {
+export function createAI({url,key,model,prompt,bot=null,request=fetch,onUsage=async()=>{},maxTokens=500,inputLimit=8000,outputLimit=4000,timeoutMs=25000,gateLimits,now=Date.now,random=Math.random}) {
   const base = new URL(url);
   if (!['https:','http:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error('Invalid gateway URL');
   if (!key || !model) throw new Error('Missing gateway credentials or model');
@@ -95,7 +95,7 @@ export function createAI({url,key,model,prompt,request=fetch,onUsage=async()=>{}
       let data;try{data=await response.json()}catch{throw Object.assign(Error('Invalid gateway response'),{code:'AI_RESPONSE_INVALID'})}try{await onUsage({model,usage:tokenUsage(data)})}catch{console.error('AI usage recording failed')}console.log('AI gateway latency ms:',Date.now()-started);
       const answer=data?.choices?.[0]?.message?.content;
       if(typeof answer!=='string'||!answer.trim()) throw Object.assign(new Error('Empty gateway response'),{code:'AI_EMPTY_RESPONSE'});
-      recordAiResult({ok:true,model,gateway:base.origin,at:now()});
+      recordAiResult({ok:true,model,gateway:base.origin,bot,at:now()});
       return answer.trim().slice(0,outputLimit);
     }catch(e){
       // Network/timeout failures also cool down (shorter: same backoff,
@@ -105,13 +105,13 @@ export function createAI({url,key,model,prompt,request=fetch,onUsage=async()=>{}
         gate.lastCode='AI_NETWORK';
         gate.until=now()+backoffMs(gate.failures,{baseMs:gate.backoffBaseMs,capMs:gate.backoffCapMs,random});
       }
-      recordAiResult({ok:false,code:e?.code?.startsWith?.('AI_')?e.code:'AI_NETWORK',model,gateway:base.origin,at:now()});
+      recordAiResult({ok:false,code:e?.code?.startsWith?.('AI_')?e.code:'AI_NETWORK',model,gateway:base.origin,bot,at:now()});
       throw e;
     }finally{releaseAiSlot(gate)}
   };
 }
 
-export function configureReply({url,key,model,prompt,fallback='Gracias por tu mensaje. Nuestro equipo te atenderá a la brevedad.',request=fetch,onUsage}={}) {
+export function configureReply({url,key,model,prompt,bot=null,fallback='Gracias por tu mensaje. Nuestro equipo te atenderá a la brevedad.',request=fetch,onUsage}={}) {
   if (!url?.trim() || !key?.trim()) return {enabled:false,reply:async()=>fallback};
-  return {enabled:true,reply:createAI({url,key,model,prompt,request,onUsage})};
+  return {enabled:true,reply:createAI({url,key,model,prompt,bot,request,onUsage})};
 }
