@@ -30,9 +30,9 @@ export function compatibleMessages(prompt,message){
 // the waiting queue (excess fails fast as AI_BUSY instead of piling up),
 // and after a 429/5xx/network failure opens a cooldown with exponential
 // backoff + jitter (Retry-After honored) during which calls fail fast
-// with the same error code and NO request is sent. The POST itself is
-// never retried: it is not idempotent (it bills tokens), so a timeout or
-// 5xx must not silently become two generations.
+// with the same error code and NO request is sent. The POST is not
+// retried silently: it is not idempotent (it bills tokens). The only
+// second generation is the explicit backup attempt below, once.
 export const aiGateLimits=Object.freeze({maxConcurrent:4,maxQueue:40,backoffBaseMs:5000,backoffCapMs:120000});
 const aiGates=new Map();
 function gateFor(endpoint,model,key,limits){
@@ -69,6 +69,16 @@ function releaseAiSlot(gate){
 // (400/403/404, respuesta vacía/inválida, cola llena) no disparan el
 // respaldo: son de configuración o de contenido y reintentar con otra clave
 // no los arregla. Sin respaldo, el comportamiento es el de siempre.
+//
+// Si el respaldo es el MISMO endpoint+modelo+clave que la principal,
+// comparte gate: el 429/5xx/red que disparó el respaldo abrió un cooldown
+// y el reintento inmediato pegaba contra ese cooldown sin enviar request.
+// En ese caso se espera a que venza el cooldown y se reintenta una vez de
+// verdad, con un tope: el primer cooldown es de ~2,5–5 s, así que 10 s lo
+// cubre entero (y el segundo, de ~5–10 s) sin colgar la respuesta cuando
+// el proveedor viene fallando en serie o pide un Retry-After largo; si el
+// cooldown supera el tope se falla como antes, sin esperar ni reintentar.
+export const aiSameProviderBackupMaxWaitMs=10000;
 export function aiBackupEligible(code){
  return code==='AI_HTTP_401'||code==='AI_HTTP_429'||code==='AI_NETWORK'||/^AI_HTTP_5\d\d$/.test(code||'');
 }
@@ -78,7 +88,7 @@ function gatewayEndpoint(url){
  if(!['https:','http:'].includes(base.protocol)||base.username||base.password||base.search||base.hash)throw new Error('Invalid gateway URL');
  return {base,endpoint:base.href.replace(/\/$/,'')+'/chat/completions'};
 }
-export function createAI({url,key,model,prompt,bot=null,request=fetch,onUsage=async()=>{},maxTokens=500,inputLimit=8000,outputLimit=4000,timeoutMs=25000,gateLimits,now=Date.now,random=Math.random,backup=null,backupUrl='',backupKey='',backupModel=''}) {
+export function createAI({url,key,model,prompt,bot=null,request=fetch,onUsage=async()=>{},maxTokens=500,inputLimit=8000,outputLimit=4000,timeoutMs=25000,gateLimits,now=Date.now,random=Math.random,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),backupRetryMaxWaitMs=aiSameProviderBackupMaxWaitMs,backup=null,backupUrl='',backupKey='',backupModel=''}) {
   const primary=gatewayEndpoint(url);
   if (!key || !model) throw new Error('Missing gateway credentials or model');
   const backupConfig=backup||(backupKey?{url:backupUrl||url,key:backupKey,model:backupModel||model}:null);
@@ -132,6 +142,22 @@ export function createAI({url,key,model,prompt,bot=null,request=fetch,onUsage=as
       throw e;
     }finally{releaseAiSlot(cfg.gate)}
   }
+  // Solo cuando el intento principal realmente salió y abrió el cooldown
+  // (fromGate = ya había cooldown y no se envió nada: ahí no se espera,
+  // para que cada mensaje en cooldown no se ponga a dormir y despierte
+  // en manada contra el proveedor). Si durante la espera otro fallo
+  // extiende el cooldown más allá del tope total, se deja de esperar y
+  // el intento de respaldo falla rápido como antes.
+  async function waitSameProviderCooldown(main,spare,fromGate){
+    if(fromGate||spare.gate!==main.gate)return;
+    let waited=0;
+    for(;;){
+      const remaining=main.gate.until-now();
+      if(remaining<=0||waited+remaining>backupRetryMaxWaitMs)return;
+      await sleep(remaining);
+      waited+=remaining;
+    }
+  }
   return async function reply(message) {
     const structured=message&&Array.isArray(message.turns);
     const messages=structured?compatibleMessages(prompt,message):[{role:'system',content:prompt},{role:'user',content:Array.isArray(message)?message:String(message).slice(0,inputLimit)}];
@@ -148,6 +174,7 @@ export function createAI({url,key,model,prompt,bot=null,request=fetch,onUsage=as
       }
       console.warn('AI primary failed, trying backup:',code);
       try{
+        await waitSameProviderCooldown(main,spare,fromGate);
         const answer=await attemptOnce(spare,messages);
         recordAiResult({ok:true,viaBackup:true,primaryCode:code,model:spare.model,gateway:spare.base.origin,bot,at:now()});
         return answer;

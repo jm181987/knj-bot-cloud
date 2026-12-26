@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createAI,aiBackupEligible} from '../src/ai.js';
+import {createAI,aiBackupEligible,aiSameProviderBackupMaxWaitMs} from '../src/ai.js';
 import {aiStatus,aiStatusIndicator,recordAiResult,resetAiStatus,setAiResultListener} from '../src/ai-status.js';
 import {createAiTelegramAlerter,AI_ALERT_REMINDER_MS} from '../src/ai-alerts.js';
 import {createStudio} from '../src/studio.js';
@@ -11,7 +11,7 @@ const okResponse=text=>new Response(JSON.stringify({choices:[{message:{content:t
 // Gateway falso: la principal responde según `primary` (status o 'network'
 // u 'ok'), el respaldo según `spare`. Claves únicas por test para no
 // compartir el gate/cooldown entre casos.
-function fixture({primary=401,spare='ok',backup={url:'https://spare.example/v1',model:'spare-model'}}={}){
+function fixture({primary=401,spare='ok',backup={url:'https://spare.example/v1',model:'spare-model'},sleep}={}){
  seq++;
  const mainKey='main-secret-'+seq,spareKey='spare-secret-'+seq,calls=[];
  const request=async(url,opts)=>{
@@ -23,6 +23,7 @@ function fixture({primary=401,spare='ok',backup={url:'https://spare.example/v1',
   return new Response('',{status:behavior});
  };
  const reply=createAI({url:'https://main.example/v1',key:mainKey,model:'main-model',prompt:'prompt maestro',bot:5,request,
+  ...(sleep?{sleep}:{}),
   ...(backup?{backup:{...backup,key:spareKey}}:{})});
  return {reply,calls,mainKey,spareKey};
 }
@@ -64,6 +65,80 @@ test('respaldo solo con clave usa la misma URL y modelo que la principal',async(
  assert.equal(calls[1].url,'https://main.example/v1/chat/completions');
  assert.equal(calls[1].model,'main-model');
  assert.notEqual(calls[1].auth,calls[0].auth);
+});
+
+// Respaldo idéntico a la principal (mismo endpoint+modelo+clave, el caso
+// lunaxcore/lunaxcore): comparte gate, así que el cooldown del primer
+// fallo bloqueaba el reintento. Reloj y sleep falsos: random=0 deja el
+// primer cooldown en 2500 ms (mitad de backoffBaseMs 5000).
+function sameProviderFixture(behaviors){
+ seq++;
+ const key='same-secret-'+seq,calls=[],sleeps=[];
+ let clock=Date.now();
+ const request=async(url,opts)=>{
+  calls.push({url,auth:opts.headers.Authorization,model:JSON.parse(opts.body).model});
+  const behavior=behaviors[calls.length-1]??behaviors.at(-1);
+  if(behavior==='network')throw new TypeError('fetch failed');
+  if(behavior==='ok')return okResponse('respuesta reintento');
+  if(typeof behavior==='object')return new Response('',{status:behavior.status,headers:behavior.headers});
+  return new Response('',{status:behavior});
+ };
+ const reply=createAI({url:'https://main.example/v1',key,model:'main-model',prompt:'prompt maestro',bot:5,request,
+  now:()=>clock,random:()=>0,sleep:async ms=>{sleeps.push(ms);clock+=ms},
+  backup:{url:'https://main.example/v1',model:'main-model',key}});
+ return {reply,calls,sleeps};
+}
+
+test('mismo proveedor 503: espera el cooldown y reintenta de verdad',async()=>{
+ resetAiStatus();
+ const {reply,calls,sleeps}=sameProviderFixture([503,'ok']);
+ assert.equal(await reply('Hola'),'respuesta reintento');
+ assert.deepEqual(sleeps,[2500]);
+ assert.equal(calls.length,2);
+ assert.equal(calls[1].url,calls[0].url);
+ assert.equal(calls[1].auth,calls[0].auth);
+ const status=aiStatus();
+ assert.equal(status.state,'degraded');
+ assert.equal(status.lastBackupUse.primaryCode,'AI_HTTP_503');
+ assert.equal(status.lastSuccess.viaBackup,true);
+});
+
+test('mismo proveedor 503 dos veces: dos requests y error con ambos códigos',async()=>{
+ resetAiStatus();
+ const {reply,calls,sleeps}=sameProviderFixture([503,503]);
+ await assert.rejects(reply('Hola'),e=>e.code==='AI_HTTP_503'&&e.primaryCode==='AI_HTTP_503'&&e.backupCode==='AI_HTTP_503');
+ assert.deepEqual(sleeps,[2500]);
+ assert.equal(calls.length,2);
+ const status=aiStatus();
+ assert.equal(status.state,'error');
+ assert.equal(status.lastError.code,'AI_HTTP_503');
+ assert.equal(status.lastError.backupCode,'AI_HTTP_503');
+});
+
+test('mismo proveedor con cooldown mayor al tope: no espera ni reintenta',async()=>{
+ resetAiStatus();
+ assert.equal(aiSameProviderBackupMaxWaitMs,10000);
+ const {reply,calls,sleeps}=sameProviderFixture([{status:503,headers:{'retry-after':'60'}}]);
+ await assert.rejects(reply('Hola'),e=>e.code==='AI_HTTP_503'&&e.primaryCode==='AI_HTTP_503'&&e.backupCode==='AI_HTTP_503');
+ assert.deepEqual(sleeps,[]);
+ assert.equal(calls.length,1);
+});
+
+test('mismo proveedor 401: reintento inmediato, sin espera',async()=>{
+ resetAiStatus();
+ const {reply,calls,sleeps}=sameProviderFixture([401,'ok']);
+ assert.equal(await reply('Hola'),'respuesta reintento');
+ assert.deepEqual(sleeps,[]);
+ assert.equal(calls.length,2);
+});
+
+test('respaldo distinto tras 503: sin espera agregada',async()=>{
+ resetAiStatus();
+ const sleeps=[];
+ const {reply,calls}=fixture({primary:503,sleep:async ms=>sleeps.push(ms)});
+ assert.equal(await reply('Hola'),'respuesta respaldo');
+ assert.deepEqual(sleeps,[]);
+ assert.equal(calls.length,2);
 });
 
 test('ambos fallan: error con ambos códigos y semáforo rojo',async()=>{
