@@ -5,7 +5,7 @@ import {
  openDataSourceSecret,assertRestUrlAllowed,isPrivateAddress,mapRestRows,
  detectProductIntent,extractProductQuery,formatDataSourceContext,
  createDataSourceStore,createDataSourceAlerter,dataSourcesView,
- dataSourcesRequest,defaultAdapters
+ dataSourcesRequest,defaultAdapters,zarkoDataSourcePreset
 } from '../src/data-sources.js';
 import {tenantTextReply} from '../src/tenant-reply.js';
 import {createServer} from 'node:http';
@@ -388,6 +388,98 @@ test('panel: pasos 1/2/3, sin secreto, handler crea y rechaza otra empresa',asyn
  assert.equal(ctx.redirected,'/data-sources?saved=1');
  assert.equal(pool.state.sources.length,1);
  assert.ok(!JSON.stringify(pool.state.sources[0].config).includes('s3cret'));
+});
+
+test('preset Zarko (CRM): precarga exacta, guarda REST válida y la clave no vuelve',async()=>{
+ // Valores exactos del preset (sin credencial precargada).
+ assert.deepEqual(zarkoDataSourcePreset,{
+  name:'Zarko stock',type:'rest',enabled:true,
+  config:{baseUrl:'https://www.grupozarko.com.br',
+   path:'/api/knj/inventory?q={q}',jsonPath:'data',authType:'header',
+   headerName:'X-Api-Key',allowPrivate:false,
+   mapping:{product:'producto',sku:'sku',price:'precio',stock:'stock',
+    currency:'moneda',url:'',image:'imagen'}}});
+ assert.ok(!JSON.stringify(zarkoDataSourcePreset).includes('secret'));
+
+ const pool=fakePool();
+ let seenConfig,seenSecret;
+ const store=createDataSourceStore(pool,{key:KEY,alerter:fakeAlerter(),
+  adapters:{rest:async(config,secret)=>{
+   seenConfig=config;seenSecret=secret;
+   return [{product:'TV 43',sku:'TV43',price:19990,stock:4,currency:'UYU',
+    image:'https://www.grupozarko.com.br/tv.jpg'}];
+  }}});
+ const companies=[{id:'1',name:'Zarko',canManage:true}];
+ const bots=[{id:'10',name:'Mathias',company_id:'1',company_name:'Zarko'}];
+ const run=async(req,formData)=> {
+  const ctx={status:null,body:'',redirected:''};
+  await dataSourcesRequest({req,res:{},csrf:'c',actor:'jorge@knj.example',
+   store,companies,bots,
+   readForm:async()=>({get:k=>formData.get(k)??null,
+    getAll:k=>k==='botIds'?['10']:[]}),
+   html:(res,status,body)=>{ctx.status=status;ctx.body=body},
+   page:(title,body)=>body,redirect:(res,url)=>{ctx.redirected=url}});
+  return ctx;
+ };
+
+ // Botón al crear (no al editar) y formulario precargado editable.
+ const blank=dataSourcesView({companies,bots,sources:[],csrf:'c'});
+ assert.match(blank,/href="\/data-sources\?preset=zarko">Zarko \(CRM\)</);
+ const editing=dataSourcesView({companies,bots,sources:[],csrf:'c',
+  editingId:1,values:{name:'X',type:'rest',config:{mapping:{}}}});
+ assert.ok(!editing.includes('preset=zarko'));
+ let ctx=await run({method:'GET',url:'/data-sources?preset=zarko'},new Map());
+ assert.equal(ctx.status,200);
+ for(const snippet of ['value="Zarko stock"','value="https://www.grupozarko.com.br"',
+  'value="/api/knj/inventory?q={q}"','value="data"','value="X-Api-Key"',
+  'value="producto"','value="sku"','value="precio"','value="stock"',
+  'value="moneda"','value="imagen"','Preset Zarko (CRM) aplicado'])
+  assert.ok(ctx.body.includes(snippet),snippet);
+ assert.match(ctx.body,/<option value="rest" selected>/);
+ assert.match(ctx.body,/<option value="header" selected>/);
+ assert.match(ctx.body,/name="map_url" value=""/);
+ assert.match(ctx.body,/name="secret"[^>]*autofocus/);
+
+ // Guardar con el preset + clave pegada + bot Mathias: fuente REST válida.
+ const formData=new Map(Object.entries({csrf:'c',action:'create',company:'1',
+  name:zarkoDataSourcePreset.name,type:zarkoDataSourcePreset.type,enabled:'yes',
+  baseUrl:zarkoDataSourcePreset.config.baseUrl,
+  path:zarkoDataSourcePreset.config.path,
+  jsonPath:zarkoDataSourcePreset.config.jsonPath,
+  authType:zarkoDataSourcePreset.config.authType,
+  headerName:zarkoDataSourcePreset.config.headerName,
+  secret:'clave-zarko-secreta',
+  map_product:'producto',map_sku:'sku',map_price:'precio',map_stock:'stock',
+  map_currency:'moneda',map_url:'',map_image:'imagen'}));
+ ctx=await run({method:'POST',url:'/data-sources'},formData);
+ assert.equal(ctx.redirected,'/data-sources?saved=1');
+ assert.equal(pool.state.sources.length,1);
+ const saved=pool.state.sources[0];
+ assert.equal(saved.type,'rest');
+ assert.deepEqual(saved.config,zarkoDataSourcePreset.config);
+ assert.deepEqual(pool.state.links,[{source_id:saved.id,bot_id:10}]);
+ assert.ok(!JSON.stringify(saved.config).includes('clave-zarko-secreta'));
+ assert.ok(!JSON.stringify(pool.state.audits).includes('clave-zarko-secreta'));
+
+ // La clave no se muestra de vuelta: ni en el listado público ni al editar.
+ const listed=await store.dataSourceList(['1']);
+ assert.equal(listed[0].hasSecret,true);
+ assert.ok(!JSON.stringify(listed).includes('clave-zarko-secreta'));
+ assert.ok(!JSON.stringify(listed).includes('secret_cipher'));
+ ctx=await run({method:'GET',url:'/data-sources?edit='+saved.id},new Map());
+ assert.equal(ctx.status,200);
+ assert.ok(!ctx.body.includes('clave-zarko-secreta'));
+ assert.match(ctx.body,/Guardada — dejá vacío para conservarla/);
+
+ // Probar conexión usa la clave solo en backend y muestra la vista previa.
+ formData.set('action','test');formData.set('id',String(saved.id));
+ ctx=await run({method:'POST',url:'/data-sources'},formData);
+ assert.equal(ctx.status,200);
+ assert.match(ctx.body,/Vista previa · Zarko stock/);
+ assert.match(ctx.body,/TV 43/);
+ assert.ok(!ctx.body.includes('clave-zarko-secreta'));
+ assert.equal(seenSecret,'clave-zarko-secreta');
+ assert.deepEqual(seenConfig,zarkoDataSourcePreset.config);
 });
 
 test('alerter anti-spam: primera falla, silencio, recuperación',async()=>{
