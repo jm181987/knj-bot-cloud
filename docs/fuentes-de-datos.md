@@ -1,8 +1,9 @@
 # Fuentes de datos por empresa
 
-Cada empresa puede vincular **una o varias conexiones de solo lectura**
-(PostgreSQL/Supabase, MySQL o API REST de su sitio web) en el panel
-**Fuentes de datos** y asignarlas a sus bots. Cuando un cliente pregunta
+El superadministrador puede vincular **una o varias conexiones de solo lectura**
+(PostgreSQL/Supabase, MySQL o API REST del sitio web de cada empresa) en
+**Configuración central → Fuentes de datos** y asignarlas a sus bots. Las
+empresas no ven esta sección ni pueden acceder por URL directa. Cuando un cliente pregunta
 por un producto, precio o stock, la IA consulta la fuente en vivo y
 responde con datos reales. Si la fuente no responde o no encuentra el
 producto, la IA **no inventa**: dice que lo verifica con el equipo y el
