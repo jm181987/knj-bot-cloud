@@ -97,12 +97,20 @@ REST del CRM (`https://www.grupozarko.com.br`,
 mapeo `producto`/`sku`/`precio`/`stock`/`moneda`/`imagen`), prueba de
 conexión al conectar con vista previa de productos y asignación al bot
 Mathias si existe en esa empresa. Si la clave falla, el error se
-muestra exacto sin perder lo pegado. Si Zarko ya está conectado, la
+muestra exacto con la huella de lo pegado, sin volver a mostrar la clave completa. Si Zarko ya está conectado, la
 tarjeta muestra el semáforo y permite **Probar conexión** o
 **Reconectar Zarko** pegando una clave nueva, sin duplicar la conexión.
 La clave se genera en el CRM Zarko → Stock → Conexión KNJ y se guarda
-cifrada, nunca se muestra de vuelta. El preset «Zarko (CRM)» del
-formulario completo sigue disponible para editar todo a mano.
+cifrada, nunca se muestra de vuelta: la tarjeta y todo mensaje de
+error muestran siempre la **huella** (6 hex de sha256) y los
+**últimos 4** de la clave guardada o pegada, para compararla con la
+huella que muestra el CRM sin exponer la clave completa. Si Mathias
+tiene otra conexión de stock Zarko activa (ej. una PostgreSQL
+anterior con error), la tarjeta lo avisa con un botón para
+desactivarla ahí mismo y, al conectar Zarko, la desactiva en el mismo
+paso sin borrar su configuración: el bot queda solo con la conexión
+Zarko REST. El preset «Zarko (CRM)» del formulario completo sigue
+disponible para editar todo a mano.
 
 ## Paso 2 · Mapeo de campos
 

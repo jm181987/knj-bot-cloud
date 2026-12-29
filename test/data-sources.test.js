@@ -5,7 +5,8 @@ import {
  openDataSourceSecret,assertRestUrlAllowed,isPrivateAddress,mapRestRows,
  detectProductIntent,extractProductQuery,formatDataSourceContext,
  createDataSourceStore,createDataSourceAlerter,dataSourcesView,
- dataSourcesRequest,defaultAdapters,zarkoDataSourcePreset
+ dataSourcesRequest,defaultAdapters,zarkoDataSourcePreset,
+ zarkoKeyHint,findZarkoConnection
 } from '../src/data-sources.js';
 import {tenantTextReply} from '../src/tenant-reply.js';
 import {createServer} from 'node:http';
@@ -618,8 +619,8 @@ test('conectar Zarko en un paso: solo pegar la clave, todo automático',async()=
  assert.deepEqual(pool.state.sources[0].config,zarkoDataSourcePreset.config);
  assert.deepEqual(pool.state.links,[{source_id:pool.state.sources[0].id,bot_id:10}]);
  assert.equal(pool.state.sources[0].last_status,'ok');
- // Ya conectado: estado + Probar/Reconectar; clave mala no pierde lo pegado
- // ni duplica la conexión.
+ // Ya conectado: estado + Probar/Reconectar; clave mala muestra su huella
+ // sin re-exponer la clave completa ni duplicar la conexión.
  const connected=dataSourcesView({companies,bots,
   sources:await store.dataSourceList(['1','2']),csrf:'c'});
  assert.match(connected,/Reconectar Zarko/);
@@ -632,7 +633,7 @@ test('conectar Zarko en un paso: solo pegar la clave, todo automático',async()=
  assert.match(ctx.body,/rechazó la clave \(HTTP 401\)/);
  assert.match(ctx.body,/Regenerar clave/);
  assert.match(ctx.body,/47 caracteres, termina en …BBBB, huella [a-f0-9]{6}/);
- assert.ok(ctx.body.includes('value="knj_'+'B'.repeat(43)+'"'));
+ assert.ok(!ctx.body.includes('knj_'+'B'.repeat(43)));
  assert.equal(pool.state.sources.length,1);
  assert.equal(pool.state.sources[0].last_status,'error');
  // Clave truncada al copiar (401 en vivo 2026-12-29): no se guarda,
@@ -650,4 +651,113 @@ test('conectar Zarko en un paso: solo pegar la clave, todo automático',async()=
  assert.equal(pool.state.sources.length,1);
  assert.equal(seenSecret,'knj_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC');
  assert.equal(pool.state.sources[0].last_status,'ok');
+});
+
+test('Zarko: huella siempre visible y Mathias queda solo con la REST',async()=>{
+ const pool=fakePool();
+ let fail=false;
+ const store=createDataSourceStore(pool,{key:KEY,alerter:fakeAlerter(),
+  adapters:{
+   postgres:async()=>{throw Object.assign(Error('DS_AUTH_FAILED'),
+    {code:'DS_AUTH_FAILED'})},
+   rest:async()=>{
+    if(fail)throw Object.assign(Error('DS_REST_HTTP_401'),
+     {code:'DS_REST_HTTP_401'});
+    return [{product:'TV 43',sku:'TV43',price:19990,stock:4,currency:'UYU'}];
+   }}});
+ const companies=[{id:'1',name:'Grupo Zarko',canManage:true}];
+ const bots=[{id:'10',name:'Mathias',company_name:'Grupo Zarko'}];
+ const run=async(formData)=>{
+  const ctx={status:null,body:'',redirected:''};
+  await dataSourcesRequest({req:{method:'POST',url:'/data-sources'},res:{},
+   csrf:'c',actor:'jorge@knj.example',store,companies,bots,
+   readForm:async()=>({get:k=>formData.get(k)??null,getAll:()=>[]}),
+   html:(res,status,body)=>{ctx.status=status;ctx.body=body},
+   page:(title,body)=>body,redirect:(res,url)=>{ctx.redirected=url}});
+  return ctx;
+ };
+ // La conexión vieja: «stock Zarko» PostgreSQL activa, asignada a
+ // Mathias y con DS_AUTH_FAILED, como la que quedó en producción.
+ const old=await store.dataSourceCreate('1',
+  pgInput({name:'stock Zarko'}),'jorge@knj.example');
+ Object.assign(pool.state.sources[0],
+  {last_status:'error',last_error:'DS_AUTH_FAILED'});
+ const oldConfig=structuredClone(pool.state.sources[0].config);
+ // La tarjeta avisa y ofrece desactivarla ahí mismo, sin borrarla.
+ let view=dataSourcesView({companies,bots,
+  sources:await store.dataSourceList(['1']),csrf:'c'});
+ assert.match(view,/otra conexión de stock activa/);
+ assert.match(view,/«stock Zarko» \(PostgreSQL \/ Supabase, error DS_AUTH_FAILED\)/);
+ assert.match(view,/Desactivar «stock Zarko» ahora/);
+ // Solo cuentan duplicadas activas, de la empresa, de stock/Zarko y
+ // asignadas a Mathias.
+ const zc=findZarkoConnection(companies,bots,[
+  {id:1,company_id:1,name:'stock Zarko',type:'postgres',enabled:true,botIds:['10']},
+  {id:2,company_id:1,name:'stock Zarko',type:'postgres',enabled:false,botIds:['10']},
+  {id:3,company_id:1,name:'stock Zarko',type:'postgres',enabled:true,botIds:[]},
+  {id:4,company_id:1,name:'Precios web',type:'rest',enabled:true,botIds:['10'],
+   config:{baseUrl:'https://ejemplo.com'}}]);
+ assert.deepEqual(zc.duplicates.map(d=>d.id),[1]);
+ // Conectar en un paso desactiva la vieja en el mismo paso y el
+ // aviso trae huella + últimos 4 de la clave guardada.
+ const keyA='knj_'+'A'.repeat(43),hintA=zarkoKeyHint(keyA);
+ let ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
+  ['zarkoSecret',keyA]]));
+ assert.equal(ctx.status,200);
+ assert.match(ctx.body,/Se desactivó «stock Zarko» \(sin borrar su configuración\)/);
+ assert.match(ctx.body,new RegExp('Clave guardada: 47 caracteres, termina en …AAAA, huella '+hintA.fingerprint));
+ assert.ok(!ctx.body.includes(keyA));
+ assert.equal(pool.state.sources.length,2);
+ const oldRow=pool.state.sources.find(s=>s.id===old.id);
+ const restRow=pool.state.sources.find(s=>s.id!==old.id);
+ assert.equal(oldRow.enabled,false);
+ assert.deepEqual(oldRow.config,oldConfig);
+ assert.equal(restRow.enabled,true);
+ assert.deepEqual((await store.dataSourcesForBot('10')).map(s=>s.id),
+  [restRow.id]);
+ // La tarjeta muestra SIEMPRE la huella guardada (sin la clave) y ya
+ // no avisa duplicada; la PostgreSQL no expone huella de su clave.
+ const listed=await store.dataSourceList(['1']);
+ assert.deepEqual(listed.find(s=>s.id===restRow.id).secretHint,hintA);
+ assert.equal(listed.find(s=>s.id===old.id).secretHint,undefined);
+ assert.ok(!JSON.stringify(listed).includes(keyA));
+ view=dataSourcesView({companies,bots,sources:listed,csrf:'c'});
+ assert.match(view,new RegExp('Clave guardada: 47 caracteres, termina en …AAAA, huella '+hintA.fingerprint));
+ assert.ok(!view.includes(keyA));
+ assert.doesNotMatch(view,/otra conexión de stock activa/);
+ // Probar conexión con 401: el error trae la huella guardada.
+ fail=true;
+ ctx=await run(new Map([['csrf','c'],['action','test'],
+  ['id',String(restRow.id)]]));
+ assert.equal(ctx.status,400);
+ assert.match(ctx.body,new RegExp('Clave guardada: 47 caracteres, termina en …AAAA, huella '+hintA.fingerprint));
+ // Reconectar con clave rechazada: error y tarjeta con huella de la
+ // pegada/guardada nueva, sin exponerla completa.
+ const keyB='knj_'+'B'.repeat(43),hintB=zarkoKeyHint(keyB);
+ ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
+  ['zarkoSecret',keyB]]));
+ assert.equal(ctx.status,400);
+ assert.match(ctx.body,/rechazó la clave \(HTTP 401\)/);
+ assert.match(ctx.body,new RegExp('Clave guardada: 47 caracteres, termina en …BBBB, huella '+hintB.fingerprint));
+ assert.match(ctx.body,new RegExp('Clave pegada: 47 caracteres, termina en …BBBB, huella '+hintB.fingerprint));
+ assert.ok(!ctx.body.includes(keyB));
+ assert.equal(oldRow.enabled,false);
+ // Clave truncada: también huella + últimos 4 de lo pegado.
+ const keyD='knj_'+'D'.repeat(30),hintD=zarkoKeyHint(keyD);
+ ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
+  ['zarkoSecret',keyD]]));
+ assert.equal(ctx.status,400);
+ assert.match(ctx.body,/tiene 34 caracteres y debe tener 47/);
+ assert.match(ctx.body,new RegExp('Clave pegada: 34 caracteres, termina en …DDDD, huella '+hintD.fingerprint));
+ assert.ok(!ctx.body.includes(keyD));
+ // Si la vieja se reactiva, el botón de la tarjeta la desactiva.
+ await store.dataSourceToggle(['1'],old.id,true,'jorge@knj.example');
+ view=dataSourcesView({companies,bots,
+  sources:await store.dataSourceList(['1']),csrf:'c'});
+ assert.match(view,/Desactivar «stock Zarko» ahora/);
+ ctx=await run(new Map([['csrf','c'],['action','disable'],
+  ['id',String(old.id)]]));
+ assert.equal(ctx.redirected,'/data-sources?saved=1');
+ assert.equal(oldRow.enabled,false);
+ assert.deepEqual(oldRow.config,oldConfig);
 });
