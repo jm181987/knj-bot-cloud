@@ -44,6 +44,26 @@ export const dataSourceLimits=Object.freeze({
 export const dataSourceTypes=['postgres','mysql','rest'];
 export const mappingFields=['product','sku','price','stock','currency','url','image'];
 
+// Preset Zarko (CRM): solo precarga el formulario de creación para que
+// Jorge pegue la clave, asigne el bot Mathias y guarde. No incluye
+// ninguna credencial y todo queda editable; al guardar pasa por la
+// misma validación (normalizeDataSourceInput) que una fuente manual.
+export const zarkoDataSourcePreset=Object.freeze({
+ name:'Zarko stock',
+ type:'rest',
+ enabled:true,
+ config:Object.freeze({
+  baseUrl:'https://www.grupozarko.com.br',
+  path:'/api/knj/inventory?q={q}',
+  jsonPath:'data',
+  authType:'header',
+  headerName:'X-Api-Key',
+  allowPrivate:false,
+  mapping:Object.freeze({product:'producto',sku:'sku',price:'precio',
+   stock:'stock',currency:'moneda',url:'',image:'imagen'})
+ })
+});
+
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fail=code=>Object.assign(Error(code),{code});
 const cleanText=(v,max)=>String(v??'').trim().slice(0,max);
@@ -823,7 +843,8 @@ const select=(label,name,options,value)=>
 
 // values: valores del formulario (nuevo, edición o reintento con error).
 export function dataSourcesView({companies,bots,sources,csrf,values=null,
- editingId=null,preview=null,notice='',error='',isGlobalAdmin=false}){
+ editingId=null,preview=null,notice='',error='',isGlobalAdmin=false,
+ preset=null}){
  const manageable=companies.filter(c=>c.canManage);
  const v=values||{};
  const cfg=v.config||{};
@@ -835,13 +856,21 @@ export function dataSourcesView({companies,bots,sources,csrf,values=null,
 
  const guide='<details class="card ds-guide"><summary><strong>¿Cómo debo usarlo?</strong></summary>'+
   '<ol class="settings-steps">'+
-  '<li><strong>Paso 1 · Conexión:</strong> cargá la base (PostgreSQL/Supabase o MySQL) con un usuario de <em>solo lectura</em>, o la API REST del sitio web. La credencial se guarda cifrada y nunca se muestra.</li>'+
+  '<li><strong>Paso 1 · Conexión:</strong> cargá la base (PostgreSQL/Supabase o MySQL) con un usuario de <em>solo lectura</em>, o la API REST del sitio web. Para el CRM Zarko, tocá el preset «Zarko (CRM)»: precarga todo y solo pegás la clave. La credencial se guarda cifrada y nunca se muestra.</li>'+
   '<li><strong>Paso 2 · Mapeo:</strong> indicá la tabla/vista (recomendada: <code>knj_productos</code>) y qué columna es producto, SKU, precio, stock, moneda, link e imagen. Guardá y tocá «Probar conexión» para ver 5 filas reales.</li>'+
   '<li><strong>Paso 3 · Bots:</strong> asigná solo bots de esa empresa. Cuando un cliente pregunte precio/stock, la IA consulta la fuente en vivo y responde con datos reales; si la fuente falla, no inventa y avisa al admin.</li>'+
   '</ol><p>Guía completa con el SQL para crear el usuario de solo lectura en la base del cliente: <code>docs/fuentes-de-datos.md</code> del repositorio.</p></details>';
 
+ const presetBlock=!editingId?
+  '<div class="ds-actions"><span><strong>Preset rápido:</strong></span>'+
+  '<a class="ds-cancel" href="/data-sources?preset=zarko">Zarko (CRM)</a></div>'+
+  '<p>'+(preset==='zarko'?
+   'Preset Zarko (CRM) aplicado: pegá la clave, asigná el bot Mathias y guardá; después tocá «Probar conexión». Todo queda editable.':
+   'Precarga la API REST de Zarko (URL, ruta, header y mapeo): solo pegás la clave, asignás el bot Mathias y guardás. Todo queda editable.')+
+  '</p>':'';
  const form=manageable.length?
   '<section class="card"><h2>'+(editingId?'Editar conexión':'Nueva conexión')+'</h2>'+
+  presetBlock+
   '<form method="post"><input type="hidden" name="csrf" value="'+esc(csrf)+'">'+
   (editingId?'<input type="hidden" name="id" value="'+esc(editingId)+'">':'')+
   '<h3>Paso 1 · Conexión</h3><div class="ds-grid">'+
@@ -870,8 +899,11 @@ export function dataSourcesView({companies,bots,sources,csrf,values=null,
    (cfg.allowPrivate?' checked':'')+'> Permitir destino en red interna (solo admin global)</label>':'')+
   '</div><div class="ds-grid">'+
   '<label>Credencial (clave de la base o token API)'+
-  '<input type="password" name="secret" autocomplete="new-password" maxlength="2000" placeholder="'+
-  (v.hasSecret?'Guardada — dejá vacío para conservarla':'Se guarda cifrada, nunca se muestra')+'"></label>'+
+  '<input type="password" name="secret" autocomplete="new-password" maxlength="2000"'+
+  (preset==='zarko'&&!editingId?' autofocus':'')+' placeholder="'+
+  (v.hasSecret?'Guardada — dejá vacío para conservarla':
+   preset==='zarko'?'Pegá la clave de Zarko — se guarda cifrada, nunca se muestra':
+   'Se guarda cifrada, nunca se muestra')+'"></label>'+
   (v.hasSecret?'<label class="ds-check"><input type="checkbox" name="clearSecret" value="yes"> Borrar la credencial guardada</label>':'')+
   '</div>'+
   '<h3>Paso 2 · Mapeo de campos</h3><div class="ds-grid">'+
@@ -948,10 +980,10 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
  store,readForm,html,page,redirect,isGlobalAdmin=false}){
  const companyIds=companies.map(c=>String(c.id));
  const manageableIds=companies.filter(c=>c.canManage).map(c=>String(c.id));
- const render=async(status,{notice='',error='',values=null,editingId=null,preview=null}={})=>{
+ const render=async(status,{notice='',error='',values=null,editingId=null,preview=null,preset=null}={})=>{
   const sources=await store.dataSourceList(companyIds);
   html(res,status,page('Fuentes de datos',dataSourcesView({
-   companies,bots,sources,csrf,values,editingId,preview,notice,error,isGlobalAdmin})));
+   companies,bots,sources,csrf,values,editingId,preview,notice,error,isGlobalAdmin,preset})));
   return true;
  };
  if(req.method==='GET'){
@@ -968,6 +1000,8 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
     enabled:source.enabled,config:source.config,botIds:source.botIds,
     hasSecret:source.hasSecret}});
   }
+  if(q.get('preset')==='zarko')
+   return render(200,{preset:'zarko',values:structuredClone(zarkoDataSourcePreset)});
   return render(200,{notice:q.get('saved')==='1'?'Conexión guardada. Probala con «Probar conexión».':
    q.get('deleted')==='1'?'Conexión borrada.':''});
  }

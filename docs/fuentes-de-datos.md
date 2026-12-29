@@ -87,6 +87,17 @@ clave (ej. `X-Api-Key`). Por seguridad, los destinos en red privada o
 metadata cloud están bloqueados; solo el admin global puede habilitar
 red interna para una conexión puntual (sitio en la misma red que KNJ).
 
+#### Preset «Zarko (CRM)»
+
+Al crear una conexión, el botón **Zarko (CRM)** precarga la API de
+inventario del CRM Zarko: tipo API REST, URL base
+`https://www.grupozarko.com.br`, ruta `/api/knj/inventory?q={q}`,
+autenticación por header `X-Api-Key`, ruta JSON `data`, mapeo
+`producto`/`sku`/`precio`/`stock`/`moneda`/`imagen` y nombre sugerido
+«Zarko stock». Solo falta pegar la clave, asignar el bot Mathias y
+guardar; después, **Probar conexión**. Todo queda editable y la clave
+se guarda cifrada, nunca se muestra de vuelta.
+
 ## Paso 2 · Mapeo de campos
 
 Indicar qué columna/campo es **producto** (obligatorio), SKU, precio,
