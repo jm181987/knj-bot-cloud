@@ -606,13 +606,13 @@ test('conectar Zarko en un paso: solo pegar la clave, todo automático',async()=
  assert.equal(pool.state.sources.length,0);
  // Solo la clave: crea preset, asigna Mathias, prueba y muestra preview.
  ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
-  ['zarkoSecret','clave-zarko-1']]));
+  ['zarkoSecret','knj_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA']]));
  assert.equal(ctx.status,200);
  assert.match(ctx.body,/Zarko conectado/);
  assert.match(ctx.body,/Vista previa · Zarko stock/);
  assert.match(ctx.body,/TV 43/);
- assert.ok(!ctx.body.includes('clave-zarko-1'));
- assert.equal(seenSecret,'clave-zarko-1');
+ assert.ok(!ctx.body.includes('knj_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'));
+ assert.equal(seenSecret,'knj_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
  assert.equal(pool.state.sources.length,1);
  assert.equal(pool.state.sources[0].company_id,1);
  assert.deepEqual(pool.state.sources[0].config,zarkoDataSourcePreset.config);
@@ -626,20 +626,28 @@ test('conectar Zarko en un paso: solo pegar la clave, todo automático',async()=
  assert.match(connected,/● Conectada/);
  fail=true;
  ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
-  ['zarkoSecret','clave-mala']]));
+  ['zarkoSecret','knj_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB']]));
  assert.equal(ctx.status,400);
  assert.match(ctx.body,/la prueba falló/);
  assert.match(ctx.body,/rechazó la clave \(HTTP 401\)/);
  assert.match(ctx.body,/Regenerar clave/);
- assert.ok(ctx.body.includes('value="clave-mala"'));
+ assert.match(ctx.body,/47 caracteres, termina en …BBBB, huella [a-f0-9]{6}/);
+ assert.ok(ctx.body.includes('value="knj_'+'B'.repeat(43)+'"'));
  assert.equal(pool.state.sources.length,1);
  assert.equal(pool.state.sources[0].last_status,'error');
+ // Clave truncada al copiar (401 en vivo 2026-12-29): no se guarda,
+ // error exacto con la longitud recibida.
+ ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
+  ['zarkoSecret','knj_'+'D'.repeat(30)]]));
+ assert.equal(ctx.status,400);
+ assert.match(ctx.body,/tiene 34 caracteres y debe tener 47/);
+ assert.equal(pool.state.sources.length,1);
  // Reconectar con clave buena reutiliza la misma conexión.
  fail=false;
  ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
-  ['zarkoSecret','  clave-zarko-2  ']]));
+  ['zarkoSecret','  knj_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC  ']]));
  assert.equal(ctx.status,200);
  assert.equal(pool.state.sources.length,1);
- assert.equal(seenSecret,'clave-zarko-2');
+ assert.equal(seenSecret,'knj_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC');
  assert.equal(pool.state.sources[0].last_status,'ok');
 });
