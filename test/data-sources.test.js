@@ -1,0 +1,456 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+ normalizeDataSourceInput,buildSqlQuery,sealDataSourceSecret,
+ openDataSourceSecret,assertRestUrlAllowed,isPrivateAddress,mapRestRows,
+ detectProductIntent,extractProductQuery,formatDataSourceContext,
+ createDataSourceStore,createDataSourceAlerter,dataSourcesView,
+ dataSourcesRequest,defaultAdapters
+} from '../src/data-sources.js';
+import {tenantTextReply} from '../src/tenant-reply.js';
+
+const KEY='a'.repeat(64);
+const pgInput=(over={})=>normalizeDataSourceInput({
+ name:'Stock tienda',type:'postgres',enabled:'yes',host:'db.ejemplo.com',
+ port:'5432',database:'tienda',user:'knj_lectura',table:'knj_productos',
+ ssl:'require',secret:'clave-secreta-123',botIds:['10'],
+ map_product:'producto',map_sku:'sku',map_price:'precio',
+ map_stock:'stock',map_currency:'moneda',map_url:'url',map_image:'imagen',
+ ...over});
+
+// Pool fake con la misma semántica de alcance que el SQL real:
+// company_id en el WHERE, asignación solo a bots de la misma empresa
+// y rollback real (snapshot) para probar atomicidad.
+function fakePool(){
+ const state={
+  companies:[{id:1,name:'Empresa A'},{id:2,name:'Empresa B'}],
+  bots:[{id:10,company_id:1},{id:11,company_id:1},{id:20,company_id:2}],
+  sources:[],links:[],audits:[],nextId:1,snapshot:null
+ };
+ const scoped=(id,ids)=>state.sources.find(s=>String(s.id)===String(id)&&
+  ids.map(String).includes(String(s.company_id)));
+ async function query(sql,params=[]){
+  const q=sql.replace(/\s+/g,' ');
+  if(q==='BEGIN'){state.snapshot=structuredClone(
+   {sources:state.sources,links:state.links,audits:state.audits,nextId:state.nextId});
+   return {rows:[],rowCount:0}}
+  if(q==='COMMIT'){state.snapshot=null;return {rows:[],rowCount:0}}
+  if(q==='ROLLBACK'){if(state.snapshot)Object.assign(state,state.snapshot);
+   state.snapshot=null;return {rows:[],rowCount:0}}
+  if(q.startsWith('CREATE'))return {rows:[],rowCount:0};
+  if(q.includes('count(*)::int AS n FROM public.knj_data_sources'))
+   return {rows:[{n:state.sources.filter(s=>String(s.company_id)===String(params[0])).length}],rowCount:1};
+  if(q.startsWith('INSERT INTO public.knj_data_sources')){
+   const [companyId,name,type,enabled,config,cipher,actor]=params;
+   if(!state.companies.some(c=>String(c.id)===String(companyId)))
+    return {rows:[],rowCount:0};
+   const row={id:state.nextId++,company_id:Number(companyId),name,type,enabled,
+    config:JSON.parse(config),secret_cipher:cipher,last_status:'unknown',
+    last_error:null,last_checked_at:null,created_by:actor};
+   state.sources.push(row);
+   return {rows:[row],rowCount:1};
+  }
+  if(q.startsWith('UPDATE public.knj_data_sources SET name=')){
+   const [id,ids,name,type,enabled,config,cipher]=params;
+   const row=scoped(id,ids);
+   if(!row)return {rows:[],rowCount:0};
+   Object.assign(row,{name,type,enabled,config:JSON.parse(config),secret_cipher:cipher});
+   return {rows:[row],rowCount:1};
+  }
+  if(q.startsWith('UPDATE public.knj_data_sources SET enabled=')){
+   const row=scoped(params[0],params[1]);
+   if(!row)return {rows:[],rowCount:0};
+   row.enabled=params[2];
+   return {rows:[row],rowCount:1};
+  }
+  if(q.includes('SET last_status=')){
+   const row=state.sources.find(s=>String(s.id)===String(params[0]));
+   if(row){row.last_status=params[1];row.last_error=params[2];
+    row.last_checked_at=new Date()}
+   return {rows:[],rowCount:row?1:0};
+  }
+  if(q.startsWith('DELETE FROM public.knj_data_source_bots')){
+   state.links=state.links.filter(l=>String(l.source_id)!==String(params[0]));
+   return {rows:[],rowCount:1};
+  }
+  if(q.startsWith('INSERT INTO public.knj_data_source_bots')){
+   const [sourceId,botIds,companyId]=params;
+   let inserted=0;
+   for(const botId of botIds){
+    const bot=state.bots.find(b=>String(b.id)===String(botId)&&
+     String(b.company_id)===String(companyId));
+    if(bot&&!state.links.some(l=>String(l.source_id)===String(sourceId)&&
+       String(l.bot_id)===String(botId))){
+     state.links.push({source_id:Number(sourceId),bot_id:Number(botId)});
+     inserted++;
+    }
+   }
+   return {rows:[],rowCount:inserted};
+  }
+  if(q.includes('AS bot_ids')){
+   const ids=params[0].map(String);
+   const rows=state.sources.filter(s=>ids.includes(String(s.company_id)))
+    .map(s=>({...s,bot_ids:state.links
+     .filter(l=>l.source_id===s.id).map(l=>l.bot_id)}));
+   return {rows,rowCount:rows.length};
+  }
+  if(q.includes('sb.bot_id=$1')){
+   const bot=state.bots.find(b=>String(b.id)===String(params[0]));
+   const rows=state.sources.filter(s=>s.enabled&&bot&&
+    s.company_id===bot.company_id&&
+    state.links.some(l=>l.source_id===s.id&&String(l.bot_id)===String(params[0])));
+   return {rows,rowCount:rows.length};
+  }
+  if(q.startsWith('SELECT * FROM public.knj_data_sources')){
+   const row=scoped(params[0],params[1]);
+   return {rows:row?[row]:[],rowCount:row?1:0};
+  }
+  if(q.startsWith('DELETE FROM public.knj_data_sources')){
+   const row=scoped(params[0],params[1]);
+   if(!row)return {rows:[],rowCount:0};
+   state.sources=state.sources.filter(s=>s.id!==row.id);
+   state.links=state.links.filter(l=>l.source_id!==row.id);
+   return {rows:[{id:row.id}],rowCount:1};
+  }
+  if(q.startsWith('INSERT INTO public.knj_data_source_audit')){
+   state.audits.push({company_id:params[0],source_id:params[1],
+    actor:params[2],action:params[3],detail:JSON.parse(params[4])});
+   return {rows:[],rowCount:1};
+  }
+  throw Error('fake pool: SQL no soportado: '+q.slice(0,120));
+ }
+ return {state,query,connect:async()=>({query,release(){}})};
+}
+
+const fakeAlerter=()=>({failures:[],successes:[],
+ failure(v){this.failures.push(v)},success(v){this.successes.push(v)}});
+
+test('input válido y rechazos: mapeo/tabla/host/URL con inyección',()=>{
+ const ok=pgInput();
+ assert.equal(ok.config.table,'knj_productos');
+ assert.deepEqual(ok.botIds,['10']);
+ assert.throws(()=>pgInput({map_product:'producto; DROP TABLE x'}),
+  /invalid_mapping/);
+ assert.throws(()=>pgInput({table:'productos;DELETE'}),/invalid_table/);
+ assert.throws(()=>pgInput({table:'a.b.c'}),/invalid_table/);
+ assert.throws(()=>pgInput({host:'169.254.169.254'}),/invalid_host/);
+ assert.throws(()=>pgInput({map_product:''}),/invalid_mapping/);
+ const rest=normalizeDataSourceInput({name:'Web',type:'rest',
+  baseUrl:'https://tienda.ejemplo.com/',path:'/productos?q={q}',
+  jsonPath:'data',authType:'bearer',secret:'tok',allowPrivate:'yes',
+  map_product:'nombre'});
+ assert.equal(rest.config.baseUrl,'https://tienda.ejemplo.com');
+ // allowPrivate solo lo habilita el admin global.
+ assert.equal(rest.config.allowPrivate,false);
+ const restAdmin=normalizeDataSourceInput({name:'Web',type:'rest',
+  baseUrl:'http://192.168.1.10:3000',path:'/p?q={q}',authType:'none',
+  allowPrivate:'yes',map_product:'nombre'},{canAllowPrivate:true});
+ assert.equal(restAdmin.config.allowPrivate,true);
+ assert.throws(()=>normalizeDataSourceInput({name:'Web',type:'rest',
+  baseUrl:'javascript:alert(1)',map_product:'nombre'}),/invalid_url/);
+});
+
+test('SQL parametrizado, identificadores citados y LIMIT',()=>{
+ const {config}=pgInput();
+ const pg=buildSqlQuery('postgres',config,"remera' OR 1=1 --",5);
+ assert.match(pg.text,/"producto" AS "product"/);
+ assert.match(pg.text,/ILIKE \$1/);
+ assert.match(pg.text,/LIMIT 5$/);
+ assert.ok(!pg.text.includes('OR 1=1'));
+ assert.deepEqual(pg.params,["%remera' OR 1=1 --%"]);
+ const my=buildSqlQuery('mysql',config,'100%_x',8);
+ assert.match(my.text,/`producto` AS `product`/);
+ assert.match(my.text,/LIKE \?/);
+ assert.deepEqual(my.params,['%100\\%\\_x%']);
+});
+
+test('secreto cifrado: roundtrip, no aparece en claro, otra empresa no abre',()=>{
+ const sealed=sealDataSourceSecret(KEY,1,'clave-secreta-123');
+ assert.ok(!sealed.includes('clave-secreta-123'));
+ assert.equal(openDataSourceSecret(KEY,1,sealed),'clave-secreta-123');
+ assert.throws(()=>openDataSourceSecret(KEY,2,sealed),
+  e=>e.code==='DS_SECRET_INVALID');
+ assert.throws(()=>sealDataSourceSecret('',1,'x'),
+  e=>e.code==='DS_KEY_MISSING');
+});
+
+test('SSRF: privados y metadata bloqueados, público ok, allowPrivate ok',async()=>{
+ assert.equal(isPrivateAddress('10.0.0.5'),true);
+ assert.equal(isPrivateAddress('172.16.1.1'),true);
+ assert.equal(isPrivateAddress('8.8.8.8'),false);
+ const lookupPublic=async()=>[{address:'93.184.216.34',family:4}];
+ const lookupPrivate=async()=>[{address:'192.168.1.5',family:4}];
+ await assert.rejects(assertRestUrlAllowed('http://127.0.0.1/admin'),
+  e=>e.code==='DS_SSRF_BLOCKED');
+ await assert.rejects(assertRestUrlAllowed('http://169.254.169.254/latest'),
+  e=>e.code==='DS_SSRF_BLOCKED');
+ await assert.rejects(assertRestUrlAllowed('https://interno.ejemplo.com/x',
+  {lookupFn:lookupPrivate}),e=>e.code==='DS_SSRF_BLOCKED');
+ const ok=await assertRestUrlAllowed('https://tienda.ejemplo.com/x',
+  {lookupFn:lookupPublic});
+ assert.equal(ok.hostname,'tienda.ejemplo.com');
+ const internal=await assertRestUrlAllowed('http://192.168.1.10:3000/x',
+  {allowPrivate:true});
+ assert.equal(internal.hostname,'192.168.1.10');
+});
+
+test('REST: dot-path, mapeo, filtro, auth y límite de tamaño',async()=>{
+ const config={baseUrl:'https://tienda.ejemplo.com',path:'/p?q={q}',
+  jsonPath:'data.items',authType:'header',headerName:'X-Api-Key',
+  allowPrivate:false,
+  mapping:{product:'nombre',sku:'sku',price:'precio.valor',stock:'stock',
+   currency:'',url:'link',image:''}};
+ const payload={data:{items:[
+  {nombre:'Remera básica',sku:'REM-1',precio:{valor:499},stock:12,link:'https://x/1'},
+  {nombre:'Pantalón',sku:'PAN-1',precio:{valor:999},stock:0,link:'https://x/2'}]}};
+ const rows=mapRestRows(payload,config,'remera',8);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].price,499);
+
+ let seenHeaders,seenUrl;
+ const fetchImpl=async(url,opts)=>{
+  seenUrl=String(url);seenHeaders=opts.headers;
+  return new Response(JSON.stringify(payload),
+   {status:200,headers:{'content-type':'application/json'}});
+ };
+ const found=await defaultAdapters.rest(config,'token-secreto','pantalón',8,
+  {fetchImpl,lookupFn:async()=>[{address:'93.184.216.34',family:4}]});
+ assert.equal(found.length,1);
+ assert.equal(seenHeaders['X-Api-Key'],'token-secreto');
+ assert.ok(seenUrl.includes('q=pantal%C3%B3n'));
+ await assert.rejects(defaultAdapters.rest(config,'','x',8,{
+  fetchImpl:async()=>new Response('x'.repeat(1024*1024+1),{status:200}),
+  lookupFn:async()=>[{address:'93.184.216.34',family:4}]}),
+  e=>e.code==='DS_REST_TOO_LARGE');
+ await assert.rejects(defaultAdapters.rest(config,'','x',8,{
+  fetchImpl:async()=>new Response('no', {status:503}),
+  lookupFn:async()=>[{address:'93.184.216.34',family:4}]}),
+  e=>e.code==='DS_REST_HTTP_503');
+});
+
+test('store: aislamiento A/B, asignación cruzada rechazada, secreto oculto',async()=>{
+ const pool=fakePool();
+ const store=createDataSourceStore(pool,{key:KEY,alerter:fakeAlerter(),
+  adapters:{postgres:async()=>[{product:'Remera',sku:'R1',price:10,stock:3}]}});
+ const created=await store.dataSourceCreate('1',pgInput(),'dueno@a.com');
+ assert.equal(created.hasSecret,true);
+ assert.ok(!JSON.stringify(created).includes('clave-secreta-123'));
+ assert.ok(!JSON.stringify(created).includes('secret_cipher'));
+ // La empresa B no la ve ni la toca.
+ assert.deepEqual(await store.dataSourceList(['2']),[]);
+ await assert.rejects(store.dataSourceUpdate(['2'],created.id,pgInput(),'x@b.com'),
+  e=>e.code==='not_found');
+ await assert.rejects(store.dataSourceDelete(['2'],created.id,'x@b.com'),
+  e=>e.code==='not_found');
+ await assert.rejects(store.dataSourceTest(['2'],created.id,'x@b.com'),
+  e=>e.code==='not_found');
+ // Asignar un bot de otra empresa: rechazo y rollback (no queda creada).
+ await assert.rejects(
+  store.dataSourceCreate('1',pgInput({botIds:['20']}),'dueno@a.com'),
+  e=>e.code==='forbidden_bot');
+ assert.equal((await store.dataSourceList(['1'])).length,1);
+ // Auditoría sin secretos.
+ assert.ok(pool.state.audits.some(a=>a.action==='create'));
+ assert.ok(!JSON.stringify(pool.state.audits).includes('clave-secreta-123'));
+});
+
+test('probar conexión: vista previa de 5, semáforo y alerta en falla',async()=>{
+ const pool=fakePool();
+ const alerter=fakeAlerter();
+ let fail=false,seenSecret='';
+ const store=createDataSourceStore(pool,{key:KEY,alerter,adapters:{
+  postgres:async(config,secret)=>{
+   seenSecret=secret;
+   if(fail)throw Object.assign(Error('x'),{code:'DS_AUTH_FAILED'});
+   return Array.from({length:10},(_,i)=>({product:'P'+i,sku:'S'+i,price:i,stock:i}));
+  }}});
+ const created=await store.dataSourceCreate('1',pgInput(),'dueno@a.com');
+ const {rows}=await store.dataSourceTest(['1'],created.id,'dueno@a.com');
+ assert.equal(rows.length,5);
+ assert.equal(seenSecret,'clave-secreta-123');
+ let listed=(await store.dataSourceList(['1']))[0];
+ assert.equal(listed.last_status,'ok');
+ fail=true;
+ await assert.rejects(store.dataSourceTest(['1'],created.id,'dueno@a.com'),
+  e=>e.code==='DS_AUTH_FAILED');
+ listed=(await store.dataSourceList(['1']))[0];
+ assert.equal(listed.last_status,'error');
+ assert.equal(listed.last_error,'DS_AUTH_FAILED');
+ assert.equal(alerter.failures.length,1);
+});
+
+test('bot solo usa fuentes propias asignadas y habilitadas',async()=>{
+ const pool=fakePool();
+ const calls=[];
+ const store=createDataSourceStore(pool,{key:KEY,alerter:fakeAlerter(),adapters:{
+  postgres:async(config,secret,query)=>{
+   calls.push(config.database);
+   return [{product:'De '+config.database,sku:'X',price:1,stock:1}];
+  }}});
+ await store.dataSourceCreate('1',pgInput({database:'a',botIds:['10']}),'a@a.com');
+ await store.dataSourceCreate('2',pgInput({database:'b',botIds:['20']}),'b@b.com');
+ const disabled=await store.dataSourceCreate('1',
+  pgInput({database:'a-off',botIds:['10'],enabled:'no'}),'a@a.com');
+ assert.equal(disabled.enabled,false);
+ // Asignación cruzada metida a mano: igual no se usa (JOIN por empresa).
+ pool.state.links.push({source_id:1,bot_id:20});
+ const mine=await store.dataSourceSearchForBot('10','remera');
+ assert.deepEqual(mine.results.map(r=>r.product),['De a']);
+ const other=await store.dataSourceSearchForBot('20','remera');
+ assert.deepEqual(other.results.map(r=>r.product),['De b']);
+ assert.deepEqual(calls,['a','b']);
+});
+
+test('IA: intención es/pt, contexto con datos y fallback sin inventar',async()=>{
+ assert.equal(detectProductIntent('¿Cuánto cuesta la remera?'),true);
+ assert.equal(detectProductIntent('Vocês têm estoque da camiseta?'),true);
+ assert.equal(detectProductIntent('Hola, ¿cómo están?'),false);
+ assert.equal(extractProductQuery('¿Tienen stock de remera básica?'),
+  'remera basica');
+ const ctx=formatDataSourceContext({results:[{product:'Remera',sku:'R1',
+  price:499,stock:0,currency:'UYU',url:'',source:'Stock'}],failures:[]});
+ assert.match(ctx,/sin stock/);
+ assert.match(ctx,/no inventes/);
+ const fallback=formatDataSourceContext({results:[],
+  failures:[{code:'DS_TIMEOUT'}],query:'remera'});
+ assert.match(fallback,/No inventes precio ni stock/);
+
+ const pool=fakePool();
+ const alerter=fakeAlerter();
+ const store=createDataSourceStore(pool,{key:KEY,alerter,adapters:{
+  postgres:async()=>{throw Object.assign(Error('x'),{code:'DS_TIMEOUT'})}}});
+ await store.dataSourceCreate('1',pgInput(),'a@a.com');
+ assert.equal(await store.dataSourceContext('10','Hola, gracias'),'' );
+ const context=await store.dataSourceContext('10','¿Hay stock de remera?');
+ assert.match(context,/No inventes/);
+ assert.equal(alerter.failures.length,1);
+ // Bot sin fuentes: sin contexto, la IA sigue como siempre.
+ assert.equal(await store.dataSourceContext('11','¿Hay stock?'),'');
+});
+
+test('tenant-reply inyecta el contexto de la fuente en la referencia',async()=>{
+ let captured;
+ const studio={view:()=>({enabled:true,hasKey:true}),
+  replyFor:async(prompt,input)=>{captured=input;return 'Respuesta'}};
+ const db={tenantRules:async()=>[],runtimeReserve:async()=>true,
+  tenantKnowledge:async()=>'',
+  dataSourceContext:async()=>'DATOS VERIFICADOS: Remera stock 3'};
+ const out=await tenantTextReply({db,id:'10',cfg:{prompt:'x'},
+  body:'¿Hay stock de remera?',studio});
+ assert.equal(out.answer,'Respuesta');
+ assert.match(captured.reference,/DATOS VERIFICADOS/);
+});
+
+test('panel: pasos 1/2/3, sin secreto, handler crea y rechaza otra empresa',async()=>{
+ const view=dataSourcesView({
+  companies:[{id:'1',name:'Empresa A',canManage:true}],
+  bots:[{id:'10',name:'Bot A',company_id:'1',company_name:'Empresa A'}],
+  sources:[{id:1,company_id:1,name:'Stock',type:'postgres',enabled:true,
+   hasSecret:true,last_status:'ok',last_checked_at:new Date(),botIds:['10']}],
+  csrf:'csrf-token'});
+ assert.match(view,/Paso 1 · Conexión/);
+ assert.match(view,/Paso 2 · Mapeo/);
+ assert.match(view,/Paso 3 · Bots asignados/);
+ assert.match(view,/¿Cómo debo usarlo\?/);
+ assert.match(view,/Probar conexión/);
+ assert.ok(!view.includes('clave-secreta'));
+
+ const pool=fakePool();
+ const store=createDataSourceStore(pool,{key:KEY,alerter:fakeAlerter(),
+  adapters:{postgres:async()=>[{product:'Remera',sku:'R1',price:1,stock:2}]}});
+ const formData=new Map(Object.entries({
+  csrf:'csrf-token',action:'create',company:'2',name:'Stock',type:'postgres',
+  enabled:'yes',host:'db.ejemplo.com',port:'5432',database:'tienda',
+  user:'knj_lectura',table:'knj_productos',ssl:'require',secret:'s3cret',
+  map_product:'producto',map_sku:'sku',map_price:'precio',map_stock:'stock'}));
+ const makeReqRes=()=>({req:{method:'POST',url:'/data-sources'},
+  res:{},status:null,body:'',redirected:''});
+ const run=async ctx=>dataSourcesRequest({
+  req:ctx.req,res:ctx.res,csrf:'csrf-token',actor:'dueno@a.com',store,
+  companies:[{id:'1',name:'Empresa A',canManage:true}],
+  bots:[{id:'10',name:'Bot A',company_id:'1',company_name:'Empresa A'}],
+  readForm:async()=>({get:k=>formData.get(k)??null,
+   getAll:k=>k==='botIds'?['10']:[]}),
+  html:(res,status,body)=>{ctx.status=status;ctx.body=body},
+  page:(title,body)=>body,
+  redirect:(res,url)=>{ctx.redirected=url}});
+ // Empresa ajena (2) con alcance solo A: 403 y nada creado.
+ let ctx=makeReqRes();
+ await run(ctx);
+ assert.equal(ctx.status,403);
+ assert.equal(pool.state.sources.length,0);
+ // Empresa propia: crea y redirige; el secreto no vuelve en el HTML.
+ formData.set('company','1');
+ ctx=makeReqRes();
+ await run(ctx);
+ assert.equal(ctx.redirected,'/data-sources?saved=1');
+ assert.equal(pool.state.sources.length,1);
+ assert.ok(!JSON.stringify(pool.state.sources[0].config).includes('s3cret'));
+});
+
+test('alerter anti-spam: primera falla, silencio, recuperación',async()=>{
+ const sent=[];
+ let at=Date.now();
+ const env={PLAN_TELEGRAM_TOKEN:'123456:'+'A'.repeat(30),
+  PLAN_TELEGRAM_CHAT_ID:'999'};
+ const alerter=createDataSourceAlerter({env,now:()=>at,
+  send:async(env2,text)=>{sent.push(text)}});
+ const source={id:7,name:'Stock',company_id:1};
+ alerter.failure({source,botId:'10',code:'DS_TIMEOUT'});
+ alerter.failure({source,botId:'10',code:'DS_TIMEOUT'});
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(sent.length,1);
+ assert.match(sent[0],/DS_TIMEOUT/);
+ assert.ok(!sent[0].includes('clave'));
+ at+=61*60*1000;
+ alerter.failure({source,botId:'10',code:'DS_TIMEOUT'});
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(sent.length,2);
+ alerter.success({source});
+ await new Promise(r=>setTimeout(r,10));
+ assert.equal(sent.length,3);
+ assert.match(sent[2],/recuperada/);
+});
+
+test('handler: editar conserva secreto, probar muestra preview, borrar exige confirmación',async()=>{
+ const pool=fakePool();
+ const store=createDataSourceStore(pool,{key:KEY,alerter:fakeAlerter(),
+  adapters:{postgres:async(config,secret)=>[{product:'Remera '+secret,sku:'R1',price:1,stock:2}]}});
+ const created=await store.dataSourceCreate('1',pgInput(),'a@a.com');
+ const formData=new Map();
+ const run=async()=>{
+  const ctx={status:null,body:'',redirected:''};
+  await dataSourcesRequest({
+   req:{method:'POST',url:'/data-sources'},res:{},csrf:'c',actor:'a@a.com',store,
+   companies:[{id:'1',name:'Empresa A',canManage:true}],
+   bots:[{id:'10',name:'Bot A',company_id:'1',company_name:'Empresa A'}],
+   readForm:async()=>({get:k=>formData.get(k)??null,
+    getAll:k=>k==='botIds'?['10']:[]}),
+   html:(res,status,body)=>{ctx.status=status;ctx.body=body},
+   page:(title,body)=>body,redirect:(res,url)=>{ctx.redirected=url}});
+  return ctx;
+ };
+ // Editar sin cargar secreto: se conserva el guardado.
+ for(const [k,v] of Object.entries({csrf:'c',action:'update',id:String(created.id),
+  company:'1',name:'Stock editado',type:'postgres',enabled:'yes',
+  host:'db.ejemplo.com',port:'5432',database:'tienda',user:'knj_lectura',
+  table:'knj_productos',ssl:'require',secret:'',map_product:'producto',
+  map_sku:'sku',map_price:'precio',map_stock:'stock'}))formData.set(k,v);
+ let ctx=await run();
+ assert.equal(ctx.redirected,'/data-sources?saved=1');
+ // Probar: preview con el secreto conservado descifrado solo en backend.
+ formData.set('action','test');
+ ctx=await run();
+ assert.equal(ctx.status,200);
+ assert.match(ctx.body,/Vista previa/);
+ assert.match(ctx.body,/Remera clave-secreta-123/);
+ // Borrar sin confirmación: no borra. Con confirmación: borra.
+ formData.set('action','delete');
+ ctx=await run();
+ assert.equal(ctx.status,400);
+ assert.equal(pool.state.sources.length,1);
+ formData.set('confirm','yes');
+ ctx=await run();
+ assert.equal(ctx.redirected,'/data-sources?deleted=1');
+ assert.equal(pool.state.sources.length,0);
+});

@@ -160,7 +160,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    if(thread.manual)return await store.finish(job.id,'manual');
    if(job.kind==='instagram'&&!instagramWindowOpen(thread.last_inbound_at))return await store.finish(job.id,'inactive');
    const history=await store.history(job.bot_id,job.thread_id,job.id);
-   const adapter={tenantRules:id=>db.tenantRules(id),tenantKnowledge:id=>db.tenantKnowledge(id),runtimeReserve:id=>store.reserve(id,job.kind),visualFlowContactStage:async()=>thread.stage};
+   const adapter={tenantRules:id=>db.tenantRules(id),tenantKnowledge:id=>db.tenantKnowledge(id),runtimeReserve:id=>store.reserve(id,job.kind),visualFlowContactStage:async()=>thread.stage,dataSourceContext:(botId,body,history)=>db.dataSourceContext?db.dataSourceContext(botId,body,history):''};
    const result=await db.bookingReply?.(job.bot_id,job.kind+':'+job.thread_id,job.body)??await tenantTextReply({db:adapter,id:job.bot_id,cfg:{...cfg,channel:job.kind},body:job.body,history,studio,kind:job.kind,contact:job.thread_id});
    if(!result.answer)return await store.finish(job.id,result.status,result.source);
    const fresh=await store.thread(job.bot_id,job.thread_id),latest=await db.runtimeConfig(job.bot_id);
