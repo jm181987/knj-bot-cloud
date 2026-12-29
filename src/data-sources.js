@@ -64,6 +64,32 @@ export const zarkoDataSourcePreset=Object.freeze({
  })
 });
 
+// Tarjeta «Conectar Zarko» de un solo paso: empresa y bot se detectan
+// solos (empresa gestionable con «zarko» en el nombre; bot Mathias de
+// esa empresa, por company_id o company_name según el portal).
+export function findZarkoConnection(companies,bots,sources){
+ const company=(companies||[]).find(c=>c.canManage&&
+  /zarko/i.test(String(c.name||'')));
+ if(!company)return null;
+ const bot=(bots||[]).find(b=>/mathias/i.test(String(b.name||''))&&
+  (String(b.company_id||'')===String(company.id)||
+   String(b.company_name||'')===String(company.name)));
+ const source=(sources||[]).find(x=>
+  String(x.company_id)===String(company.id)&&x.type==='rest'&&
+  (x.config?.baseUrl===zarkoDataSourcePreset.config.baseUrl||
+   x.name===zarkoDataSourcePreset.name))||null;
+ return {company,bot:bot||null,source};
+}
+export function zarkoConnectInput(secret,botIds){
+ const c=zarkoDataSourcePreset.config,m=c.mapping;
+ return normalizeDataSourceInput({
+  name:zarkoDataSourcePreset.name,type:'rest',enabled:'yes',
+  baseUrl:c.baseUrl,path:c.path,jsonPath:c.jsonPath,authType:c.authType,
+  headerName:c.headerName,secret,
+  map_product:m.product,map_sku:m.sku,map_price:m.price,map_stock:m.stock,
+  map_currency:m.currency,map_url:m.url,map_image:m.image,botIds});
+}
+
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fail=code=>Object.assign(Error(code),{code});
 const cleanText=(v,max)=>String(v??'').trim().slice(0,max);
@@ -800,6 +826,8 @@ const errorLabels={
  invalid_json_path:'Ruta JSON inválida (ej. data o data.productos).',
  invalid_header:'Nombre de header inválido.',
  invalid_secret:'La credencial es demasiado larga.',
+ zarko_secret_required:'Pegá la clave de Zarko para conectar.',
+ zarko_company_missing:'No se encontró la empresa Zarko entre las que podés gestionar.',
  forbidden_company:'No tenés permiso sobre esa empresa.',
  forbidden_bot:'Solo podés asignar bots de la misma empresa que la conexión.',
  too_many_sources:'Esa empresa ya alcanzó el máximo de conexiones.',
@@ -844,7 +872,7 @@ const select=(label,name,options,value)=>
 // values: valores del formulario (nuevo, edición o reintento con error).
 export function dataSourcesView({companies,bots,sources,csrf,values=null,
  editingId=null,preview=null,notice='',error='',isGlobalAdmin=false,
- preset=null}){
+ preset=null,zarkoSecret=''}){
  const manageable=companies.filter(c=>c.canManage);
  const v=values||{};
  const cfg=v.config||{};
@@ -853,6 +881,28 @@ export function dataSourcesView({companies,bots,sources,csrf,values=null,
   b.name+(b.company_name?' · '+b.company_name:'')]));
  const companyNames=Object.fromEntries(companies.map(c=>[String(c.id),c.name]));
  const checkedBots=new Set([].concat(v.botIds||[]).map(String));
+
+ const zarko=findZarkoConnection(companies,bots,sources);
+ const zarkoCard=zarko?
+  '<section class="card"><h2>Conectar Zarko</h2>'+
+  (zarko.source?
+   '<p>'+statusHtml(zarko.source)+' · Bots: '+
+   esc((zarko.source.botIds||[]).map(id=>botNames[id]||('Bot '+id)).join(', ')||'ninguno asignado')+'</p>'+
+   '<p>Para reconectar, pegá una clave nueva de Zarko (Stock → Conexión KNJ). Todo lo demás es automático'+
+   (zarko.bot?', incluido asignar el bot '+esc(zarko.bot.name):'')+'.</p>'
+   :'<p>Solo pegás la clave: empresa '+esc(zarko.company.name)+
+   ', URL, ruta, header, mapeo, prueba de conexión'+
+   (zarko.bot?' y asignación al bot '+esc(zarko.bot.name):'')+
+   ' son automáticos. La clave se genera en el CRM Zarko → Stock → Conexión KNJ.</p>')+
+  '<form method="post"><input type="hidden" name="csrf" value="'+esc(csrf)+'">'+
+  '<div class="ds-grid"><label>Pegá la clave de Zarko'+
+  '<input type="password" name="zarkoSecret" autocomplete="new-password" maxlength="2000" autofocus '+
+  'value="'+esc(zarkoSecret)+'" placeholder="Pegá la clave de Zarko"></label></div>'+
+  '<div class="ds-actions"><button name="action" value="connect-zarko">'+
+  (zarko.source?'Reconectar Zarko':'Conectar Zarko')+'</button>'+
+  (zarko.source?'<input type="hidden" name="id" value="'+esc(zarko.source.id)+'">'+
+   '<button class="secondary" name="action" value="test">Probar conexión</button>':'')+
+  '</div></form></section>':'';
 
  const guide='<details class="card ds-guide"><summary><strong>¿Cómo debo usarlo?</strong></summary>'+
   '<ol class="settings-steps">'+
@@ -968,7 +1018,7 @@ export function dataSourcesView({companies,bots,sources,csrf,values=null,
   '<p>Cada empresa vincula sus bases o el sitio web en solo lectura; la IA de sus bots consulta stock y precios reales en vivo.</p>'+
   (notice?'<p class="setting-notice" role="status">'+esc(notice)+'</p>':'')+
   (error?'<p class="error" role="alert">'+esc(error)+'</p>':'')+
-  guide+form+previewHtml+
+  zarkoCard+guide+form+previewHtml+
   '<section class="card"><h2>Conexiones</h2>'+
   (items||'<p>Todavía no hay conexiones cargadas.</p>')+'</section>';
 }
@@ -980,10 +1030,10 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
  store,readForm,html,page,redirect,isGlobalAdmin=false}){
  const companyIds=companies.map(c=>String(c.id));
  const manageableIds=companies.filter(c=>c.canManage).map(c=>String(c.id));
- const render=async(status,{notice='',error='',values=null,editingId=null,preview=null,preset=null}={})=>{
+ const render=async(status,{notice='',error='',values=null,editingId=null,preview=null,preset=null,zarkoSecret=''}={})=>{
   const sources=await store.dataSourceList(companyIds);
   html(res,status,page('Fuentes de datos',dataSourcesView({
-   companies,bots,sources,csrf,values,editingId,preview,notice,error,isGlobalAdmin,preset})));
+   companies,bots,sources,csrf,values,editingId,preview,notice,error,isGlobalAdmin,preset,zarkoSecret})));
   return true;
  };
  if(req.method==='GET'){
@@ -1031,6 +1081,32 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
   botIds:form.getAll?form.getAll('botIds'):[form.get('botIds')].filter(Boolean)
  });
  try{
+  if(action==='connect-zarko'){
+   const secret=String(form.get('zarkoSecret')||'').trim();
+   const sources=await store.dataSourceList(companyIds);
+   const zarko=findZarkoConnection(companies,bots,sources);
+   if(!zarko)throw fail('zarko_company_missing');
+   if(!secret)throw fail('zarko_secret_required');
+   const botIds=[...new Set([...(zarko.source?.botIds||[]).map(String),
+    ...(zarko.bot?[String(zarko.bot.id)]:[])])];
+   const input=zarkoConnectInput(secret,botIds);
+   let source;
+   if(zarko.source)
+    source=await store.dataSourceUpdate(manageableIds,zarko.source.id,input,actor);
+   else
+    source=await store.dataSourceCreate(String(zarko.company.id),input,actor);
+   try{
+    const {rows}=await store.dataSourceTest(manageableIds,source.id,actor);
+    return render(200,{notice:'Zarko conectado: la fuente respondió en solo lectura'+
+     (zarko.bot?' y quedó asignada al bot '+zarko.bot.name:'')+'.',
+     preview:{name:source.name,rows}});
+   }catch(e){
+    // La conexión quedó guardada; el semáforo ya marcó el error.
+    const code=e?.code||e?.message;
+    return render(400,{error:'Zarko guardado, pero la prueba falló: '+errorText(code),
+     zarkoSecret:secret});
+   }
+  }
   if(action==='create'||action==='update'){
    const companyId=String(form.get('company')||'');
    const input=normalizeDataSourceInput(rawFromForm(),
@@ -1087,6 +1163,7 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
    botIds:form.getAll?form.getAll('botIds'):[]}:null;
   return render(status,{error:action==='delete'&&form.get('confirm')!=='yes'?
    'Marcá «Confirmo borrar» para borrar la conexión.':errorText(code),
-   values,editingId:action==='update'?id:null});
+   values,editingId:action==='update'?id:null,
+   zarkoSecret:action==='connect-zarko'?String(form.get('zarkoSecret')||''):''});
  }
 }

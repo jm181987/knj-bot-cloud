@@ -572,3 +572,72 @@ test('ruta /data-sources registrada: sin sesión redirige a login y con owner mu
  assert.equal(panel.status,200);
  assert.match(await panel.text(),/Fuentes de datos/);
 });
+
+test('conectar Zarko en un paso: solo pegar la clave, todo automático',async()=>{
+ const pool=fakePool();
+ let fail=false,seenSecret='';
+ const store=createDataSourceStore(pool,{key:KEY,alerter:fakeAlerter(),
+  adapters:{rest:async(config,secret)=>{
+   seenSecret=secret;
+   if(fail)throw Object.assign(Error('DS_AUTH_FAILED'),{code:'DS_AUTH_FAILED'});
+   return [{product:'TV 43',sku:'TV43',price:19990,stock:4,currency:'UYU'}];
+  }}});
+ const companies=[{id:'1',name:'Grupo Zarko',canManage:true},
+  {id:'2',name:'Otra',canManage:true}];
+ const bots=[{id:'10',name:'Mathias',company_name:'Grupo Zarko'}];
+ const run=async(formData)=>{
+  const ctx={status:null,body:'',redirected:''};
+  await dataSourcesRequest({req:{method:'POST',url:'/data-sources'},res:{},
+   csrf:'c',actor:'jorge@knj.example',store,companies,bots,
+   readForm:async()=>({get:k=>formData.get(k)??null,getAll:()=>[]}),
+   html:(res,status,body)=>{ctx.status=status;ctx.body=body},
+   page:(title,body)=>body,redirect:(res,url)=>{ctx.redirected=url}});
+  return ctx;
+ };
+ // Tarjeta de un solo campo, sin formulario completo que completar.
+ const view=dataSourcesView({companies,bots,sources:[],csrf:'c'});
+ assert.match(view,/Conectar Zarko/);
+ assert.match(view,/Pegá la clave de Zarko/);
+ assert.match(view,/name="zarkoSecret"/);
+ // Sin clave: error exacto, nada creado.
+ let ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],['zarkoSecret','']]));
+ assert.equal(ctx.status,400);
+ assert.match(ctx.body,/Pegá la clave de Zarko para conectar/);
+ assert.equal(pool.state.sources.length,0);
+ // Solo la clave: crea preset, asigna Mathias, prueba y muestra preview.
+ ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
+  ['zarkoSecret','clave-zarko-1']]));
+ assert.equal(ctx.status,200);
+ assert.match(ctx.body,/Zarko conectado/);
+ assert.match(ctx.body,/Vista previa · Zarko stock/);
+ assert.match(ctx.body,/TV 43/);
+ assert.ok(!ctx.body.includes('clave-zarko-1'));
+ assert.equal(seenSecret,'clave-zarko-1');
+ assert.equal(pool.state.sources.length,1);
+ assert.equal(pool.state.sources[0].company_id,1);
+ assert.deepEqual(pool.state.sources[0].config,zarkoDataSourcePreset.config);
+ assert.deepEqual(pool.state.links,[{source_id:pool.state.sources[0].id,bot_id:10}]);
+ assert.equal(pool.state.sources[0].last_status,'ok');
+ // Ya conectado: estado + Probar/Reconectar; clave mala no pierde lo pegado
+ // ni duplica la conexión.
+ const connected=dataSourcesView({companies,bots,
+  sources:await store.dataSourceList(['1','2']),csrf:'c'});
+ assert.match(connected,/Reconectar Zarko/);
+ assert.match(connected,/● Conectada/);
+ fail=true;
+ ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
+  ['zarkoSecret','clave-mala']]));
+ assert.equal(ctx.status,400);
+ assert.match(ctx.body,/la prueba falló/);
+ assert.ok(ctx.body.includes('value="clave-mala"'));
+ assert.equal(pool.state.sources.length,1);
+ assert.equal(pool.state.sources[0].last_status,'error');
+ // Reconectar con clave buena reutiliza la misma conexión.
+ fail=false;
+ ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
+  ['zarkoSecret','clave-zarko-2']]));
+ assert.equal(ctx.status,200);
+ assert.equal(pool.state.sources.length,1);
+ assert.equal(seenSecret,'clave-zarko-2');
+ assert.equal(pool.state.sources[0].last_status,'ok');
+});
