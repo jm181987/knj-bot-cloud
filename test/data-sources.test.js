@@ -8,6 +8,8 @@ import {
  dataSourcesRequest,defaultAdapters
 } from '../src/data-sources.js';
 import {tenantTextReply} from '../src/tenant-reply.js';
+import {createServer} from 'node:http';
+import {createAdmin} from '../src/admin.js';
 
 const KEY='a'.repeat(64);
 const pgInput=(over={})=>normalizeDataSourceInput({
@@ -453,4 +455,28 @@ test('handler: editar conserva secreto, probar muestra preview, borrar exige con
  ctx=await run();
  assert.equal(ctx.redirected,'/data-sources?deleted=1');
  assert.equal(pool.state.sources.length,0);
+});
+
+test('ruta /data-sources registrada: sin sesión redirige a login y con owner muestra el panel',async t=>{
+ // Regresión #93: la ruta existía en admin.js pero faltaba en la lista de
+ // rutas conocidas, así que el handler devolvía false y app.js daba 404.
+ const adminEmail='root@example.invalid',password='long-admin-password-123';
+ const commercial={ready:()=>true,
+  companies:async()=>[{id:1,name:'Empresa A'}],
+  managedBots:async()=>[{id:10,name:'Bot A',company_id:1,company_name:'Empresa A',local_runtime:true}],
+  dataSourceList:async()=>[]};
+ const admin=createAdmin({db:{},env:{SAAS_ADMIN_ENABLED:'true',ADMIN_EMAIL:adminEmail,ADMIN_PASSWORD:password},commercial});
+ const server=createServer(async(req,res)=>{if(!await admin(req,res)){res.writeHead(404);res.end('Página no encontrada')}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections()}));
+ const base='http://127.0.0.1:'+server.address().port;
+ const anon=await fetch(base+'/data-sources',{redirect:'manual'});
+ assert.equal(anon.status,303);
+ assert.equal(anon.headers.get('location'),'/login');
+ const login=await fetch(base+'/login',{method:'POST',redirect:'manual',
+  body:new URLSearchParams({email:adminEmail,password})});
+ const cookie=login.headers.get('set-cookie').split(';')[0];
+ const panel=await fetch(base+'/data-sources',{headers:{Cookie:cookie}});
+ assert.equal(panel.status,200);
+ assert.match(await panel.text(),/Fuentes de datos/);
 });
