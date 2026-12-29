@@ -140,7 +140,7 @@ export function normalizeDataSourceInput(raw,{canAllowPrivate=false}={}){
   product:raw?.map_product,sku:raw?.map_sku,price:raw?.map_price,
   stock:raw?.map_stock,currency:raw?.map_currency,url:raw?.map_url,
   image:raw?.map_image},type);
- const secret=String(raw?.secret??'');
+ const secret=String(raw?.secret??'').trim();
  if(secret.length>2000)throw fail('invalid_secret');
  const botIds=[...new Set([].concat(raw?.botIds??[]).map(String))]
   .filter(id=>/^\d{1,18}$/.test(id));
@@ -377,7 +377,7 @@ async function restSearch(config,secret,query,limit,{fetchImpl=fetch,lookupFn=lo
   {allowPrivate:config.allowPrivate===true,lookupFn});
  const headers={Accept:'application/json'};
  if(config.authType==='bearer'&&secret)headers.Authorization='Bearer '+secret;
- if(config.authType==='header'&&secret)headers[config.headerName]=secret;
+ if(config.authType==='header'&&secret)headers[config.headerName]=String(secret).trim();
  let response;
  try{
   response=await fetchImpl(url,{method:'GET',headers,redirect:'error',
@@ -844,7 +844,11 @@ const errorLabels={
  DS_TYPE_UNKNOWN:'Tipo de fuente desconocido.'
 };
 const errorText=code=>errorLabels[code]||
- (String(code||'').startsWith('DS_REST_HTTP_')?
+ (code==='DS_REST_HTTP_401'||code==='DS_REST_HTTP_403'?
+  'La API rechazó la clave (HTTP '+String(code).slice(13)+'): no coincide con la clave activa. '+
+  'En el CRM Zarko → Stock → Conexión KNJ tocá «Regenerar clave», copiá la nueva y reconectá acá pegándola: '+
+  'al regenerar, la clave anterior deja de funcionar.':
+  String(code||'').startsWith('DS_REST_HTTP_')?
   'La API respondió con error HTTP '+String(code).slice(13)+'.':
   'No se pudo completar la operación. Revisá los datos.');
 
