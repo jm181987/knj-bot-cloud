@@ -11,6 +11,8 @@ import {
 import {tenantTextReply} from '../src/tenant-reply.js';
 import {createServer} from 'node:http';
 import {createAdmin} from '../src/admin.js';
+import {hashPassword} from '../src/access.js';
+import {pageContext,page} from '../src/layout.js';
 
 const KEY='a'.repeat(64);
 const pgInput=(over={})=>normalizeDataSourceInput({
@@ -554,9 +556,13 @@ test('ruta /data-sources registrada: sin sesión redirige a login y con owner mu
  // Regresión #93: la ruta existía en admin.js pero faltaba en la lista de
  // rutas conocidas, así que el handler devolvía false y app.js daba 404.
  const adminEmail='root@example.invalid',password='long-admin-password-123';
+ const clientEmail='empresa@example.invalid',clientPw='local-client-password';
+ const row={id:'10',bot_id:'10',company_id:'1',company_name:'Grupo Zarko',name:'Mathias',local_runtime:true,allowed:true,role:'owner',revision:'1',enabled:true};
  const commercial={ready:()=>true,
-  companies:async()=>[{id:1,name:'Empresa A'}],
-  managedBots:async()=>[{id:10,name:'Bot A',company_id:1,company_name:'Empresa A',local_runtime:true}],
+  companies:async()=>[{id:1,name:'Grupo Zarko'}],
+  managedBots:async()=>[{id:10,name:'Mathias',company_id:1,company_name:'Grupo Zarko',local_runtime:true}],
+  portalCandidates:async email=>email===clientEmail?[{...row,email,password_hash:await hashPassword(clientPw)}]:[],
+  portalBots:async()=>[row],
   dataSourceList:async()=>[]};
  const admin=createAdmin({db:{},env:{SAAS_ADMIN_ENABLED:'true',ADMIN_EMAIL:adminEmail,ADMIN_PASSWORD:password},commercial});
  const server=createServer(async(req,res)=>{if(!await admin(req,res)){res.writeHead(404);res.end('Página no encontrada')}});
@@ -571,7 +577,29 @@ test('ruta /data-sources registrada: sin sesión redirige a login y con owner mu
  const cookie=login.headers.get('set-cookie').split(';')[0];
  const panel=await fetch(base+'/data-sources',{headers:{Cookie:cookie}});
  assert.equal(panel.status,200);
- assert.match(await panel.text(),/Fuentes de datos/);
+ const panelHtml=await panel.text();
+ assert.match(panelHtml,/Fuentes de datos/);
+ assert.match(panelHtml,/Conectar Zarko/);
+ // Menú: superadmin lo ve en Configuración central; empresa no lo ve.
+ await pageContext.run({central:true,role:'owner',path:'/data-sources'},async()=>{
+  const nav=page('Fuentes de datos','');
+  assert.ok(nav.indexOf('Configuración central')<nav.indexOf('href="/data-sources"'));
+  assert.equal(nav.split('href="/data-sources"').length-1,3); // desktop+móvil+fallback
+ });
+ await pageContext.run({portal:true,role:'owner',bot:'10',path:'/customer-portal'},async()=>{
+  assert.doesNotMatch(page('Mis bots',''),/href="\/data-sources"/);
+ });
+ // Admin de empresa: URL directa y POST dan 403, sin panel ni acciones.
+ const clientLogin=await fetch(base+'/login',{method:'POST',redirect:'manual',
+  body:new URLSearchParams({email:clientEmail,password:clientPw})});
+ const clientCookie=clientLogin.headers.get('set-cookie').split(';')[0];
+ const denied=await fetch(base+'/data-sources',{headers:{Cookie:clientCookie}});
+ assert.equal(denied.status,403);
+ assert.match(await denied.text(),/solo el superadministrador/);
+ const deniedPost=await fetch(base+'/data-sources',{method:'POST',
+  headers:{Cookie:clientCookie},
+  body:new URLSearchParams({action:'connect-zarko',zarkoSecret:'knj_'+'A'.repeat(43)})});
+ assert.equal(deniedPost.status,403);
 });
 
 test('conectar Zarko en un paso: solo pegar la clave, todo automático',async()=>{
