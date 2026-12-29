@@ -579,7 +579,7 @@ test('conectar Zarko en un paso: solo pegar la clave, todo automático',async()=
  const store=createDataSourceStore(pool,{key:KEY,alerter:fakeAlerter(),
   adapters:{rest:async(config,secret)=>{
    seenSecret=secret;
-   if(fail)throw Object.assign(Error('DS_AUTH_FAILED'),{code:'DS_AUTH_FAILED'});
+   if(fail)throw Object.assign(Error('DS_REST_HTTP_401'),{code:'DS_REST_HTTP_401'});
    return [{product:'TV 43',sku:'TV43',price:19990,stock:4,currency:'UYU'}];
   }}});
  const companies=[{id:'1',name:'Grupo Zarko',canManage:true},
@@ -629,13 +629,15 @@ test('conectar Zarko en un paso: solo pegar la clave, todo automático',async()=
   ['zarkoSecret','clave-mala']]));
  assert.equal(ctx.status,400);
  assert.match(ctx.body,/la prueba falló/);
+ assert.match(ctx.body,/rechazó la clave \(HTTP 401\)/);
+ assert.match(ctx.body,/Regenerar clave/);
  assert.ok(ctx.body.includes('value="clave-mala"'));
  assert.equal(pool.state.sources.length,1);
  assert.equal(pool.state.sources[0].last_status,'error');
  // Reconectar con clave buena reutiliza la misma conexión.
  fail=false;
  ctx=await run(new Map([['csrf','c'],['action','connect-zarko'],
-  ['zarkoSecret','clave-zarko-2']]));
+  ['zarkoSecret','  clave-zarko-2  ']]));
  assert.equal(ctx.status,200);
  assert.equal(pool.state.sources.length,1);
  assert.equal(seenSecret,'clave-zarko-2');
