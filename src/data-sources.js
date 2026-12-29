@@ -27,7 +27,7 @@
 // - Tablas creadas automáticamente (initDataSources), sin SQL manual
 //   del lado KNJ. El SQL manual es solo en la base del cliente para
 //   crear su usuario de solo lectura (docs/fuentes-de-datos.md).
-import {createCipheriv,createDecipheriv,randomBytes,hkdfSync} from 'node:crypto';
+import {createCipheriv,createDecipheriv,createHash,randomBytes,hkdfSync} from 'node:crypto';
 import {lookup} from 'node:dns/promises';
 import {isIP} from 'node:net';
 import pg from 'pg';
@@ -89,6 +89,14 @@ export function zarkoConnectInput(secret,botIds){
   map_product:m.product,map_sku:m.sku,map_price:m.price,map_stock:m.stock,
   map_currency:m.currency,map_url:m.url,map_image:m.image,botIds});
 }
+
+// Clave del panel CRM: siempre 47 caracteres 'knj_' + 43 base64url.
+// El 401 en vivo (2026-12-29) fue una copia cortada: el campo era
+// password (no se veía el pegado) y nadie validaba la longitud.
+export const ZARKO_KEY_PATTERN=/^knj_[A-Za-z0-9_-]{43}$/;
+export const cleanZarkoSecret=v=>String(v??'').replace(/\s+/g,'');
+export const zarkoKeyFingerprint=key=>
+ createHash('sha256').update(String(key)).digest('hex').slice(-6);
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fail=code=>Object.assign(Error(code),{code});
@@ -900,8 +908,10 @@ export function dataSourcesView({companies,bots,sources,csrf,values=null,
    ' son automáticos. La clave se genera en el CRM Zarko → Stock → Conexión KNJ.</p>')+
   '<form method="post"><input type="hidden" name="csrf" value="'+esc(csrf)+'">'+
   '<div class="ds-grid"><label>Pegá la clave de Zarko'+
-  '<input type="password" name="zarkoSecret" autocomplete="new-password" maxlength="2000" autofocus '+
-  'value="'+esc(zarkoSecret)+'" placeholder="Pegá la clave de Zarko"></label></div>'+
+  '<input type="text" name="zarkoSecret" autocomplete="off" spellcheck="false" maxlength="200" autofocus '+
+  'style="font-family:monospace" value="'+esc(zarkoSecret)+'" placeholder="knj_… (47 caracteres)"></label>'+
+  '<small>La clave completa tiene 47 caracteres y empieza con knj_. Se muestra al pegar para '+
+  'verificar que no se cortó; al guardar queda cifrada y no se vuelve a mostrar.</small></div>'+
   '<div class="ds-actions"><button name="action" value="connect-zarko">'+
   (zarko.source?'Reconectar Zarko':'Conectar Zarko')+'</button>'+
   (zarko.source?'<input type="hidden" name="id" value="'+esc(zarko.source.id)+'">'+
@@ -1086,11 +1096,17 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
  });
  try{
   if(action==='connect-zarko'){
-   const secret=String(form.get('zarkoSecret')||'').trim();
+   const secret=cleanZarkoSecret(form.get('zarkoSecret')||'');
    const sources=await store.dataSourceList(companyIds);
    const zarko=findZarkoConnection(companies,bots,sources);
    if(!zarko)throw fail('zarko_company_missing');
    if(!secret)throw fail('zarko_secret_required');
+   if(!ZARKO_KEY_PATTERN.test(secret)){
+    return render(400,{zarkoSecret:secret,error:
+     'La clave pegada no está completa: tiene '+secret.length+
+     ' caracteres y debe tener 47, empezando con knj_. Volvé al CRM Zarko → '+
+     'Stock → Conexión KNJ, tocá «Copiar clave» y pegala de nuevo sin recortar.'});
+   }
    const botIds=[...new Set([...(zarko.source?.botIds||[]).map(String),
     ...(zarko.bot?[String(zarko.bot.id)]:[])])];
    const input=zarkoConnectInput(secret,botIds);
@@ -1107,7 +1123,10 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
    }catch(e){
     // La conexión quedó guardada; el semáforo ya marcó el error.
     const code=e?.code||e?.message;
-    return render(400,{error:'Zarko guardado, pero la prueba falló: '+errorText(code),
+    return render(400,{error:'Zarko guardado, pero la prueba falló: '+errorText(code)+
+     ' Clave pegada: '+secret.length+' caracteres, termina en …'+secret.slice(-4)+
+     ', huella '+zarkoKeyFingerprint(secret)+
+     ' (comparala con la huella que muestra el CRM en Stock → Conexión KNJ).',
      zarkoSecret:secret});
    }
   }
