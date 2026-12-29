@@ -67,6 +67,21 @@ export const zarkoDataSourcePreset=Object.freeze({
 // Tarjeta «Conectar Zarko» de un solo paso: empresa y bot se detectan
 // solos (empresa gestionable con «zarko» en el nombre; bot Mathias de
 // esa empresa, por company_id o company_name según el portal).
+export const isZarkoRestSource=x=>!!x&&x.type==='rest'&&
+ (x.config?.baseUrl===zarkoDataSourcePreset.config.baseUrl||
+  x.name===zarkoDataSourcePreset.name);
+// Otra conexión de stock Zarko activa asignada a Mathias (ej. la
+// PostgreSQL «stock Zarko» con DS_AUTH_FAILED): compite con la REST
+// nueva en las consultas del bot, así que al conectar se desactiva
+// (sin borrar su configuración) y Mathias queda solo con la REST.
+export function zarkoDuplicateSources(company,bot,source,sources){
+ if(!company||!bot)return [];
+ return (sources||[]).filter(x=>
+  String(x.company_id)===String(company.id)&&x.enabled&&
+  String(x.id)!==String(source?.id??'')&&
+  /zarko|stock/i.test(String(x.name||''))&&
+  (x.botIds||[]).map(String).includes(String(bot.id)));
+}
 export function findZarkoConnection(companies,bots,sources){
  const company=(companies||[]).find(c=>c.canManage&&
   /zarko/i.test(String(c.name||'')));
@@ -75,10 +90,9 @@ export function findZarkoConnection(companies,bots,sources){
   (String(b.company_id||'')===String(company.id)||
    String(b.company_name||'')===String(company.name)));
  const source=(sources||[]).find(x=>
-  String(x.company_id)===String(company.id)&&x.type==='rest'&&
-  (x.config?.baseUrl===zarkoDataSourcePreset.config.baseUrl||
-   x.name===zarkoDataSourcePreset.name))||null;
- return {company,bot:bot||null,source};
+  String(x.company_id)===String(company.id)&&isZarkoRestSource(x))||null;
+ return {company,bot:bot||null,source,
+  duplicates:zarkoDuplicateSources(company,bot,source,sources)};
 }
 export function zarkoConnectInput(secret,botIds){
  const c=zarkoDataSourcePreset.config,m=c.mapping;
@@ -97,6 +111,18 @@ export const ZARKO_KEY_PATTERN=/^knj_[A-Za-z0-9_-]{43}$/;
 export const cleanZarkoSecret=v=>String(v??'').replace(/\s+/g,'');
 export const zarkoKeyFingerprint=key=>
  createHash('sha256').update(String(key)).digest('hex').slice(-6);
+// Huella + últimos 4 para comparar con el CRM sin exponer la clave:
+// la tarjeta y todo error de Zarko los muestran siempre.
+export function zarkoKeyHint(key){
+ const k=cleanZarkoSecret(key);
+ return k?{fingerprint:zarkoKeyFingerprint(k),last4:k.slice(-4),
+  length:k.length}:null;
+}
+export const zarkoHintText=(hint,label='Clave')=>hint?
+ label+': '+hint.length+' caracteres, termina en …'+hint.last4+
+ ', huella '+hint.fingerprint:'';
+const ZARKO_HINT_COMPARE=
+ ' (comparala con la huella que muestra el CRM en Stock → Conexión KNJ).';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fail=code=>Object.assign(Error(code),{code});
@@ -604,6 +630,19 @@ export function createDataSourceStore(pool,{
   return (rows||[]).map(r=>normalizeRow(r,source.name))
    .filter(r=>r.product);
  }
+ // Solo la fuente Zarko REST expone huella+últimos 4 de su clave
+ // guardada (para comparar con el CRM); la clave nunca sale del store
+ // y si no se puede descifrar la lista igual se muestra, sin huella.
+ function withSecretHint(row,knownSecret=''){
+  const pub=publicSource(row);
+  if(!isZarkoRestSource(row))return pub;
+  let hint=knownSecret?zarkoKeyHint(knownSecret):null;
+  if(!hint&&row.secret_cipher){
+   try{hint=zarkoKeyHint(openDataSourceSecret(key,row.company_id,
+    row.secret_cipher))}catch{hint=null}
+  }
+  return {...pub,secretHint:hint};
+ }
  async function markStatus(source,status,code=null){
   try{
    await pool.query(
@@ -656,7 +695,7 @@ export function createDataSourceStore(pool,{
      LEFT JOIN public.knj_data_source_bots sb ON sb.source_id=s.id
      WHERE s.company_id=ANY($1::bigint[])
      GROUP BY s.id ORDER BY s.company_id,s.id LIMIT 500`,[ids]);
-   return rows.map(publicSource);
+   return rows.map(row=>withSecretHint(row));
   },
 
   async dataSourceCreate(companyId,input,actor){
@@ -679,7 +718,7 @@ export function createDataSourceStore(pool,{
     await assignBots(client,source,input.botIds);
     await audit(client,{companyId,sourceId:source.id,actor,action:'create',
      detail:{type:input.type,bots:input.botIds.length}});
-    return publicSource({...source,bot_ids:input.botIds});
+    return withSecretHint({...source,bot_ids:input.botIds},input.secret);
    });
   },
 
@@ -701,7 +740,7 @@ export function createDataSourceStore(pool,{
     await audit(client,{companyId:existing.company_id,sourceId:id,actor,
      action:'update',detail:{type:input.type,bots:input.botIds.length,
       secretChanged:!!input.secret||input.clearSecret}});
-    return publicSource({...rows[0],bot_ids:input.botIds});
+    return withSecretHint({...rows[0],bot_ids:input.botIds},input.secret);
    });
   },
 
@@ -729,7 +768,7 @@ export function createDataSourceStore(pool,{
     if(!rows[0])throw fail('not_found');
     await audit(client,{companyId:rows[0].company_id,sourceId:id,actor,
      action:enabled?'enable':'disable',detail:{}});
-    return publicSource(rows[0]);
+    return withSecretHint(rows[0]);
    });
   },
 
@@ -895,23 +934,50 @@ export function dataSourcesView({companies,bots,sources,csrf,values=null,
  const checkedBots=new Set([].concat(v.botIds||[]).map(String));
 
  const zarko=findZarkoConnection(companies,bots,sources);
+ const pastedHint=zarkoKeyHint(zarkoSecret);
+ const zarkoDuplicatesHtml=zarko?.duplicates?.length?
+  '<p role="alert">⚠ '+(zarko.bot?esc(zarko.bot.name):'El bot')+
+  ' tiene otra conexión de stock activa: '+
+  zarko.duplicates.map(d=>'«'+esc(d.name)+'» ('+
+   esc(typeLabels[d.type]||d.type)+
+   (d.last_status==='error'?', error '+esc(d.last_error||''):'')+')'
+  ).join(', ')+'. Al conectar Zarko se desactiva automáticamente '+
+  '(no se borra: queda su configuración) para que el bot quede solo '+
+  'con la conexión Zarko REST nueva. O desactivala ahora:</p>'+
+  zarko.duplicates.map(d=>
+   '<form method="post"><input type="hidden" name="csrf" value="'+esc(csrf)+'">'+
+   '<input type="hidden" name="id" value="'+esc(d.id)+'">'+
+   '<div class="ds-actions"><button class="secondary" name="action" '+
+   'value="disable">Desactivar «'+esc(d.name)+'» ahora</button></div></form>'
+  ).join(''):'';
  const zarkoCard=zarko?
   '<section class="card"><h2>Conectar Zarko</h2>'+
   (zarko.source?
    '<p>'+statusHtml(zarko.source)+' · Bots: '+
    esc((zarko.source.botIds||[]).map(id=>botNames[id]||('Bot '+id)).join(', ')||'ninguno asignado')+'</p>'+
+   '<p>'+(zarko.source.secretHint?
+    esc(zarkoHintText(zarko.source.secretHint,'Clave guardada'))+
+    esc(ZARKO_HINT_COMPARE)
+    :zarko.source.hasSecret?
+    'Clave guardada: huella no disponible (no se pudo leer la credencial '+
+    'guardada); reconectá pegando la clave del CRM.'
+    :'Sin clave guardada todavía: pegá la clave del CRM para conectar.')+'</p>'+
    '<p>Para reconectar, pegá una clave nueva de Zarko (Stock → Conexión KNJ). Todo lo demás es automático'+
    (zarko.bot?', incluido asignar el bot '+esc(zarko.bot.name):'')+'.</p>'
    :'<p>Solo pegás la clave: empresa '+esc(zarko.company.name)+
    ', URL, ruta, header, mapeo, prueba de conexión'+
    (zarko.bot?' y asignación al bot '+esc(zarko.bot.name):'')+
    ' son automáticos. La clave se genera en el CRM Zarko → Stock → Conexión KNJ.</p>')+
+  zarkoDuplicatesHtml+
+  (pastedHint?'<p>'+esc(zarkoHintText(pastedHint,'Clave pegada'))+
+   esc(ZARKO_HINT_COMPARE)+'</p>':'')+
   '<form method="post"><input type="hidden" name="csrf" value="'+esc(csrf)+'">'+
   '<div class="ds-grid"><label>Pegá la clave de Zarko'+
   '<input type="text" name="zarkoSecret" autocomplete="off" spellcheck="false" maxlength="200" autofocus '+
-  'style="font-family:monospace" value="'+esc(zarkoSecret)+'" placeholder="knj_… (47 caracteres)"></label>'+
+  'style="font-family:monospace" value="" placeholder="knj_… (47 caracteres)"></label>'+
   '<small>La clave completa tiene 47 caracteres y empieza con knj_. Se muestra al pegar para '+
-  'verificar que no se cortó; al guardar queda cifrada y no se vuelve a mostrar.</small></div>'+
+  'verificar que no se cortó; al guardar queda cifrada y no se vuelve a mostrar: '+
+  'la tarjeta muestra siempre su huella y últimos 4 para compararla con el CRM.</small></div>'+
   '<div class="ds-actions"><button name="action" value="connect-zarko">'+
   (zarko.source?'Reconectar Zarko':'Conectar Zarko')+'</button>'+
   (zarko.source?'<input type="hidden" name="id" value="'+esc(zarko.source.id)+'">'+
@@ -1011,6 +1077,8 @@ export function dataSourcesView({companies,bots,sources,csrf,values=null,
    ' · '+esc(typeLabels[s.type]||s.type)+' · '+(s.enabled?'Activa':'Desactivada')+
    ' · '+(s.hasSecret?'credencial guardada':'sin credencial')+'</p>'+
    '<p>'+statusHtml(s)+'</p>'+
+   (s.secretHint?'<p>'+esc(zarkoHintText(s.secretHint,'Clave guardada'))+
+    esc(ZARKO_HINT_COMPARE)+'</p>':'')+
    '<p>Bots: '+esc(assigned||'ninguno asignado')+'</p>'+
    (canManage?
     '<div class="ds-actions">'+
@@ -1104,8 +1172,10 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
    if(!ZARKO_KEY_PATTERN.test(secret)){
     return render(400,{zarkoSecret:secret,error:
      'La clave pegada no está completa: tiene '+secret.length+
-     ' caracteres y debe tener 47, empezando con knj_. Volvé al CRM Zarko → '+
-     'Stock → Conexión KNJ, tocá «Copiar clave» y pegala de nuevo sin recortar.'});
+     ' caracteres y debe tener 47, empezando con knj_. '+
+     zarkoHintText(zarkoKeyHint(secret),'Clave pegada')+ZARKO_HINT_COMPARE+
+     ' Volvé al CRM Zarko → Stock → Conexión KNJ, tocá «Copiar clave» '+
+     'y pegala de nuevo sin recortar.'});
    }
    const botIds=[...new Set([...(zarko.source?.botIds||[]).map(String),
     ...(zarko.bot?[String(zarko.bot.id)]:[])])];
@@ -1115,18 +1185,38 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
     source=await store.dataSourceUpdate(manageableIds,zarko.source.id,input,actor);
    else
     source=await store.dataSourceCreate(String(zarko.company.id),input,actor);
+   // Una sola activa para Mathias: la otra conexión de stock Zarko
+   // (ej. PostgreSQL fallida) se desactiva en el mismo paso, sin
+   // borrar su configuración. Si alguna no se pudo desactivar, la
+   // tarjeta sigue mostrándola con su botón para hacerlo ahí mismo.
+   const disabledNames=[],failedNames=[];
+   for(const dup of zarko.duplicates||[]){
+    try{
+     await store.dataSourceToggle(manageableIds,dup.id,false,actor);
+     disabledNames.push(dup.name);
+    }catch{failedNames.push(dup.name)}
+   }
+   const duplicatesNote=
+    (disabledNames.length?' Se desactivó '+
+     disabledNames.map(n=>'«'+n+'»').join(', ')+
+     ' (sin borrar su configuración): '+(zarko.bot?zarko.bot.name:'el bot')+
+     ' queda solo con la conexión Zarko REST.':'')+
+    (failedNames.length?' No se pudo desactivar '+
+     failedNames.map(n=>'«'+n+'»').join(', ')+
+     ': desactivala con el botón de la tarjeta Conectar Zarko.':'');
+   const hintNote=' '+zarkoHintText(zarkoKeyHint(secret),'Clave guardada')+
+    ZARKO_HINT_COMPARE;
    try{
     const {rows}=await store.dataSourceTest(manageableIds,source.id,actor);
     return render(200,{notice:'Zarko conectado: la fuente respondió en solo lectura'+
-     (zarko.bot?' y quedó asignada al bot '+zarko.bot.name:'')+'.',
+     (zarko.bot?' y quedó asignada al bot '+zarko.bot.name:'')+'.'+
+     duplicatesNote+hintNote,
      preview:{name:source.name,rows}});
    }catch(e){
     // La conexión quedó guardada; el semáforo ya marcó el error.
     const code=e?.code||e?.message;
     return render(400,{error:'Zarko guardado, pero la prueba falló: '+errorText(code)+
-     ' Clave pegada: '+secret.length+' caracteres, termina en …'+secret.slice(-4)+
-     ', huella '+zarkoKeyFingerprint(secret)+
-     ' (comparala con la huella que muestra el CRM en Stock → Conexión KNJ).',
+     duplicatesNote+hintNote,
      zarkoSecret:secret});
    }
   }
@@ -1170,6 +1260,22 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
   const code=e?.code||e?.message;
   const status=code==='forbidden_company'||code==='forbidden_bot'?403:
    code==='not_found'?404:400;
+  // Todo error de Zarko muestra huella + últimos 4: la pegada al
+  // conectar y la guardada al probar la conexión ya existente.
+  let zarkoErrorNote='';
+  if(action==='connect-zarko'){
+   const pasted=zarkoKeyHint(form.get('zarkoSecret')||'');
+   if(pasted)zarkoErrorNote=' '+zarkoHintText(pasted,'Clave pegada')+
+    ZARKO_HINT_COMPARE;
+  }else if(action==='test'&&/^\d{1,18}$/.test(id||'')){
+   try{
+    const tested=(await store.dataSourceList(companyIds))
+     .find(s=>String(s.id)===id);
+    if(tested?.secretHint)
+     zarkoErrorNote=' '+zarkoHintText(tested.secretHint,'Clave guardada')+
+      ZARKO_HINT_COMPARE;
+   }catch{}
+  }
   const values=(action==='create'||action==='update')?{
    companyId:String(form.get('company')||''),name:form.get('name'),
    type:form.get('type'),enabled:form.get('enabled')!=='no',
@@ -1184,8 +1290,9 @@ export async function dataSourcesRequest({req,res,companies,bots,csrf,actor,
      currency:form.get('map_currency'),url:form.get('map_url'),
      image:form.get('map_image')}},
    botIds:form.getAll?form.getAll('botIds'):[]}:null;
-  return render(status,{error:action==='delete'&&form.get('confirm')!=='yes'?
-   'Marcá «Confirmo borrar» para borrar la conexión.':errorText(code),
+  return render(status,{error:(action==='delete'&&form.get('confirm')!=='yes'?
+   'Marcá «Confirmo borrar» para borrar la conexión.':errorText(code))+
+   zarkoErrorNote,
    values,editingId:action==='update'?id:null,
    zarkoSecret:action==='connect-zarko'?String(form.get('zarkoSecret')||''):''});
  }
