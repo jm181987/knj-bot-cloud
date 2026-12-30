@@ -29,7 +29,7 @@ test('Chrome opens the editor, launches a cross-site widget, sends and resumes a
  const rt={
   widgetConfig:async(k,s)=>k===id&&s===site?row:null,
   receiveWeb:async(_,token,external,body)=>{assert.equal(body,'Hola');visitor=token;return {status:'queued'}},
-  visitorMessages:async(_,token)=>visitor===token?[{direction:'in',body:'Hola',created_at:new Date()}]:[],
+  visitorMessages:async(_,token)=>visitor===token?[{direction:'in',body:'Hola',status:'sent',created_at:new Date()},{direction:'out',body:'Bienvenido al chat',senderLabel:'Asistente virtual',created_at:new Date()}]:[],
   tick:async()=>{}
  };
  const page=channelSettingsView({bot:{id:1,name:'Test'},rows:[row],editable:true,origin,csrf:'fixture'});
@@ -76,6 +76,9 @@ test('Chrome opens the editor, launches a cross-site widget, sends and resumes a
  const timer=setInterval(()=>{
   const log=document.getElementById('webchat-log');
   if(log.querySelector('.channel-message p')?.textContent==='Hola'){
+   if(log.querySelector('.channel-message.out p')?.textContent!=='Bienvenido al chat'||log.querySelector('.channel-sender')?.textContent!=='Asistente virtual'){fetch('/failed-reply');clearInterval(timer);return}
+   if(document.getElementById('webchat-send').disabled)return;
+   if(document.getElementById('webchat-status').textContent){fetch('/failed-status');clearInterval(timer);return}
    clearInterval(timer);document.getElementById('widget-minimize').click();
   }else if(!sent&&!initial.isConnected&&log.querySelector('.webchat-welcome')?.textContent==='Bienvenido'){
    sent=true;document.getElementById('webchat-input').value='Hola';document.getElementById('webchat-form').requestSubmit();
