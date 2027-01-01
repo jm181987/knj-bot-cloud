@@ -8,14 +8,14 @@ export function createChannelStore(pool){
  const quotaAlerter=createQuotaAlerter({store:createQuotaAlertStore(pool)});
  return {
   async init(){
-   await pool.query("CREATE TABLE IF NOT EXISTS public.knj_bot_channels(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,kind text NOT NULL CHECK(kind IN ('telegram','webchat','instagram')),public_key text NOT NULL UNIQUE,enabled boolean NOT NULL DEFAULT false,provider_id text UNIQUE,username text,secret_cipher text,webhook_hash text,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(bot_id,kind))");
+   await pool.query("CREATE TABLE IF NOT EXISTS public.knj_bot_channels(bot_id bigint NOT NULL REFERENCES public.knj_managed_bots(id) ON DELETE CASCADE,kind text NOT NULL CHECK(kind IN ('telegram','webchat','instagram','whatsapp_official')),public_key text NOT NULL UNIQUE,enabled boolean NOT NULL DEFAULT false,provider_id text UNIQUE,username text,secret_cipher text,webhook_hash text,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(bot_id,kind))");
    await pool.query("ALTER TABLE public.knj_bot_channels ADD COLUMN IF NOT EXISTS widget jsonb NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS widget_key text");
    await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS knj_widget_key_idx ON public.knj_bot_channels(widget_key) WHERE widget_key IS NOT NULL");
    // Existing deployments carry the old two-kind CHECK; widen it in place.
    // provider_id is the Instagram account id for kind='instagram' and stays
    // globally unique, so one Instagram account can serve only one bot.
    await pool.query("ALTER TABLE public.knj_bot_channels DROP CONSTRAINT IF EXISTS knj_bot_channels_kind_check");
-   await pool.query("ALTER TABLE public.knj_bot_channels ADD CONSTRAINT knj_bot_channels_kind_check CHECK(kind IN ('telegram','webchat','instagram'))");
+   await pool.query("ALTER TABLE public.knj_bot_channels ADD CONSTRAINT knj_bot_channels_kind_check CHECK(kind IN ('telegram','webchat','instagram','whatsapp_official'))");
    await pool.query("ALTER TABLE public.knj_bot_channels ADD COLUMN IF NOT EXISTS token_expires_at timestamptz, ADD COLUMN IF NOT EXISTS scopes text, ADD COLUMN IF NOT EXISTS client_business_id text");
    await pool.query("CREATE TABLE IF NOT EXISTS public.knj_channel_threads(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,bot_id bigint NOT NULL,kind text NOT NULL,peer text NOT NULL,name text NOT NULL DEFAULT '',manual boolean NOT NULL DEFAULT false,stage text NOT NULL DEFAULT 'nuevo',created_at timestamptz NOT NULL DEFAULT now(),FOREIGN KEY(bot_id,kind) REFERENCES public.knj_bot_channels(bot_id,kind) ON DELETE CASCADE,UNIQUE(bot_id,kind,peer))");
    await pool.query("ALTER TABLE public.knj_channel_threads ADD COLUMN IF NOT EXISTS last_inbound_at timestamptz");
@@ -28,8 +28,13 @@ export function createChannelStore(pool){
    await pool.query("CREATE INDEX IF NOT EXISTS knj_channel_history_idx ON public.knj_channel_messages(thread_id,id DESC)");
    await pool.query("CREATE INDEX IF NOT EXISTS knj_channel_recent_idx ON public.knj_channel_messages(thread_id,created_at DESC)");
    await pool.query("UPDATE public.knj_channel_threads t SET last_inbound_at=(SELECT max(m.created_at) FROM public.knj_channel_messages m WHERE m.thread_id=t.id AND m.direction='in') WHERE t.last_inbound_at IS NULL");
+   // WhatsApp provider per bot: 'baileys' (default, QR) or 'official'
+   // (Meta Cloud API). The column lives on the bot so the Baileys
+   // runtime, scheduled sends and owner alerts route by it.
+   await pool.query("ALTER TABLE public.knj_managed_bots ADD COLUMN IF NOT EXISTS whatsapp_provider text NOT NULL DEFAULT 'baileys'");
+   await pool.query("CREATE TABLE IF NOT EXISTS public.knj_channel_attachments(message_id bigint PRIMARY KEY REFERENCES public.knj_channel_messages(id) ON DELETE CASCADE,filename text NOT NULL,mime text NOT NULL,kind text NOT NULL,size integer NOT NULL CHECK(size>0 AND size<=16777216),content bytea,expires_at timestamptz NOT NULL DEFAULT now()+interval '30 days')");
   },
-  async settings(bot){return (await pool.query("SELECT ch.kind,ch.public_key,ch.enabled,ch.username,ch.provider_id,ch.widget,ch.widget_key,ch.updated_at,ch.token_expires_at,ch.scopes FROM "+joined+" WHERE ch.bot_id=$1 AND "+base+" ORDER BY kind",[bot])).rows},
+  async settings(bot){return (await pool.query("SELECT ch.kind,ch.public_key,ch.enabled,ch.username,ch.provider_id,ch.widget,ch.widget_key,ch.updated_at,ch.token_expires_at,ch.scopes,b.whatsapp_provider FROM "+joined+" WHERE ch.bot_id=$1 AND "+base+" ORDER BY kind",[bot])).rows},
   async config(bot,kind){return one(pool,"SELECT ch.*,b.name,c.name AS company_name,("+active+") AS allowed FROM "+joined+" WHERE ch.bot_id=$1 AND ch.kind=$2 AND "+base,[bot,kind])},
   async configByProvider(kind,providerId){return one(pool,"SELECT ch.*,b.name,c.name AS company_name,("+active+") AS allowed FROM "+joined+" WHERE ch.kind=$1 AND ch.provider_id=$2 AND "+base,[kind,providerId])},
   async publicConfig(key,kind){return one(pool,"SELECT ch.*,b.name,c.name AS company_name,("+active+") AS allowed FROM "+joined+" WHERE ch.public_key=$1 AND ch.kind=$2 AND "+base,[key,kind])},
@@ -68,6 +73,100 @@ export function createChannelStore(pool){
   async expireInstagramTokens(){
    const result=await pool.query("UPDATE public.knj_bot_channels SET enabled=false,updated_at=now() WHERE kind='instagram' AND enabled AND token_expires_at IS NOT NULL AND token_expires_at<=now()");
    return result.rowCount;
+  },
+  async whatsappProvider(bot){
+   const row=await one(pool,"SELECT whatsapp_provider FROM public.knj_managed_bots WHERE id=$1 AND deleted_at IS NULL",[bot]).catch(()=>null);
+   return row?.whatsapp_provider==='official'?'official':'baileys';
+  },
+  // Save official credentials (sealed by the caller) and the provider
+  // choice in one transaction: choosing 'official' without a saved
+  // channel row, or a channel row without the choice, never persists.
+  async whatsappOfficialSave(bot,{key,providerId,username,cipher,wabaId,status,provider},actor){
+   const q=await pool.connect();
+   try{
+    await q.query('BEGIN');
+    const botRow=await one(q,"SELECT b.id FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE b.id=$1 AND "+base+" FOR UPDATE OF b",[bot]);
+    if(!botRow){await q.query('ROLLBACK');return null}
+    const changed=await one(q,"INSERT INTO public.knj_bot_channels(bot_id,kind,public_key,provider_id,username,secret_cipher,client_business_id,widget,enabled) VALUES($1,'whatsapp_official',$2,$3,$4,$5,$6,$7::jsonb,$8) ON CONFLICT(bot_id,kind) DO UPDATE SET provider_id=excluded.provider_id,username=excluded.username,secret_cipher=excluded.secret_cipher,client_business_id=excluded.client_business_id,widget=excluded.widget,enabled=excluded.enabled,updated_at=now() WHERE knj_bot_channels.provider_id IS NULL OR knj_bot_channels.provider_id=excluded.provider_id RETURNING bot_id,public_key",[bot,key,providerId,username,cipher,wabaId,JSON.stringify(status||{}),provider==='official']);
+    if(!changed){await q.query('ROLLBACK');return null}
+    await q.query("UPDATE public.knj_managed_bots SET whatsapp_provider=$2 WHERE id=$1",[bot,provider==='official'?'official':'baileys']);
+    await q.query("INSERT INTO public.knj_tenant_audit(bot_id,actor,action) VALUES($1,$2,$3)",[bot,actor,'channel:whatsapp_official:'+(provider==='official'?'official':'baileys')]);
+    await q.query('COMMIT');
+    return changed;
+   }catch(e){await q.query('ROLLBACK').catch(()=>{});throw e}finally{q.release()}
+  },
+  async whatsappOfficialStatus(bot,status){
+   // Honest connection state in widget jsonb: timestamps, verified
+   // number/name and last error code only, never credentials.
+   await pool.query("UPDATE public.knj_bot_channels SET widget=coalesce(widget,'{}'::jsonb)||$2::jsonb,updated_at=now() WHERE bot_id=$1 AND kind='whatsapp_official'",[bot,JSON.stringify(status||{})]).catch(()=>{});
+  },
+  async whatsappOfficialDisconnect(bot,actor){
+   const q=await pool.connect();
+   try{
+    await q.query('BEGIN');
+    const changed=await one(q,"UPDATE public.knj_bot_channels ch SET enabled=false,provider_id=NULL,username=NULL,secret_cipher=NULL,client_business_id=NULL,widget='{}'::jsonb,updated_at=now() FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE ch.bot_id=b.id AND ch.bot_id=$1 AND ch.kind='whatsapp_official' AND "+base+" RETURNING ch.bot_id",[bot]);
+    if(!changed){await q.query('ROLLBACK');return null}
+    await q.query("UPDATE public.knj_managed_bots SET whatsapp_provider='baileys' WHERE id=$1",[bot]);
+    await q.query("INSERT INTO public.knj_tenant_audit(bot_id,actor,action) VALUES($1,$2,'channel:whatsapp_official:disconnect')",[bot,actor]);
+    await q.query('COMMIT');
+    return changed;
+   }catch(e){await q.query('ROLLBACK').catch(()=>{});throw e}finally{q.release()}
+  },
+  async setWhatsappProvider(bot,provider,actor){
+   const q=await pool.connect();
+   try{
+    await q.query('BEGIN');
+    if(provider==='official'){
+     const cfg=await one(q,"SELECT provider_id,secret_cipher FROM public.knj_bot_channels WHERE bot_id=$1 AND kind='whatsapp_official' FOR UPDATE",[bot]);
+     if(!cfg?.provider_id||!cfg.secret_cipher){await q.query('ROLLBACK');return null}
+     await q.query("UPDATE public.knj_bot_channels SET enabled=true,updated_at=now() WHERE bot_id=$1 AND kind='whatsapp_official'",[bot]);
+    }else{
+     await q.query("UPDATE public.knj_bot_channels SET enabled=false,updated_at=now() WHERE bot_id=$1 AND kind='whatsapp_official'",[bot]);
+    }
+    const changed=await one(q,"UPDATE public.knj_managed_bots b SET whatsapp_provider=$2 FROM public.knj_companies c WHERE b.id=$1 AND c.id=b.company_id AND "+base+" RETURNING b.id",[bot,provider]);
+    if(!changed){await q.query('ROLLBACK');return null}
+    await q.query("INSERT INTO public.knj_tenant_audit(bot_id,actor,action) VALUES($1,$2,$3)",[bot,actor,'channel:whatsapp_official:'+provider]);
+    await q.query('COMMIT');
+    return changed;
+   }catch(e){await q.query('ROLLBACK').catch(()=>{});throw e}finally{q.release()}
+  },
+  // Delivery statuses from Meta: monotonic, outgoing rows only, a
+  // 'failed' with its Meta code stays visible instead of silent.
+  async updateDelivery(bot,kind,external,status,errorCode=null){
+   const rank={sent:1,delivered:2,read:3,failed:4};
+   if(!rank[status])return null;
+   return one(pool,`UPDATE public.knj_channel_messages m SET status=CASE WHEN $5='failed' AND m.status<>'read' THEN 'failed' WHEN (CASE m.status WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 WHEN 'read' THEN 3 WHEN 'failed' THEN 4 ELSE 0 END)<$6 THEN $5 ELSE m.status END,source=CASE WHEN $5='failed' AND $7::int IS NOT NULL THEN 'meta:'||$7::text ELSE m.source END FROM public.knj_channel_threads t WHERE t.id=m.thread_id AND t.bot_id=$1 AND t.kind=$2 AND m.external_id=$3 AND m.direction='out' RETURNING m.id`,[bot,kind,external,null,status,rank[status],errorCode]);
+  },
+  async saveChannelAttachment(bot,kind,external,{bytes,kind:mediaKind,mime,name}){
+   if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>16777216)return false;
+   const row=await one(pool,"INSERT INTO public.knj_channel_attachments(message_id,filename,mime,kind,size,content) SELECT m.id,$4,$5,$6,$7,$8 FROM public.knj_channel_messages m JOIN public.knj_channel_threads t ON t.id=m.thread_id WHERE t.bot_id=$1 AND t.kind=$2 AND m.external_id=$3 ON CONFLICT(message_id) DO NOTHING RETURNING message_id",[bot,kind,external,String(name||mediaKind).slice(0,160),mime||'application/octet-stream',mediaKind,bytes.length,bytes]);
+   return !!row;
+  },
+  // Media interpretation finished after the webhook answered: replace
+  // the placeholder body with the transcript/description and queue the
+  // AI once. A human reply in between (manual thread) keeps it manual.
+  async enrichInbound(bot,kind,external,body){
+   return one(pool,`UPDATE public.knj_channel_messages m SET body=$4,status=CASE WHEN t.manual THEN 'manual' ELSE 'queued' END FROM public.knj_channel_threads t WHERE t.id=m.thread_id AND t.bot_id=$1 AND t.kind=$2 AND m.external_id=$3 AND m.direction='in' AND m.status IN ('manual','queued') RETURNING m.id`,[bot,kind,external,String(body).slice(0,4000)]);
+  },
+  // AI reactivation for the official channel, same rule as Baileys:
+  // a customer waiting >10 minutes with no outgoing reply gets the AI
+  // back. Atomic claim so tick races answer exactly once.
+  async whatsappResumeCandidates(limit=5){
+   return (await pool.query(`WITH due AS (
+     SELECT m.id,m.thread_id FROM public.knj_channel_messages m
+     JOIN public.knj_channel_threads t ON t.id=m.thread_id
+     JOIN public.knj_bot_channels ch ON ch.bot_id=t.bot_id AND ch.kind=t.kind AND ch.enabled
+     WHERE t.kind='whatsapp_official' AND t.manual AND m.direction='in'
+       AND m.status IN ('manual','queued')
+       AND m.created_at<now()-interval '10 minutes'
+       AND NOT EXISTS(SELECT 1 FROM public.knj_channel_messages o WHERE o.thread_id=t.id AND o.direction='out' AND o.id>m.id)
+     ORDER BY m.id LIMIT $1 FOR UPDATE OF m SKIP LOCKED),
+   reopened AS (UPDATE public.knj_channel_threads t SET manual=false FROM due WHERE t.id=due.thread_id RETURNING t.id),
+   queued AS (UPDATE public.knj_channel_messages m SET status='queued' FROM due WHERE m.id=due.id RETURNING m.id)
+   SELECT count(*)::int AS count FROM queued`,[limit])).rows[0];
+  },
+  async ensureThread(bot,kind,peer,name=''){
+   return one(pool,"INSERT INTO public.knj_channel_threads(bot_id,kind,peer,name) VALUES($1,$2,$3,$4) ON CONFLICT(bot_id,kind,peer) DO UPDATE SET name=CASE WHEN knj_channel_threads.name='' THEN excluded.name ELSE knj_channel_threads.name END RETURNING id::text AS id",[bot,kind,peer,name]);
   },
   async threadByPeer(bot,kind,peer){
    return one(pool,"SELECT id::text,name,manual,last_inbound_at FROM public.knj_channel_threads WHERE bot_id=$1 AND kind=$2 AND peer=$3",[bot,kind,peer]);

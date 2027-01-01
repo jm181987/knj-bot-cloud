@@ -26,8 +26,30 @@ function chatPage(cfg,token){
 export async function publicChannelRequest(req,res,url,runtime){
  const web=url.pathname.match(/^\/chat-web\/([a-f0-9]{48})$/),tg=url.pathname.match(/^\/channels\/telegram\/([a-f0-9]{48})$/);
  const ig=url.pathname.match(/^\/channels\/instagram\/(webhook|callback|deauthorize|data-deletion)$/);
- if(!web&&!tg&&!ig)return widgetRequest(req,res,url,runtime,json,readJson);
+ const wa=url.pathname.match(/^\/channels\/whatsapp\/([a-f0-9]{48})\/webhook$/);
+ if(!web&&!tg&&!ig&&!wa)return widgetRequest(req,res,url,runtime,json,readJson);
  if(!runtime)return json(res,503,{message:'Canales temporalmente no disponibles.'});
+ if(wa){
+  // WhatsApp Cloud API webhook, per bot: the public key routes, the
+  // verify token gates the GET handshake and the app-secret signature
+  // gates every POST. No operator session is involved.
+  const cfg=await runtime.publicConfig(wa[1],'whatsapp_official');
+  if(!cfg)return json(res,404,{message:'Webhook no disponible.'});
+  if(req.method==='GET'){
+   const challenge=runtime.verifyWhatsappWebhook(cfg,url.searchParams);
+   if(challenge===null)return json(res,403,{message:'Webhook no autorizado.'});
+   res.writeHead(200,{...common,'Content-Type':'text/plain; charset=utf-8'});res.end(challenge);return true;
+  }
+  if(req.method!=='POST')return json(res,405,{message:'Método no permitido.'});
+  let raw;try{raw=await readRaw(req,1048576)}catch{return json(res,400,{message:'Solicitud inválida.'})}
+  try{
+   const result=await runtime.receiveWhatsappWebhook(cfg,raw,req.headers['x-hub-signature-256']);
+   if(result.queued)void runtime.tick().catch(()=>{});
+   return json(res,200,{ok:true});
+  }catch(e){
+   return json(res,e?.code==='CHANNEL_FORBIDDEN'?403:400,{message:'Webhook no autorizado.'});
+  }
+ }
  if(ig){
   // Instagram Direct (Unified Login): one webhook for every tenant, routed
   // by the receiving account id inside the signed payload.

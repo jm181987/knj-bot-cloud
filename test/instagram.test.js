@@ -341,7 +341,7 @@ test('schema migration widens the kind check and adds token/window columns',asyn
  const pool={query:async sql=>{queries.push(sql);return {rows:[],rowCount:0}},connect:async()=>{throw Error('unused')}};
  await createChannelStore(pool).init();
  const all=queries.join('\n');
- assert.match(all,/CHECK\(kind IN \('telegram','webchat','instagram'\)\)/);
+ assert.match(all,/CHECK\(kind IN \('telegram','webchat','instagram','whatsapp_official'\)\)/);
  assert.match(all,/DROP CONSTRAINT IF EXISTS knj_bot_channels_kind_check/);
  assert.match(all,/token_expires_at timestamptz/);
  assert.match(all,/last_inbound_at timestamptz/);
