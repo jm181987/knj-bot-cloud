@@ -202,4 +202,21 @@ document.querySelectorAll('[data-instagram-connect]').forEach(button=>{
  });
 });
 document.querySelectorAll('[data-copy-chat]').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(new URL(b.dataset.copyChat,location.origin).href);b.textContent='Enlace copiado'}catch{b.textContent='Copia el enlace del campo superior'}}));
+// Copy buttons (webhook URL, verify token): only say "Copiado" after
+// reading the clipboard back and matching; otherwise select the field
+// so Ctrl+C / long-press copy works. Never claim a copy that failed.
+document.querySelectorAll('[data-copy-target]').forEach(b=>b.addEventListener('click',async()=>{
+ const input=document.getElementById(b.dataset.copyTarget);if(!input)return;
+ const label=b.textContent;
+ try{
+  await navigator.clipboard.writeText(input.value);
+  const back=await navigator.clipboard.readText().catch(()=>null);
+  if(back!==null&&back!==input.value)throw Error('mismatch');
+  b.textContent='Copiado ✓';
+ }catch{
+  input.focus();input.select();
+  b.textContent='Seleccionado: copialo con Ctrl+C';
+ }
+ setTimeout(()=>{b.textContent=label},3500);
+}));
 })();

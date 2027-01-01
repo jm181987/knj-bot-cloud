@@ -10,6 +10,30 @@ Telegram), con el mismo prompt, conocimiento, reglas, flujos, cuota,
 pausa humana y asignación por áreas del bot. La IA se nombra por la
 empresa, nunca «KNJ IA».
 
+## Conectar en 4 pasos (lo que se ve en el panel)
+
+En **Canales → WhatsApp** la tarjeta oficial es ancha y va en pasos
+numerados. Solo hacen falta **2 datos**: el token y el ID del número.
+
+1. **En Meta**: el botón abre directo «Configuración de la API» de la
+   app 2494650774402155. De ahí se copian el token y el ID del número.
+2. **Pegá acá**: o se pega el texto completo de la pantalla de Meta en
+   «Pegá todo junto» (KNJ reconoce token e IDs solo) o se pegan los 2
+   datos. La cuenta WABA se detecta sola desde el token
+   (`debug_token`); el app secret es opcional pero recomendado y vive
+   en «Opciones avanzadas» junto a la plantilla. **Conectar y probar**
+   es un solo toque: prueba contra Meta y guarda solo si Meta acepta.
+3. **Copiá esto en Meta**: URL de webhook y verify token con botón
+   **Copiar** (confirma «Copiado ✓» solo tras verificar el
+   portapapeles; si no puede, selecciona el campo para Ctrl+C) y enlace
+   directo a la configuración de WhatsApp en Meta. Suscribir `messages`.
+4. **Probá**: escribir al número desde otro celular y ver la respuesta
+   en la bandeja.
+
+Sin app secret el webhook funciona igual (la URL por bot es secreta) y
+el panel avisa que conviene agregarlo; con app secret la firma
+`X-Hub-Signature-256` se verifica siempre.
+
 ## Checklist de paridad (estado por línea)
 
 Estados: ✅ verificado por test (suite completa en verde) · 🧪 falta la
@@ -27,7 +51,12 @@ producción · ⏳ pendiente · ❌ no lo permite la API oficial.
 - [x] ✅ Credenciales por bot cifradas en reposo (phone_number_id, WABA, access token, verify token, app secret); nunca en claro al panel ni en logs.
 - [x] ✅ Panel solo propietario/admin: agente y consulta reciben 403 en `/channels`, también por URL directa.
 - [x] ✅ Formulario completo visible aunque falte configurar, mostrando exactamente qué falta.
-- [x] ✅ URL de webhook por bot + verify token para pegar en Meta, en un paso.
+- [x] ✅ Flujo en 4 pasos numerados; solo token + ID del número obligatorios.
+- [x] ✅ «Pegá todo junto»: extrae token, phone_number_id, WABA y app secret del texto pegado.
+- [x] ✅ WABA autodetectada desde el token (`debug_token` granular_scopes); app secret opcional con aviso claro y firma verificada cuando está.
+- [x] ✅ URL de webhook + verify token con Copiar en un toque verificado contra el portapapeles y fallback de selección.
+- [x] ✅ Enlaces directos a las pantallas exactas de Meta (app 2494650774402155) en pestaña nueva.
+- [x] ✅ Tarjeta ancha responsive verificada a 1280 px y 375 px: sin cortes ni encimados, botones ≥48 px.
 - [x] ✅ Botón «Probar conexión»: valida token + phone_number_id contra Graph API y muestra número y nombre verificado que devuelve Meta.
 - [x] ✅ Estado honesto derivado de la última operación real: sin configurar / configurado sin probar / OK con hora / error con código y hora.
 - [x] ✅ Errores accionables por capa: token inválido (190), phone_number_id incorrecto (100), permisos (10/200), ventana vencida (131047), plantilla inexistente (132001), parámetros de plantilla (132000), destinatario no alcanzable (131026), límite de velocidad (130429/131056).
@@ -101,13 +130,13 @@ hay que agregarle el producto **WhatsApp** en developers.facebook.com.
    `whatsapp_business_management`, y generar el token sin vencimiento.
    Ese token se pega **solo en el panel** de KNJ (Canales → WhatsApp API
    oficial), nunca por chat ni captura.
-4. **Datos a pegar en el panel**: `phone_number_id` y `waba_id` (salen de
-   WhatsApp → Configuración de la API en la app de Meta), el token del
-   system user y el *app secret* de la app. El verify token lo genera KNJ
-   y se copia a Meta.
-5. **Probar conexión** en el panel: debe mostrar el número y el nombre
-   verificado que devuelve Meta. Recién ahí elegir proveedor «API
-   oficial» y guardar.
+4. **Datos a pegar en el panel**: solo el token del system user y el ID
+   del número (o el texto completo de la pantalla en «Pegá todo
+   junto»). La WABA se detecta sola; el *app secret* es opcional
+   recomendado. El verify token lo genera KNJ y se copia a Meta con el
+   botón Copiar.
+5. **Conectar y probar** en el panel (un solo toque): debe mostrar el
+   número y el nombre verificado que devuelve Meta.
 6. **Plantillas**: crear en Meta al menos una plantilla de utilidad (por
    ejemplo `aviso_knj` con una variable `{{1}}`) y cargarla como plantilla
    por defecto en el panel; sin eso, fuera de ventana no sale nada.

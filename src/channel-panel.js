@@ -50,35 +50,61 @@ function channelGuides({id,portal,editable,telegramReady,tg,web,instagramReady,i
   ['Envía un mensaje de prueba','Escribe un Direct a la cuenta desde otra cuenta y revisa la Bandeja multicanal. Solo se puede responder dentro de las 24 horas posteriores al mensaje del cliente.']
  ],instagramReady?'<strong>Importante:</strong> Instagram es un canal de respuesta: no permite iniciar conversaciones en frío. Si respondes desde la app de Instagram, la IA se pausa para ese cliente.':'<strong>Falta configuración de la plataforma:</strong> el administrador debe cargar las variables META_* de la app de Meta en Coolify antes de conectar cuentas.',editable&&instagramReady?'<button type="button" data-instagram-connect="4" data-instagram-url="'+H(urlFor('/channels',id))+'" data-instagram-csrf="'+H(csrf)+'">'+(ig?'Reconectar Instagram':'Conectar Instagram')+'</button>':'<button type="button" disabled>'+(ig?'Reconectar Instagram':'Conectar Instagram')+'</button>');
 }
+const META_APP='2494650774402155';
+const metaLink=(path,label)=>'<a class="wa-meta-link" href="https://developers.facebook.com/apps/'+META_APP+path+'" target="_blank" rel="noopener noreferrer">'+label+' ↗</a>';
 function whatsappOfficialCard({id,portal,editable,form,wa}){
  const edit=editable?'':' disabled';
- const stateText={sin_configurar:'Sin configurar',sin_probar:'Configurado, sin probar',ok:'Conexión OK',error:'Error de conexión'}[wa.state||'sin_configurar'];
- const missing=(wa.missing||[]).length?'<p class="error">Falta: '+H(wa.missing.join(', '))+'.</p>':'';
- const status='<p>Proveedor actual: <strong>'+(wa.provider==='official'?'API oficial de Meta':'Baileys (QR)')+'</strong> · Estado oficial: <strong>'+H(stateText)+'</strong>'
-  +(wa.displayPhone?' · Número verificado: '+H(wa.displayPhone)+(wa.verifiedName?' ('+H(wa.verifiedName)+')':''):'')
-  +(wa.lastOkAt?' · Última operación OK: '+H(date(wa.lastOkAt)):'')
-  +(wa.lastError?' · Último error: '+H(wa.lastError)+(wa.lastErrorAt?' ('+H(date(wa.lastErrorAt))+')':''):'')+'</p>';
- const webhook=wa.webhookUrl?'<label>URL de webhook para Meta<input readonly value="'+H(wa.webhookUrl)+'"></label><label>Verify token para Meta<input readonly value="'+H(wa.verifyToken||'')+'"></label><small>En la app de Meta: WhatsApp → Configuración → Webhook, pega esta URL y este verify token, y suscribe el campo <code>messages</code>.</small>':'<small>Al guardar las credenciales se genera la URL de webhook y el verify token para pegar en Meta.</small>';
- return '<article class="card channel-card"><header><span class="channel-icon wa">W</span><div><h2>WhatsApp</h2><small>Proveedor por bot: Baileys (QR) o API oficial de Meta</small></div>'+stateChip(wa.provider==='official')+'</header>'
- +status+missing
+ const connected=wa.provider==='official'&&wa.state==='ok';
+ const statusText=connected?'Conectado por API oficial'+(wa.displayPhone?' · '+wa.displayPhone:'')+(wa.verifiedName?' ('+wa.verifiedName+')':'')
+  :wa.provider==='official'?'API oficial elegida, falta completar la conexión'
+  :wa.phoneNumberId?'Usando Baileys (QR). La API oficial está guardada y lista para activar':'Usando Baileys (QR), como siempre';
+ const missing=(wa.missing||[]).length&&wa.provider==='official'?'<p class="wa-missing">Falta: '+H(wa.missing.join(', '))+'.</p>':'';
+ const lastError=wa.lastError&&wa.state==='error'?'<p class="wa-missing">Último error: '+H(wa.lastError)+(wa.lastErrorAt?' ('+H(date(wa.lastErrorAt))+')':'')+'</p>':'';
+ const copyRow=(label,inputId,value)=>'<div class="wa-copy"><label for="'+inputId+'">'+label+'</label><div class="wa-copy-row"><input id="'+inputId+'" readonly value="'+H(value)+'"><button type="button" class="secondary wa-copy-btn" data-copy-target="'+inputId+'">Copiar</button></div></div>';
+ const step3=wa.webhookUrl
+  ?'<p>En Meta abrí WhatsApp → Configuración → Webhook, pegá estos dos datos y suscribí el campo <code>messages</code>.</p>'
+   +copyRow('URL de webhook','wa-webhook-url',wa.webhookUrl)
+   +copyRow('Verify token','wa-verify-token',wa.verifyToken||'')
+   +metaLink('/whatsapp-business/wa-settings/','Abrir la configuración de WhatsApp en Meta')
+  :'<p>Cuando conectes en el paso 2, acá aparecen la URL y el código para pegar en Meta, con botón Copiar. No tenés que buscarlos en ningún lado.</p>';
+ const signature=wa.phoneNumberId?(wa.signatureVerified
+  ?'<p class="wa-ok">Firma del webhook verificada con el app secret. ✓</p>'
+  :'<p class="wa-warn">Todavía sin app secret: el webhook funciona, pero conviene agregarlo en «Opciones avanzadas» para verificar que los mensajes vienen de Meta. Está en Meta → tu app → Configuración → Básica.</p>'):'';
+ return '<article class="card channel-card wa-card"><header><span class="channel-icon wa">W</span><div><h2>WhatsApp</h2><small>Baileys (QR) o API oficial de Meta, a elección del cliente</small></div>'+stateChip(connected)+'</header>'
+ +'<p class="wa-status'+(connected?' is-ok':'')+'">'+H(statusText)+'</p>'+missing+lastError
  +'<p><a href="'+H(urlFor(portal?'/customer-bot':'/runtime-admin',id))+'">Gestionar WhatsApp e IA (QR Baileys) →</a></p>'
  +form('whatsapp-official-save',
-  '<fieldset><legend>Proveedor de WhatsApp de este bot</legend>'
-  +'<label><input type="radio" name="provider" value="baileys"'+(wa.provider!=='official'?' checked':'')+edit+'> Baileys (QR, el de siempre)</label>'
-  +'<label><input type="radio" name="provider" value="official"'+(wa.provider==='official'?' checked':'')+edit+'> API oficial de Meta (Cloud API)</label></fieldset>'
-  +'<label>phone_number_id<input name="phone_number_id" inputmode="numeric" autocomplete="off" maxlength="25" value="'+H(wa.phoneNumberId||'')+'" placeholder="ID del número en Meta"'+edit+'></label>'
-  +'<label>waba_id<input name="waba_id" inputmode="numeric" autocomplete="off" maxlength="25" value="'+H(wa.wabaId||'')+'" placeholder="ID de la cuenta de WhatsApp Business"'+edit+'></label>'
-  +'<label>Token permanente del system user<input name="access_token" type="password" autocomplete="off" maxlength="1024" placeholder="'+(wa.configured?'Guardado: déjalo vacío para conservarlo':'Pega el token de Meta')+'"'+edit+'></label>'
-  +'<label>App secret de Meta<input name="app_secret" type="password" autocomplete="off" maxlength="256" placeholder="'+(wa.configured?'Guardado: déjalo vacío para conservarlo':'Pega el app secret')+'"'+edit+'></label>'
-  +'<label>Plantilla por defecto (fuera de ventana)<input name="template_name" autocomplete="off" maxlength="512" value="'+H(wa.templateName||'')+'" placeholder="aviso_knj"'+edit+'></label>'
-  +'<label>Idioma de la plantilla<input name="template_lang" autocomplete="off" maxlength="8" value="'+H(wa.templateLang||'es')+'" placeholder="es"'+edit+'></label>'
-  +'<button'+edit+'>Guardar y probar conexión</button>')
- +webhook
- +(wa.phoneNumberId?form('whatsapp-official-test','<button class="secondary"'+edit+'>Probar conexión</button>'):'')
- +(wa.phoneNumberId?form('whatsapp-official-disconnect','<button class="secondary"'+edit+'>Desconectar API oficial</button>'):'')
- +'<small>El token y el app secret se guardan cifrados y nunca se muestran. Fuera de la ventana de 24 h Meta solo acepta plantillas aprobadas y cobra por conversación al WABA del cliente. Sin grupos ni número compartido con la app.</small>'
+  '<fieldset class="wa-provider"><legend>¿Cómo se conecta este bot?</legend>'
+  +'<label class="wa-choice"><input type="radio" name="provider" value="baileys"'+(wa.provider!=='official'?' checked':'')+edit+'><span><strong>Baileys (QR)</strong><small>El de siempre: escaneás el QR con el teléfono.</small></span></label>'
+  +'<label class="wa-choice"><input type="radio" name="provider" value="official"'+(wa.provider==='official'?' checked':'')+edit+'><span><strong>API oficial de Meta</strong><small>Sin QR. Meta cobra por conversación al cliente.</small></span></label></fieldset>'
+  +'<ol class="wa-steps">'
+  +'<li><h3>En Meta</h3><p>Abrí la configuración de la API y copiá el <strong>token</strong> y el <strong>ID del número</strong> que aparecen junto a tu número.</p>'
+  +metaLink('/whatsapp-business/wa-dev-console/','Abrir «Configuración de la API» en Meta')+'</li>'
+  +'<li><h3>Pegá acá</h3>'
+  +'<label class="wa-field">Pegá todo junto (opcional)<textarea name="paste_all" rows="3" maxlength="20000" placeholder="Pegá el texto completo de la pantalla de Meta y KNJ reconoce token e IDs solo"'+edit+'></textarea></label>'
+  +'<p class="wa-or">…o pegá solo estos dos datos:</p>'
+  +'<label class="wa-field">ID del número<input name="phone_number_id" inputmode="numeric" autocomplete="off" maxlength="25" value="'+H(wa.phoneNumberId||'')+'" placeholder="El número largo junto a tu número en Meta"'+edit+'></label>'
+  +'<label class="wa-field">Token de Meta<input name="access_token" type="password" autocomplete="off" maxlength="1024" placeholder="'+(wa.configured||wa.phoneNumberId?'Ya guardado: dejalo vacío para conservarlo':'Pegá el token')+'"'+edit+'></label>'
+  +'<details class="wa-advanced"><summary>Opciones avanzadas (casi nunca hacen falta)</summary>'
+  +'<label class="wa-field">Cuenta de WhatsApp Business (WABA)<input name="waba_id" inputmode="numeric" autocomplete="off" maxlength="25" value="'+H(wa.wabaId||'')+'" placeholder="Vacío: KNJ la detecta desde el token"'+edit+'></label>'
+  +(wa.wabaDetected?'<p class="wa-ok">Detectada automáticamente desde tu token. ✓</p>':'')
+  +'<label class="wa-field">App secret (recomendado)<input name="app_secret" type="password" autocomplete="off" maxlength="256" placeholder="'+(wa.signatureVerified?'Ya guardado: dejalo vacío para conservarlo':'Meta → tu app → Configuración → Básica')+'"'+edit+'></label>'
+  +metaLink('/settings/basic/','Abrir Configuración → Básica en Meta')
+  +'<label class="wa-field">Plantilla para fuera de las 24 h<input name="template_name" autocomplete="off" maxlength="512" value="'+H(wa.templateName||'')+'" placeholder="aviso_knj"'+edit+'></label>'
+  +'<label class="wa-field">Idioma de la plantilla<input name="template_lang" autocomplete="off" maxlength="8" value="'+H(wa.templateLang||'es')+'" placeholder="es"'+edit+'></label>'
+  +'</details>'
+  +'<button class="wa-connect"'+edit+'>Conectar y probar</button>'
+  +'<small>Un solo toque: KNJ prueba contra Meta y guarda solo si Meta acepta. El token se guarda cifrado y nunca se muestra.</small></li>'
+  +'<li><h3>Copiá esto en Meta</h3>'+step3+signature+'</li>'
+  +'</ol>')
+ +'<div class="wa-step4"><h3><span class="wa-step-num">4</span> Probá</h3><p>Escribile al número desde otro celular: la respuesta tiene que llegar y la conversación aparecer en la bandeja multicanal.</p>'
+ +(wa.phoneNumberId?'<div class="wa-actions">'+form('whatsapp-official-test','<button class="secondary"'+edit+'>Probar conexión de nuevo</button>')
+   +form('whatsapp-official-disconnect','<button class="secondary"'+edit+'>Desconectar API oficial</button>')+'</div>':'')
+ +'</div>'
+ +'<small>Fuera de la ventana de 24 h Meta solo acepta plantillas aprobadas. Sin grupos y el número no se comparte con la app de WhatsApp.</small>'
  +guideButton('wa','WhatsApp')+'</article>';
 }
+
 export function channelSettingsView({bot,rows,csrf,editable,telegramReady,instagramReady=false,origin,portal,notice='',error=false,extensionPassword=null,whatsappOfficial=null}){
  const web=rows.find(x=>x.kind==='webchat'),tg=rows.find(x=>x.kind==='telegram'),ig=rows.find(x=>x.kind==='instagram'),id=String(bot.bot_id||bot.id),form=(action,content,actionUrl)=>'<form method="post"'+(actionUrl?' action="'+H(actionUrl)+'"':'')+'>'+hidden('csrf',csrf)+hidden('action',action)+content+'</form>';
  const edit=editable?'':' disabled',link=web?'/chat-web/'+web.public_key:'';
@@ -107,7 +133,7 @@ export function channelSettingsView({bot,rows,csrf,editable,telegramReady,instag
  (extensionPassword?.configured?form('extension-password-disable','<button class="secondary">Desactivar contraseña de acceso</button>'):'')+
  '<details><summary>Cómo atender desde Chrome o Edge</summary><ol><li>Descarga el ZIP y descomprímelo en una carpeta propia para este bot.</li><li>Abre <code>chrome://extensions</code> o <code>edge://extensions</code> y activa el modo de desarrollador.</li><li>Elige Cargar descomprimida y selecciona la carpeta que contiene manifest.json.</li><li>Pulsa el icono de la extensión e ingresa solo con la contraseña de acceso de este bot, sin usuario ni correo y sin abrir el portal. La sesión queda guardada en la extensión hasta que cierres sesión o venza.</li></ol><p>Fija el icono para ver los mensajes sin leer con el panel cerrado. Si cambias el logo del chat, descarga y recarga la extensión. Conserva la carpeta. El ZIP no contiene contraseñas ni sesiones; la contraseña de acceso nunca se guarda en la extensión.</p></details></section>':
  '<small>Configura CHANNEL_PUBLIC_BASE_URL con el dominio HTTPS para descargar la extensión.</small>'):'')+
- widgetEditor(web,origin,editable,csrf)+channelGuides({id,portal,editable,telegramReady,tg,web,instagramReady,ig,csrf})+'<section class="card channel-note"><h2>Un asistente, cuatro canales</h2><p>Los mensajes de texto de Telegram, Instagram y chat web utilizan el prompt, conocimiento, reglas y flujos visuales de este bot, con la misma cuota de respuestas automáticas. Las conversaciones y contactos permanecen separados por canal. Los archivos y mensajes multimedia no se procesan en estos canales todavía; en Instagram quedan visibles en la bandeja para atención humana.</p></section><script src="/assets/channel-ui.js?v=ig-connect-4" defer></script><link rel="stylesheet" href="/assets/channel.css?v=widget2">';
+ widgetEditor(web,origin,editable,csrf)+channelGuides({id,portal,editable,telegramReady,tg,web,instagramReady,ig,csrf})+'<section class="card channel-note"><h2>Un asistente, cuatro canales</h2><p>Los mensajes de texto de Telegram, Instagram y chat web utilizan el prompt, conocimiento, reglas y flujos visuales de este bot, con la misma cuota de respuestas automáticas. Las conversaciones y contactos permanecen separados por canal. Los archivos y mensajes multimedia no se procesan en estos canales todavía; en Instagram quedan visibles en la bandeja para atención humana.</p></section><script src="/assets/channel-ui.js?v=wa-simple1" defer></script><link rel="stylesheet" href="/assets/channel.css?v=wa-simple1">';
 }
 function threadName(t){return t?.name||labels[t?.kind]||'Contacto'}
 function threadItem(t,bot,filter,key){return '<a class="channel-thread '+(String(t.id)===key?'is-selected':'')+'" href="'+H(urlFor('/channel-inbox',bot,{kind:filter,thread:String(t.id)}))+'"><span class="channel-icon '+iconClass(t.kind)+'">'+glyph[t.kind]+'</span><span class="channel-thread-main"><strong>'+H(threadName(t))+'</strong><small>'+H(labels[t.kind])+' · '+H(t.body||'')+'</small></span><time>'+H(date(t.created_at))+'</time></a>'}
@@ -151,7 +177,7 @@ export async function channelPanelRequest({req,res,path,bot,multibot,brandAsset,
      case 'instagram-pause':await runtime.pause(id,'instagram',actor);break;
      case 'instagram-enable':await runtime.enableInstagram(id,actor);break;
      case 'instagram-disconnect':await runtime.disconnectInstagram(id,actor);break;
-     case 'whatsapp-official-save':await runtime.saveWhatsappOfficial(id,{provider:form.get('provider'),phoneNumberId:form.get('phone_number_id'),wabaId:form.get('waba_id'),accessToken:form.get('access_token'),appSecret:form.get('app_secret'),templateName:form.get('template_name'),templateLang:form.get('template_lang')},actor);redirect(res,urlFor(path,id,{saved:'whatsapp-official'}));return true;
+     case 'whatsapp-official-save':await runtime.saveWhatsappOfficial(id,{provider:form.get('provider'),pasteAll:form.get('paste_all'),phoneNumberId:form.get('phone_number_id'),wabaId:form.get('waba_id'),accessToken:form.get('access_token'),appSecret:form.get('app_secret'),templateName:form.get('template_name'),templateLang:form.get('template_lang')},actor);redirect(res,urlFor(path,id,{saved:'whatsapp-official'}));return true;
      case 'whatsapp-official-test':await runtime.testWhatsappOfficial(id);redirect(res,urlFor(path,id,{saved:'whatsapp-official-test'}));return true;
      case 'whatsapp-official-disconnect':await runtime.disconnectWhatsappOfficial(id,actor);redirect(res,urlFor(path,id,{saved:'whatsapp-official-disconnect'}));return true;
      case 'extension-password-save':if(!extensionPassword)throw Error('invalid');await extensionPassword.set(id,form.get('extension_password'),actor);redirect(res,urlFor(path,id,{saved:'extension-password'}));return true;
@@ -161,7 +187,7 @@ export async function channelPanelRequest({req,res,path,bot,multibot,brandAsset,
     redirect(res,urlFor(path,id,{saved:'1'}));return true;
    }catch(e){code=400;if(String(e?.code||'').startsWith('CHANNEL_'))notice=e.message;else{console.error('Channel settings save failed:',action,e?.code||e?.name||'unknown');notice=action.startsWith('extension-password-')?'No se pudo guardar la contraseña de acceso a la extensión. Inténtalo de nuevo; si sigue fallando, revisa el registro del servidor.':'No se pudo guardar el canal.'}}
   }else if(req.method!=='GET'){html(res,405,page('Canales','Método no permitido.'));return true}
-  html(res,code,page('Canales de comunicación',channelSettingsView({bot,rows:await runtime.settings(id),csrf,editable,telegramReady:runtime.telegramReady(),instagramReady:runtime.instagramReady?.()===true,origin:runtime.origin,portal,whatsappOfficial:runtime.whatsappOfficialView?await runtime.whatsappOfficialView(id).catch(()=>null):null,notice:notice||(q.get('saved')==='instagram'?'Instagram conectado. Envía un Direct de prueba y revisa la bandeja.':q.get('instagram_error')==='1'?'No se pudo conectar Instagram. Verifica la cuenta profesional, los permisos aceptados y vuelve a intentarlo.':q.get('saved')==='whatsapp-official'?'WhatsApp guardado y conexión probada contra Meta. Pega la URL de webhook y el verify token en la app de Meta y suscribe el campo messages.':q.get('saved')==='whatsapp-official-test'?'Conexión con Meta OK: token y phone_number_id verificados.':q.get('saved')==='whatsapp-official-disconnect'?'API oficial desconectada y credencial borrada. El bot volvió a Baileys.':q.get('saved')==='1'?'Canal actualizado.':q.get('saved')==='extension-password'?'Contraseña de acceso a la extensión guardada. Las sesiones anteriores con contraseña se cerraron.':q.get('saved')==='extension-password-off'?'Contraseña de acceso desactivada. Las sesiones con contraseña se cerraron.':''),error:code!==200||q.get('instagram_error')==='1',extensionPassword:extensionPassword?await extensionPassword.status(id).catch(()=>null):null})));return true;
+  html(res,code,page('Canales de comunicación',channelSettingsView({bot,rows:await runtime.settings(id),csrf,editable,telegramReady:runtime.telegramReady(),instagramReady:runtime.instagramReady?.()===true,origin:runtime.origin,portal,whatsappOfficial:runtime.whatsappOfficialView?await runtime.whatsappOfficialView(id).catch(()=>null):null,notice:notice||(q.get('saved')==='instagram'?'Instagram conectado. Envía un Direct de prueba y revisa la bandeja.':q.get('instagram_error')==='1'?'No se pudo conectar Instagram. Verifica la cuenta profesional, los permisos aceptados y vuelve a intentarlo.':q.get('saved')==='whatsapp-official'?'✅ Conectado y probado contra Meta. Ahora hacé el paso 3: copiá la URL de webhook y el verify token en Meta y suscribí el campo messages.':q.get('saved')==='whatsapp-official-test'?'✅ Conexión con Meta OK.':q.get('saved')==='whatsapp-official-disconnect'?'API oficial desconectada y credencial borrada. El bot volvió a Baileys.':q.get('saved')==='1'?'Canal actualizado.':q.get('saved')==='extension-password'?'Contraseña de acceso a la extensión guardada. Las sesiones anteriores con contraseña se cerraron.':q.get('saved')==='extension-password-off'?'Contraseña de acceso desactivada. Las sesiones con contraseña se cerraron.':''),error:code!==200||q.get('instagram_error')==='1',extensionPassword:extensionPassword?await extensionPassword.status(id).catch(()=>null):null})));return true;
  }
  if(!['owner','agent','viewer'].includes(role)){html(res,403,page('Acceso','Acceso restringido.'));return true}
  if(['1','2'].includes(q.get('operator')))return operatorInbox({req,res,multibot,bot:id,role,allowed,actor,csrf,runtime,readForm,q,passwordAccess});

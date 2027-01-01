@@ -30,15 +30,20 @@ export function whatsappWindowOpen(lastInboundAt,now=Date.now()){
 // actionable CHANNEL_WA_* error naming the exact field at fault.
 export function whatsappCredentialsInput(input={}){
  const phoneNumberId=metaId(String(input.phoneNumberId??'').trim());
- if(!phoneNumberId)throw error('CHANNEL_WA_PHONE_ID','El phone_number_id debe ser el número largo que muestra Meta en WhatsApp → Configuración de la API.');
- const wabaId=metaId(String(input.wabaId??'').trim());
- if(!wabaId)throw error('CHANNEL_WA_WABA_ID','El waba_id (ID de la cuenta de WhatsApp Business) debe ser el número largo que muestra Meta.');
+ if(!phoneNumberId)throw error('CHANNEL_WA_PHONE_ID','Falta el ID del número: es el número largo que Meta muestra junto a tu número en WhatsApp → Configuración de la API. También puedes pegar toda la pantalla en la caja «Pegá todo junto».');
+ // WABA is optional in the form: KNJ detects it from the token
+ // (debug_token granular scopes) and only asks when detection fails.
+ const wabaRaw=String(input.wabaId??'').trim();
+ const wabaId=wabaRaw?metaId(wabaRaw):null;
+ if(wabaRaw&&!wabaId)throw error('CHANNEL_WA_WABA_ID','La cuenta de WhatsApp Business (WABA) debe ser el número largo que muestra Meta, o déjala vacía y KNJ la detecta desde el token.');
  const accessToken=String(input.accessToken??'').trim();
  if(accessToken.length<20||accessToken.length>1024||/\s/.test(accessToken))
-  throw error('CHANNEL_WA_TOKEN','Pega el token permanente del system user completo, sin espacios. No uses el token temporal de 24 horas para producción.');
+  throw error('CHANNEL_WA_TOKEN','Falta el token completo, sin espacios. Si venció, generá uno nuevo en Meta y pegalo acá.');
+ // App secret is optional: with it the webhook signature is verified;
+ // without it the panel warns clearly and recommends adding it.
  const appSecret=String(input.appSecret??'').trim();
- if(appSecret.length<16||appSecret.length>256||/\s/.test(appSecret))
-  throw error('CHANNEL_WA_APP_SECRET','Pega el app secret de la app de Meta completo, sin espacios. Se usa para validar la firma del webhook.');
+ if(appSecret&&(appSecret.length<16||appSecret.length>256||/\s/.test(appSecret)))
+  throw error('CHANNEL_WA_APP_SECRET','El app secret debe pegarse completo y sin espacios, o déjalo vacío. Está en Meta → tu app → Configuración → Básica.');
  const templateName=String(input.templateName??'').trim();
  if(templateName&&!/^[a-z0-9_]{1,512}$/.test(templateName))
   throw error('CHANNEL_WA_TEMPLATE','El nombre de la plantilla por defecto va en minúsculas, números y guiones bajos, tal cual está aprobada en Meta.');
@@ -46,6 +51,43 @@ export function whatsappCredentialsInput(input={}){
  if(!/^[a-z]{2,3}(_[A-Z]{2})?$/.test(templateLang))
   throw error('CHANNEL_WA_TEMPLATE','El idioma de la plantilla debe ser un código de Meta, por ejemplo es, es_UY o pt_BR.');
  return {phoneNumberId,wabaId,accessToken,appSecret,templateName,templateLang};
+}
+
+
+// "Pegá todo junto": the owner pastes the whole Meta API-setup screen
+// (or a note with the values) and KNJ extracts what it recognizes.
+// Labeled values win; a bare EAA… token is recognized by shape.
+export function parseWhatsappPaste(text){
+ const raw=String(text??'').slice(0,20000);
+ const out={};
+ const labeled=(patterns)=>{for(const re of patterns){const m=raw.match(re);if(m)return m[1]}return null};
+ const phone=labeled([/phone[_ ]?number[_ ]?id["'\s:=]+([1-9]\d{4,24})/i,
+  /id del (?:número|numero|teléfono|telefono)["'\s:=]+([1-9]\d{4,24})/i]);
+ if(phone)out.phoneNumberId=phone;
+ const waba=labeled([/(?:waba[_ ]?id|whatsapp[_ ]?business[_ ]?account[_ ]?id)["'\s:=]+([1-9]\d{4,24})/i,
+  /id de la cuenta de whatsapp business["'\s:=]+([1-9]\d{4,24})/i,
+  /cuenta de whatsapp business["'\s:=]+([1-9]\d{4,24})/i]);
+ if(waba&&waba!==out.phoneNumberId)out.wabaId=waba;
+ const token=labeled([/(?:access[_ ]?token|token de acceso|token permanente|token)["'\s:=]+([A-Za-z0-9_\-]{20,1024})/i])
+  ||(raw.match(/\b(EAA[A-Za-z0-9_\-]{20,1000})\b/)||[])[1];
+ if(token&&!/^\d+$/.test(token))out.accessToken=token;
+ const secret=labeled([/(?:app[_ ]?secret|clave secreta de la app|secreto de la app)["'\s:=]+([A-Za-z0-9_\-]{16,256})/i]);
+ if(secret&&secret!==out.accessToken)out.appSecret=secret;
+ return out;
+}
+
+// debug_token granular_scopes carry the WABA ids the token can act on;
+// that is how the form avoids asking for the WABA at all.
+export function wabaIdFromDebugToken(result){
+ const scopes=result?.data?.granular_scopes;
+ if(!Array.isArray(scopes))return null;
+ for(const name of ['whatsapp_business_messaging','whatsapp_business_management']){
+  const scope=scopes.find(s=>s?.scope===name);
+  for(const id of Array.isArray(scope?.target_ids)?scope.target_ids:[]){
+   const found=metaId(String(id));if(found)return found;
+  }
+ }
+ return null;
 }
 
 const mediaKinds={image:'image',audio:'audio',voice:'audio',video:'video',document:'document',sticker:'image'};
@@ -137,7 +179,7 @@ export {verifyMetaSignature};
 export function whatsappErrorInfo(metaCode,status){
  const code=Number(metaCode)||null;
  const table={
-  190:['CHANNEL_WA_TOKEN','El token de acceso es inválido o venció. Genera uno permanente de system user y vuelve a pegarlo en Canales.'],
+  190:['CHANNEL_WA_TOKEN','El token venció o no es válido. Generá uno nuevo en Meta (enlace en el paso 1) y pegalo en el paso 2.'],
   100:['CHANNEL_WA_PHONE_ID','Meta no reconoce ese phone_number_id o falta un parámetro. Verifica el ID en WhatsApp → Configuración de la API.'],
   10:['CHANNEL_WA_PERMISSION','Falta el permiso whatsapp_business_messaging para esta cuenta. Revisa los permisos del system user y el acceso avanzado de la app.'],
   200:['CHANNEL_WA_PERMISSION','Falta el permiso whatsapp_business_messaging para esta cuenta. Revisa los permisos del system user y el acceso avanzado de la app.'],
@@ -210,6 +252,15 @@ export function createWhatsAppOfficialClient({request=fetch,graphVersion='v27.0'
     verifiedName:safeText(result.verified_name).slice(0,120),
     quality:safeText(result.quality_rating).slice(0,32)||null,
     nameStatus:safeText(result.name_status).slice(0,32)||null,at:new Date(now()).toISOString()};
+  },
+  // Best-effort WABA autodetection so the owner only pastes token +
+  // phone id. Any failure returns null and the panel asks for it.
+  async detectWabaId(creds){
+   try{
+    const result=await call('/debug_token?input_token='+encodeURIComponent(creds.accessToken),
+     {token:creds.accessToken});
+    return wabaIdFromDebugToken(result);
+   }catch{return null}
   },
   sendText(creds,peer,text,contextId=null){
    return send(creds,{to:to(peer),type:'text',
