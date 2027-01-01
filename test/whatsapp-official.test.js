@@ -7,7 +7,7 @@ import {publicChannelRequest} from '../src/channel-public.js';
 import {channelInboxView,channelSettingsView} from '../src/channel-panel.js';
 import {createChannelStore} from '../src/channel-store.js';
 import {
- createWhatsAppOfficialClient,normalizeWhatsappPhone,whatsappCredentialsInput,
+ createWhatsAppOfficialClient,normalizeWhatsappPhone,parseWhatsappPaste,wabaIdFromDebugToken,whatsappCredentialsInput,
  whatsappErrorInfo,whatsappOfficialEvents,whatsappWindowOpen
 } from '../src/whatsapp-official.js';
 import {vault} from '../src/multibot.js';
@@ -75,7 +75,7 @@ test('Meta error codes map to actionable Spanish errors',()=>{
  assert.equal(whatsappErrorInfo(131047,400).code,'CHANNEL_WA_WINDOW');
  assert.equal(whatsappErrorInfo(132001,404).code,'CHANNEL_WA_TEMPLATE');
  assert.equal(whatsappErrorInfo(100,400).code,'CHANNEL_WA_PHONE_ID');
- assert.match(whatsappErrorInfo(190,401).message,/permanente de system user/);
+ assert.match(whatsappErrorInfo(190,401).message,/token venció/);
 });
 
 function fakeGraph(handler){
@@ -205,7 +205,7 @@ test('a failed connection test does not persist the official provider',async()=>
  assert.equal(state.provider,'baileys');
  const view=await runtime.whatsappOfficialView('7');
  assert.equal(view.state,'sin_configurar');
- assert.ok(view.missing.includes('phone_number_id'));
+ assert.ok(view.missing.includes('ID del número'));
 });
 
 test('webhook handshake, signature, routing, statuses and phone mismatch',async()=>{
@@ -299,17 +299,17 @@ test('panel shows provider selector, missing fields, webhook and never secrets',
  const html=channelSettingsView({bot:{id:'7',name:'Bot',company_name:'Empresa'},rows:[],
   csrf:'csrf',editable:true,telegramReady:true,instagramReady:false,origin,
   portal:false,whatsappOfficial:view});
- assert.match(html,/API oficial de Meta \(Cloud API\)/);
- assert.match(html,/Baileys \(QR, el de siempre\)/);
- assert.match(html,/Probar conexión/);
- assert.match(html,/URL de webhook para Meta/);
+ assert.match(html,/API oficial de Meta/);
+ assert.match(html,/Baileys \(QR\)/);
+ assert.match(html,/Conectar y probar/);
+ assert.match(html,/URL de webhook/);
  assert.ok(html.includes(view.verifyToken));
  assert.ok(!html.includes(creds.accessToken));
  assert.ok(!html.includes(creds.appSecret));
  const empty=channelSettingsView({bot:{id:'7',name:'Bot',company_name:'Empresa'},rows:[],
   csrf:'csrf',editable:true,telegramReady:true,origin,portal:false,
-  whatsappOfficial:{provider:'baileys',state:'sin_configurar',missing:['phone_number_id']}});
- assert.match(empty,/Falta: phone_number_id/);
+  whatsappOfficial:{provider:'official',state:'sin_configurar',missing:['ID del número']}});
+ assert.match(empty,/Falta: ID del número/);
  const inbox=channelInboxView({bot:{id:'7',name:'Bot',company_name:'Empresa'},threads:[],
   thread:{id:'5',kind:'whatsapp_official',name:'Ana',manual:false,stage:'nuevo',
    enabled:true,allowed:true,last_inbound_at:new Date().toISOString()},
@@ -347,4 +347,59 @@ test('Baileys stays the default and its runtime skips official bots; other chann
  const app=readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
  assert.match(app,/sendScheduledOfficial\(row\)/);
  assert.match(app,/multi\.sendScheduled\(row\.bot_id,row\.contact,row\.body,row\.wa_message_id\)/);
+});
+
+test('paste-all extracts token and ids from a copied Meta screen',()=>{
+ const token='EAA'+'y'.repeat(60);
+ const pasted=parseWhatsappPaste([
+  'Configuración de la API','Número de teléfono +598 94 000 000',
+  'phone_number_id: '+phoneId,
+  'ID de la cuenta de WhatsApp Business: '+wabaId,
+  'Token de acceso temporal: '+token].join('\n'));
+ assert.deepEqual(pasted,{phoneNumberId:phoneId,wabaId,accessToken:token});
+ assert.deepEqual(parseWhatsappPaste('sin datos útiles'),{});
+ assert.equal(parseWhatsappPaste('token suelto '+token).accessToken,token);
+});
+
+test('waba and app secret are optional; debug_token autodetects the WABA',async()=>{
+ const minimal=whatsappCredentialsInput({phoneNumberId:phoneId,accessToken:creds.accessToken});
+ assert.equal(minimal.wabaId,null);assert.equal(minimal.appSecret,'');
+ assert.throws(()=>whatsappCredentialsInput({phoneNumberId:phoneId,accessToken:creds.accessToken,wabaId:'abc'}),
+  e=>e.code==='CHANNEL_WA_WABA_ID');
+ const debug={data:{granular_scopes:[
+  {scope:'whatsapp_business_management',target_ids:[wabaId]},
+  {scope:'whatsapp_business_messaging',target_ids:['111222333444555']}]}};
+ assert.equal(wabaIdFromDebugToken(debug),'111222333444555');
+ assert.equal(wabaIdFromDebugToken({data:{}}),null);
+ const calls=[];
+ const client=createWhatsAppOfficialClient({request:async(url,opts)=>{
+  calls.push(url);
+  return {ok:true,status:200,json:async()=>debug};
+ }});
+ assert.equal(await client.detectWabaId({accessToken:creds.accessToken}),'111222333444555');
+ assert.match(calls[0],/\/debug_token\?input_token=/);
+ const failing=createWhatsAppOfficialClient({request:async()=>{throw Error('down')}});
+ assert.equal(await failing.detectWabaId({accessToken:creds.accessToken}),null);
+});
+
+test('panel is numbered steps with copy buttons and no secret in the HTML',()=>{
+ const html=channelSettingsView({bot:{bot_id:7,company_name:'KNJ',name:'Nally'},rows:[],
+  csrf:'csrf',editable:true,telegramReady:true,origin,portal:false,
+  whatsappOfficial:{provider:'official',state:'ok',missing:[],phoneNumberId:phoneId,
+   wabaId,configured:true,signatureVerified:false,wabaDetected:true,
+   webhookUrl:origin+'/channels/whatsapp/'+'a'.repeat(48)+'/webhook',
+   verifyToken:'knj-verify',displayPhone:'+598 94 000 000',verifiedName:'KNJ'}});
+ for(const text of ['En Meta','Pegá acá','Copiá esto en Meta','Probá','Pegá todo junto',
+  'Conectar y probar','data-copy-target="wa-webhook-url"','data-copy-target="wa-verify-token"',
+  '2494650774402155','Detectada automáticamente','sin app secret'])
+  assert.match(html,new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')),text);
+ assert.doesNotMatch(html,new RegExp(creds.accessToken));
+ const css=readFileSync(new URL('../src/channel.css',import.meta.url),'utf8');
+ assert.match(css,/\.wa-steps\{/);
+ assert.match(css,/input\[type=radio\][^{]*\{width:1\.15rem/);
+ assert.match(css,/@media\(max-width:480px\)\{\.wa-steps\{grid-template-columns:minmax\(0,1fr\)\}/);
+ const ui=readFileSync(new URL('../src/channel-ui.js',import.meta.url),'utf8');
+ assert.match(ui,/data-copy-target/);
+ assert.match(ui,/readText\(\)/);
+ assert.match(ui,/Copiado ✓/);
 });

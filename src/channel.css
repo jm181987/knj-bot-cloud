@@ -79,3 +79,46 @@ dialog.widget-editor{inline-size:min(960px,calc(100% - 1.2rem));container-type:i
 @container (max-width:715px){.widget-editor .widget-grid{grid-template-columns:minmax(0,1fr)}.widget-review{position:static}.widget-preview{min-height:0}}
 @container (max-width:370px){.widget-options{grid-template-columns:minmax(0,1fr)}.widget-preview{padding:.6rem}}
 @media(max-height:650px){.widget-review{position:static}}
+
+/* WhatsApp oficial: tarjeta ancha en pasos numerados. La regla general
+   .channel-card input{width:100%} estiraba los radios y rompía la
+   tarjeta; acá cada control tiene su ancho y nada se corta. */
+.channel-card input[type=radio],.channel-card input[type=checkbox]{width:1.15rem;height:1.15rem;flex:none}
+.wa-card{grid-column:1/-1;min-width:0}
+.wa-card *{box-sizing:border-box}
+.wa-status{font-weight:650}
+.wa-status.is-ok{color:#229967}
+.wa-missing{color:var(--danger,#b3261e);font-weight:600}
+.wa-ok{color:#229967}
+.wa-warn{color:var(--muted);border:1px solid var(--line);border-radius:.65rem;padding:.6rem .75rem;background:var(--surface-alt)}
+.wa-provider{border:0;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:.6rem}
+.wa-provider legend{font-weight:650;font-size:.86rem;margin-bottom:.45rem;padding:0}
+.wa-choice{display:flex;gap:.6rem;align-items:flex-start;border:1px solid var(--line);border-radius:.75rem;padding:.75rem;cursor:pointer;min-height:48px;margin:0}
+.wa-choice:has(input:checked){border-color:var(--accent);background:var(--selected)}
+.wa-choice span{display:grid;gap:.15rem;min-width:0}
+.wa-choice small{color:var(--muted)}
+.wa-steps{list-style:none;counter-reset:wa-step;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:.8rem;align-items:start}
+.wa-steps>li{counter-increment:wa-step;border:1px solid var(--line);border-radius:.85rem;padding:.9rem;min-width:0;display:grid;gap:.6rem;align-content:start;background:var(--surface)}
+.wa-steps>li>h3,.wa-step4>h3{margin:0;font-size:.95rem;display:flex;align-items:center;gap:.55rem}
+.wa-steps>li>h3:before,.wa-step-num{content:counter(wa-step);display:grid;place-items:center;width:1.7rem;height:1.7rem;flex:none;border-radius:50%;background:var(--selected);color:var(--accent);font-size:.85rem;font-weight:700}
+.wa-steps p,.wa-step4 p{font-size:.86rem;line-height:1.5}
+.wa-field{display:grid;gap:.35rem;font-size:.83rem;font-weight:600;margin:0;min-width:0}
+.wa-field input,.wa-field textarea{width:100%;min-width:0;min-height:48px;margin:0;font-weight:400}
+.wa-field textarea{resize:vertical}
+.wa-or{color:var(--muted);text-align:center}
+.wa-meta-link{display:inline-flex;align-items:center;min-height:48px;padding:.6rem .85rem;border:1px solid var(--line);border-radius:.65rem;text-decoration:none;font-weight:600;overflow-wrap:anywhere}
+.wa-meta-link:hover{border-color:var(--accent);background:var(--selected)}
+.wa-connect{min-height:52px;font-size:.95rem;width:100%}
+.wa-advanced{border:1px solid var(--line);border-radius:.75rem;padding:.7rem;display:grid;gap:.6rem}
+.wa-advanced summary{cursor:pointer;font-weight:650;font-size:.86rem;min-height:48px;display:flex;align-items:center}
+.wa-copy{display:grid;gap:.35rem;min-width:0}
+.wa-copy label{font-size:.83rem;font-weight:600;margin:0}
+.wa-copy-row{display:flex;gap:.5rem;min-width:0}
+.wa-copy-row input{flex:1;min-width:0;min-height:48px;margin:0;font-size:.8rem;text-overflow:ellipsis}
+.wa-copy-row .wa-copy-btn{width:auto;flex:none;min-height:48px;padding-inline:1rem}
+.wa-step4{border:1px solid var(--line);border-radius:.85rem;padding:.9rem;display:grid;gap:.6rem;min-width:0}
+.wa-actions{display:flex;gap:.6rem;flex-wrap:wrap}
+.wa-actions form{flex:1 1 200px}
+.wa-actions button{min-height:48px;width:100%}
+.wa-card code{overflow-wrap:anywhere;background:var(--surface-alt);border-radius:.3rem;padding:.1rem .3rem}
+@media(max-width:480px){.wa-steps{grid-template-columns:minmax(0,1fr)}.wa-copy-row{flex-direction:column}.wa-copy-row .wa-copy-btn{width:100%}.wa-actions form{flex-basis:100%}}

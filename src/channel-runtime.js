@@ -5,7 +5,7 @@ import {tenantTextReply} from './tenant-reply.js';
 import {flowStages} from './visual-flow.js';
 import {sleep} from './rate-guard.js';
 import {createInstagramClient,instagramAuthorizeUrl,instagramEvents,instagramScopes,instagramWindowOpen,metaConfig,parseSignedRequest,verifyMetaSignature} from './instagram-client.js';
-import {createWhatsAppOfficialClient,normalizeWhatsappPhone,whatsappCredentialsInput,whatsappOfficialEvents,whatsappWindowOpen} from './whatsapp-official.js';
+import {createWhatsAppOfficialClient,normalizeWhatsappPhone,parseWhatsappPaste,whatsappCredentialsInput,whatsappOfficialEvents,whatsappWindowOpen} from './whatsapp-official.js';
 import {sendOwnerAlert} from './owner-alerts.js';
 import {interpret} from './media.js';
 
@@ -386,10 +386,8 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    if(cfg?.secret_cipher&&keyReady){try{creds=vault(key,bot).open(cfg.secret_cipher,'channel:whatsapp_official:credentials')}catch{}}
    const status=cfg?.widget&&typeof cfg.widget==='object'?cfg.widget:{};
    const missing=[];
-   if(!cfg?.provider_id)missing.push('phone_number_id');
-   if(!cfg?.client_business_id)missing.push('waba_id');
-   if(!creds?.accessToken)missing.push('token permanente del system user');
-   if(!creds?.appSecret)missing.push('app secret');
+   if(!cfg?.provider_id)missing.push('ID del número');
+   if(!creds?.accessToken)missing.push('token de Meta');
    if(!origin)missing.push('dominio HTTPS público (CHANNEL_PUBLIC_BASE_URL)');
    if(!keyReady)missing.push('MASTER_ENCRYPTION_KEY');
    return {provider,configured:!missing.length,missing,
@@ -400,7 +398,8 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
     state:!cfg?.provider_id?'sin_configurar':status.lastError&&(!status.lastOkAt||status.lastErrorAt>status.lastOkAt)?'error':status.lastOkAt?'ok':'sin_probar',
     lastOkAt:status.lastOkAt||null,lastTestAt:status.lastTestAt||null,
     lastError:status.lastError||null,lastErrorAt:status.lastErrorAt||null,
-    displayPhone:status.displayPhone||'',verifiedName:status.verifiedName||'',quality:status.quality||null};
+    displayPhone:status.displayPhone||'',verifiedName:status.verifiedName||'',quality:status.quality||null,
+    signatureVerified:!!creds?.appSecret,wabaDetected:status.wabaSource==='token'};
   },
   // One visible step: paste credentials, choose provider, test against
   // Meta and only then persist as official. A failed test saves
@@ -414,18 +413,23 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    if(previous?.secret_cipher){try{old=vault(key,bot).open(previous.secret_cipher,'channel:whatsapp_official:credentials')}catch{}}
    // Blank secret fields keep the saved ones, so switching provider or
    // fixing the template never forces re-pasting tokens.
-   const merged={phoneNumberId:input?.phoneNumberId||previous?.provider_id||'',
-    wabaId:input?.wabaId||previous?.client_business_id||'',
-    accessToken:String(input?.accessToken||'').trim()||old?.accessToken||'',
-    appSecret:String(input?.appSecret||'').trim()||old?.appSecret||'',
+   const pasted=parseWhatsappPaste(input?.pasteAll||'');
+   const merged={phoneNumberId:input?.phoneNumberId||pasted.phoneNumberId||previous?.provider_id||'',
+    wabaId:input?.wabaId||pasted.wabaId||previous?.client_business_id||'',
+    accessToken:String(input?.accessToken||'').trim()||pasted.accessToken||old?.accessToken||'',
+    appSecret:String(input?.appSecret||'').trim()||pasted.appSecret||old?.appSecret||'',
     templateName:input?.templateName??old?.templateName??'',
     templateLang:input?.templateLang||old?.templateLang||'es'};
    const creds=whatsappCredentialsInput(merged);
    if(previous?.provider_id&&previous.provider_id!==creds.phoneNumberId)
     throw error('CHANNEL_WA_PHONE_ID','Este bot ya está asociado a otro phone_number_id. Desconecta la API oficial actual antes de cambiar de número, para no mezclar conversaciones.');
    const verifyToken=old?.verifyToken||('knj-'+random(16));
-   let tested=null;
+   let tested=null,wabaSource=creds.wabaId?'form':null;
    if(provider==='official'||input?.test){
+    if(!creds.wabaId&&wa.detectWabaId){
+     const detected=await wa.detectWabaId(creds).catch(()=>null);
+     if(detected){creds.wabaId=detected;wabaSource='token'}
+    }
     try{tested=await wa.testConnection(creds)}
     catch(e){
      await waStatus(bot,{lastTestAt:new Date().toISOString(),lastErrorAt:new Date().toISOString(),lastError:String(e?.code||'CHANNEL_WA_HTTP')});
@@ -437,7 +441,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
     'channel:whatsapp_official:credentials');
    const status={...(previous?.widget&&typeof previous.widget==='object'?previous.widget:{}),
     ...(tested?{lastTestAt:tested.at,lastOkAt:tested.at,lastError:null,
-     displayPhone:tested.displayPhone,verifiedName:tested.verifiedName,quality:tested.quality}:{})};
+     displayPhone:tested.displayPhone,verifiedName:tested.verifiedName,quality:tested.quality,wabaSource}:{})};
    let saved;
    try{saved=await store.whatsappOfficialSave(bot,{key:previous?.public_key||random(24),
     providerId:creds.phoneNumberId,username:tested?.displayPhone||previous?.username||'',
@@ -487,7 +491,10 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
   async receiveWhatsappWebhook(cfg,rawBody,signature){
    if(!cfg?.enabled||!cfg.allowed)return {queued:0,accepted:0,inactive:true};
    const creds=waCreds(String(cfg.bot_id),cfg);
-   if(!verifyMetaSignature(rawBody,signature,creds.appSecret))
+   // Signature is verified whenever the app secret is loaded; without
+   // it the unguessable per-bot webhook URL is the gate and the panel
+   // warns the owner to add the secret.
+   if(creds.appSecret&&!verifyMetaSignature(rawBody,signature,creds.appSecret))
     throw error('CHANNEL_FORBIDDEN','Webhook no autorizado.');
    let payload;try{payload=JSON.parse(rawBody.toString('utf8'))}catch{throw error('CHANNEL_MESSAGE','Solicitud inválida.')}
    let queued=0,accepted=0;
