@@ -262,7 +262,7 @@ const statusLabels={pending:'Pendiente',sending:'Enviando',sent:'Enviado',
  failed:'Fallido',cancelled:'Cancelado'};
 const errorLabels={disconnected:'WhatsApp desconectado',inactive:'Bot o suscripción inactiva',
  expired:'Venció sin poder enviarse (más de 24 h)',send_unconfirmed:'WhatsApp no confirmó el envío',
- busy:'Cola de envío ocupada',invalid_message:'Mensaje inválido'};
+ busy:'Cola de envío ocupada',invalid_message:'Mensaje inválido',WA_OFFICIAL_WINDOW:'Fuera de la ventana de 24 h de WhatsApp y sin plantilla por defecto configurada en Canales',CHANNEL_WA_WINDOW:'Fuera de la ventana de 24 h de WhatsApp: hace falta plantilla aprobada',CHANNEL_WA_TOKEN:'Token de Meta inválido o vencido: regenera el token permanente en Canales',CHANNEL_WA_TEMPLATE:'Plantilla de Meta inexistente, no aprobada o con variables incorrectas',CHANNEL_WA_UNDELIVERABLE:'El número no puede recibir WhatsApp',CHANNEL_WA_RATE:'Meta limitó la velocidad de envío',CHANNEL_WA_HTTP:'Meta no confirmó el envío de WhatsApp'};
 
 // Full-width panel view: create form + scheduled list. bots:
 // [{id,name,company_name?}], rows from scheduledList, canManage

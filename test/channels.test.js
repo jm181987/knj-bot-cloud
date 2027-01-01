@@ -122,8 +122,8 @@ test('central and tenant channel panels restrict configuration to owners and cha
  runtime.operatorThreads=async(bot,email,kind)=>[{id:kind==='telegram'?'2':kind==='instagram'?'3':'1',name:'Cliente',kind,unread:kind==='telegram'?4:kind==='instagram'?1:2,created_at:kind==='telegram'?'2027-03-09':kind==='instagram'?'2027-03-07':'2027-03-08'}];
  runtime.thread=async(bot,id)=>({kind:id==='2'?'telegram':id==='3'?'instagram':'webchat',name:'Cliente',peer:'private',enabled:true,allowed:true});
  const merged=await (await call(route,ag)).json();
- assert.deepEqual(merged.threads.map(t=>t.id),['whatsapp:1','telegram:2','webchat:1','instagram:3']);
- assert.deepEqual(await (await call(route+'&badge=1',ag)).json(),{unread:10});
+ assert.deepEqual(merged.threads.map(t=>t.id),['whatsapp:1','telegram:2','webchat:1','whatsapp_official:1','instagram:3']);
+ assert.deepEqual(await (await call(route+'&badge=1',ag)).json(),{unread:12});
  const multiHeaders={...headers,'X-Operator-Token':merged.token};
  const wa=route+'&thread=whatsapp:1';
  const data=await (await call(wa,ag)).json();

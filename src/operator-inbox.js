@@ -7,14 +7,15 @@ async function mergedThreads(bot,actor,runtime,wa){
  // se muestra con las demás y el fallo queda en el registro del servidor.
  const source=(kind,load)=>Promise.resolve().then(load).catch(e=>{
   console.error('Operator inbox source failed:',kind,e?.code||e?.name||'unknown');return []});
- const [web,telegram,instagram,whatsapp]=await Promise.all([
+ const [web,telegram,instagram,official,whatsapp]=await Promise.all([
   source('webchat',()=>runtime.operatorThreads(bot,actor,'webchat')),
   source('telegram',()=>runtime.operatorThreads(bot,actor,'telegram')),
   source('instagram',()=>runtime.operatorThreads(bot,actor,'instagram')),
+  source('whatsapp_official',()=>runtime.operatorThreads(bot,actor,'whatsapp_official')),
   source('whatsapp',()=>wa.tenant('runtimeOperatorChats',bot,actor))
  ]);
  const tag=(rows,kind)=>rows.map(t=>({...t,kind,id:kind+':'+t.id}));
- return [...tag(web,'webchat'),...tag(telegram,'telegram'),...tag(instagram,'instagram'),
+ return [...tag(web,'webchat'),...tag(telegram,'telegram'),...tag(instagram,'instagram'),...tag(official,'whatsapp_official'),
   ...tag(whatsapp.filter(t=>validContact(t.contact)).map(({contact,...t})=>({...t,name:displayContact(contact,t.name)})),'whatsapp')]
   .sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));
 }
@@ -28,7 +29,7 @@ export async function operatorInbox({req,res,bot,actor,csrf,allowed,role,runtime
  if(!actor||!csrf||!allowed||!['owner','agent','viewer'].includes(role)){console.warn('Operator inbox rejected: operator_forbidden');return reply(403,{code:'operator_forbidden',message:'Esta sesión no puede atender la bandeja de este bot.'})}
  const multi=q.get('operator')==='2',key=q.get('thread')||'';
  const [kind,id]=multi&&key?key.split(':'):['webchat',key];
- if(key&&(!channelId(id)||!['whatsapp','telegram','webchat','instagram'].includes(kind)||(multi&&key!==kind+':'+id)))return reply(400,{});
+ if(key&&(!channelId(id)||!['whatsapp','telegram','webchat','instagram','whatsapp_official'].includes(kind)||(multi&&key!==kind+':'+id)))return reply(400,{});
  const whatsapp=kind==='whatsapp';
  const list=()=>multi?mergedThreads(bot,actor,runtime,wa):runtime.operatorThreads(bot,actor);
  const token=createHmac('sha256',csrf).update((multi?'operator-v2:':'operator:')+bot).digest('hex');
