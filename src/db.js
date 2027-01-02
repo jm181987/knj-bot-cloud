@@ -13,6 +13,7 @@ import {canonicalJid} from './identity.js';
 import {searchRuntimeMessages} from './chat-search.js';
 import {starredMessages,pinnedMessage,applyMessageMark} from './message-marks.js';
 import {databasePoolMax} from './pool-config.js';
+import {TRASH_RETENTION_DAYS,cleanupTargets} from './retention.js';
 import {PENDING_REPLY_STATUSES,AI_REACTIVATION_TIMEOUT_MS,AI_REACTIVATION_AUTO_MAX_AGE_MS} from './ai-reactivation.js';
 import pg from 'pg';
 const {Pool}=pg;
@@ -502,6 +503,72 @@ async initRuntime(){await pool.query("ALTER TABLE public.knj_companies ADD COLUM
     async companies(){return (await pool.query("SELECT * FROM public.knj_companies WHERE deleted_at IS NULL ORDER BY id LIMIT 500")).rows},
     async trashList(){return {companies:(await pool.query("SELECT id,name,deleted_at FROM public.knj_companies WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 500")).rows,bots:(await pool.query("SELECT b.id,b.name,b.deleted_at,c.name AS company_name,c.deleted_at AS company_deleted_at FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE b.deleted_at IS NOT NULL ORDER BY b.deleted_at DESC LIMIT 500")).rows}},
     async trashChange(kind,id,restore){const c=await pool.connect();try{await c.query('BEGIN');if(kind==='company'){const row=(await c.query("SELECT id,deleted_at FROM public.knj_companies WHERE id=$1 FOR UPDATE",[id])).rows[0];if(!row||!!row.deleted_at!==restore)throw Error('Unavailable company');await c.query("UPDATE public.knj_companies SET deleted_at=CASE WHEN $2 THEN NULL ELSE now() END WHERE id=$1",[id,restore]);if(!restore){await c.query("UPDATE public.knj_managed_bots SET desired_running=false,runtime_qr=NULL WHERE company_id=$1",[id]);await c.query("UPDATE public.knj_central_accounts SET revision=revision+1 WHERE bot_id IN (SELECT id FROM public.knj_managed_bots WHERE company_id=$1)",[id]);await c.query("DELETE FROM public.knj_login_tickets WHERE bot_id IN (SELECT id FROM public.knj_managed_bots WHERE company_id=$1)",[id])}}else if(kind==='bot'){const row=(await c.query("SELECT b.deleted_at,c.deleted_at AS company_deleted FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE b.id=$1 FOR UPDATE OF c,b",[id])).rows[0];if(!row||row.company_deleted||!!row.deleted_at!==restore)throw Error('Unavailable bot');await c.query("UPDATE public.knj_managed_bots SET deleted_at=CASE WHEN $2 THEN NULL ELSE now() END,desired_running=false,runtime_qr=NULL WHERE id=$1",[id,restore]);if(!restore){await c.query("UPDATE public.knj_central_accounts SET revision=revision+1 WHERE bot_id=$1",[id]);await c.query("DELETE FROM public.knj_login_tickets WHERE bot_id=$1",[id])}}else throw Error('Invalid type');await c.query('COMMIT')}catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}},
+    // Borrado permanente de papelera (retención declarada: 30 días).
+    // Limpia toda tabla pública con bot_id/company_id según el catálogo
+    // real de la base (FKs viejas pueden diferir del código), con
+    // savepoints para reintentar en otro orden cuando una FK bloquea.
+    async trashPurge(kind,id){
+      const c=await pool.connect();
+      const clean=async(column,value)=>{
+        const rows=(await c.query("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public' AND column_name=$1",[column])).rows;
+        let pending=cleanupTargets(rows,column);
+        for(let pass=0;pass<pending.length+2&&pending.length;pass++){
+          const rest=[];
+          for(const table of pending){
+            await c.query('SAVEPOINT purge_step');
+            try{await c.query('DELETE FROM public."'+table+'" WHERE '+column+'=$1',[value]);await c.query('RELEASE SAVEPOINT purge_step')}
+            catch(e){await c.query('ROLLBACK TO SAVEPOINT purge_step');await c.query('RELEASE SAVEPOINT purge_step');if(e?.code==='23503')rest.push(table);else if(e?.code!=='42P01')throw e}
+          }
+          if(rest.length===pending.length)throw Error('Purge blocked by foreign keys: '+rest.join(','));
+          pending=rest;
+        }
+      };
+      const purgeBot=async(botId)=>{await clean('bot_id',botId);await c.query('DELETE FROM public.knj_managed_bots WHERE id=$1',[botId])};
+      try{
+        await c.query('BEGIN');
+        if(kind==='bot'){
+          const row=(await c.query('SELECT id FROM public.knj_managed_bots WHERE id=$1 AND deleted_at IS NOT NULL FOR UPDATE',[id])).rows[0];
+          if(!row)throw Error('Unavailable bot');
+          await purgeBot(id);
+        }else if(kind==='company'){
+          const row=(await c.query('SELECT id FROM public.knj_companies WHERE id=$1 AND deleted_at IS NOT NULL FOR UPDATE',[id])).rows[0];
+          if(!row)throw Error('Unavailable company');
+          const bots=(await c.query('SELECT id FROM public.knj_managed_bots WHERE company_id=$1',[id])).rows;
+          for(const b of bots)await purgeBot(b.id);
+          await clean('company_id',id);
+          await c.query('DELETE FROM public.knj_companies WHERE id=$1',[id]);
+        }else throw Error('Invalid type');
+        await c.query('COMMIT');
+        return true;
+      }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}
+    },
+    async trashPurgeExpired(limit=20){
+      const due="deleted_at<=now()-($1||' days')::interval";
+      const companies=(await pool.query('SELECT id FROM public.knj_companies WHERE deleted_at IS NOT NULL AND '+due+' ORDER BY deleted_at LIMIT $2',[TRASH_RETENTION_DAYS,limit])).rows;
+      const bots=(await pool.query('SELECT b.id FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE b.deleted_at IS NOT NULL AND c.deleted_at IS NULL AND b.'+due+' ORDER BY b.deleted_at LIMIT $2',[TRASH_RETENTION_DAYS,limit])).rows;
+      let purged=0;
+      for(const r of companies){await this.trashPurge('company',r.id);purged++}
+      for(const r of bots){await this.trashPurge('bot',r.id);purged++}
+      return purged;
+    },
+    async channelExpireAttachments(){
+      if(!(await pool.query("SELECT to_regclass('public.knj_channel_attachments') AS t")).rows[0].t)return 0;
+      return (await pool.query("WITH due AS (SELECT message_id FROM public.knj_channel_attachments WHERE content IS NOT NULL AND expires_at<=now() ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED) UPDATE public.knj_channel_attachments a SET content=NULL FROM due WHERE a.message_id=due.message_id")).rowCount;
+    },
+    async tenantExport(id){
+      const bot=(await pool.query('SELECT b.id,b.name,c.name AS company_name,c.plan,c.status AS company_status,b.expires::text FROM public.knj_managed_bots b JOIN public.knj_companies c ON c.id=b.company_id WHERE b.id=$1 AND b.deleted_at IS NULL AND c.deleted_at IS NULL',[id])).rows[0];
+      if(!bot)throw Error('Unknown bot');
+      const q=async(sql,args=[id])=>(await pool.query(sql,args)).rows;
+      const messages=await q('SELECT contact,direction,body,created_at FROM public.knj_runtime_messages WHERE bot_id=$1 ORDER BY id DESC LIMIT 5000');
+      const total=Number((await pool.query('SELECT count(*)::bigint AS n FROM public.knj_runtime_messages WHERE bot_id=$1',[id])).rows[0].n);
+      return {exported_at:new Date().toISOString(),bot:{id:String(bot.id),name:bot.name,company:bot.company_name,plan:bot.plan,company_status:bot.company_status,expires:bot.expires},
+        contacts:await q('SELECT contact,name,stage,tags,notes FROM public.knj_tenant_contacts WHERE bot_id=$1 ORDER BY contact LIMIT 5000'),
+        tasks:await q('SELECT contact,title,due::text,done FROM public.knj_tenant_tasks WHERE bot_id=$1 ORDER BY due,id LIMIT 5000'),
+        knowledge:(await q('SELECT body FROM public.knj_tenant_knowledge WHERE bot_id=$1'))[0]?.body||'',
+        rules:await q('SELECT keyword,answer,match,priority,enabled FROM public.knj_tenant_rules WHERE bot_id=$1 ORDER BY id LIMIT 1000'),
+        messages:messages.reverse(),messages_total:total,messages_truncated:total>messages.length,
+        note:'Adjuntos binarios no incluidos: se conservan 30 días y se descargan desde la bandeja. Sin contraseñas ni credenciales.'};
+    },
     async companyAdd(v){await pool.query("INSERT INTO public.knj_companies(name,slug,domain,plan,status,currency,fee_cents) VALUES($1,$2,$3,$4,$5,$6,$7)",[v.name,v.slug,null,v.plan,v.status,v.currency,v.fee])},
     async companyUpdate(id,v){await pool.query("UPDATE public.knj_companies SET name=$2,slug=$3,plan=$4,status=$5,currency=$6,fee_cents=$7 WHERE id=$1 AND deleted_at IS NULL",[id,v.name,v.slug,v.plan,v.status,v.currency,v.fee])},
     async companyPayment(v){await pool.query("INSERT INTO public.knj_company_payments(company_id,reference,currency,value_cents) VALUES($1,$2,$3,$4)",[v.company,v.reference,v.currency,v.value])},
