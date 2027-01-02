@@ -150,6 +150,8 @@ function fakeRuntime(overrides={}){
   receive:async(value)=>{state.received.push(value);return {status:value.status==='manual'?'stored':'queued',thread:'5'}},
   updateDelivery:async(...args)=>{state.deliveries.push(args);return {id:'1'}},
   threadByPeer:async()=>state.threadByPeer||null,
+  messageByExternal:async(bot,kind,peer,external)=>
+   state.knownMessages?.[bot+':'+peer+':'+external]||null,
   ensureThread:async()=>({id:'5'}),
   thread:async()=>state.thread,
   history:async()=>[],reserve:async()=>true,expireClaims:async()=>{},claim:async()=>[],
@@ -164,6 +166,9 @@ function fakeRuntime(overrides={}){
   sendText:async(c,peer,text)=>{state.sent.push(['text',peer,text]);return 'wamid.out'},
   sendTemplate:async(c,peer,t)=>{state.sent.push(['template',peer,t]);return 'wamid.tpl'},
   sendMedia:async(c,peer,m)=>{state.sent.push(['media',peer,m]);return 'wamid.media'},
+  sendLocation:async(c,peer,l,ctx)=>{state.sent.push(['location',peer,l,ctx]);return 'wamid.loc'},
+  sendContact:async(c,peer,card,ctx)=>{state.sent.push(['contact',peer,card,ctx]);return 'wamid.card'},
+  sendReaction:async(c,peer,target,emoji)=>{state.sent.push(['reaction',peer,target,emoji]);return 'wamid.react'},
   markRead:async()=>true,
   downloadMedia:async()=>({bytes:Buffer.from('abc'),mime:'audio/ogg'}),
   ...overrides.wa
@@ -402,4 +407,70 @@ test('panel is numbered steps with copy buttons and no secret in the HTML',()=>{
  assert.match(ui,/data-copy-target/);
  assert.match(ui,/readText\(\)/);
  assert.match(ui,/Copiado ✓/);
+});
+
+test('CRM API send official: inside window text/media/location/contact/reaction/quoted, recorded in inbox',async()=>{
+ const {runtime,state}=fakeRuntime();
+ await runtime.saveWhatsappOfficial('7',{provider:'official',...creds},'owner@test');
+ state.threadByPeer={id:'5',last_inbound_at:new Date(Date.now()-3600000).toISOString()};
+ state.knownMessages={'7:59894920949:whatsapp:wamid.in1':{id:'1',direction:'in'}};
+ const text=await runtime.sendApiOfficial('7',{to:'+598 94 920 949',type:'text',text:'Hola desde Zarko'});
+ assert.equal(text.id,'wamid.out');
+ assert.deepEqual(state.sent.at(-2),['text','59894920949','Hola desde Zarko']);
+ // Recorded as outgoing in the channel inbox with the wamid, so
+ // webhook statuses update this row.
+ assert.deepEqual(state.sent.at(-1),['7','5','whatsapp:wamid.out','Hola desde Zarko','api']);
+ const media=await runtime.sendApiOfficial('7',{to:'59894920949',type:'image',
+  media_url:'https://cdn.example.com/a.jpg',caption:'foto'});
+ assert.equal(media.id,'wamid.media');
+ assert.equal(state.sent.at(-2)[2].link,'https://cdn.example.com/a.jpg');
+ const loc=await runtime.sendApiOfficial('7',{to:'59894920949',type:'location',
+  location:{latitude:-30.9,longitude:-55.5,name:'Local'}});
+ assert.equal(loc.id,'wamid.loc');
+ const card=await runtime.sendApiOfficial('7',{to:'59894920949',type:'contact',
+  contact_card:{name:'Ana',phone:'59811111111'}});
+ assert.equal(card.id,'wamid.card');
+ const reaction=await runtime.sendApiOfficial('7',{to:'59894920949',type:'reaction',
+  target_message_id:'wamid.in1',reaction:'👍'});
+ assert.equal(reaction.id,'wamid.in1');
+ assert.deepEqual(state.sent.at(-1),['reaction','59894920949','wamid.in1','👍']);
+ await assert.rejects(()=>runtime.sendApiOfficial('7',{to:'59894920949',type:'reaction',
+  target_message_id:'wamid.de-otra-empresa',reaction:'👍'}),
+  e=>e.code==='target_message_not_found');
+ await assert.rejects(()=>runtime.sendApiOfficial('7',{to:'59894920949',type:'text',
+  text:'cita ajena',quoted_message_id:'wamid.de-otra-empresa'}),
+  e=>e.code==='quoted_message_not_found');
+});
+
+test('CRM API send official outside window: template for text, explicit WA_OFFICIAL_WINDOW otherwise',async()=>{
+ const {runtime,state}=fakeRuntime();
+ await runtime.saveWhatsappOfficial('7',{provider:'official',...creds},'owner@test');
+ state.threadByPeer={id:'5',last_inbound_at:new Date(Date.now()-25*3600000).toISOString()};
+ const tpl=await runtime.sendApiOfficial('7',{to:'59894920949',type:'text',text:'Tu pedido salió'});
+ assert.equal(tpl.id,'wamid.tpl');
+ assert.equal(tpl.template,'aviso_knj');
+ assert.deepEqual(state.sent.at(-2),['template','59894920949',
+  {name:'aviso_knj',lang:'es',params:['Tu pedido salió']}]);
+ await assert.rejects(()=>runtime.sendApiOfficial('7',{to:'59894920949',type:'image',
+  media_url:'https://cdn.example.com/a.jpg'}),
+  e=>e.code==='WA_OFFICIAL_WINDOW');
+ // No default template configured: text also fails explicitly.
+ const bare=fakeRuntime();
+ await bare.runtime.saveWhatsappOfficial('7',{provider:'official',...creds,templateName:''},'owner@test');
+ bare.state.threadByPeer=null;
+ await assert.rejects(()=>bare.runtime.sendApiOfficial('7',{to:'59894920949',type:'text',text:'hola'}),
+  e=>e.code==='WA_OFFICIAL_WINDOW');
+});
+
+test('CRM API send official: Meta error mapped, inactive channel, no credential leak',async()=>{
+ const failure=Object.assign(Error('token vencido'),{code:'CHANNEL_WA_TOKEN',metaCode:190});
+ const {runtime,state}=fakeRuntime({wa:{sendText:async()=>{throw failure}}});
+ await runtime.saveWhatsappOfficial('7',{provider:'official',...creds},'owner@test');
+ state.threadByPeer={id:'5',last_inbound_at:new Date().toISOString()};
+ await assert.rejects(()=>runtime.sendApiOfficial('7',{to:'59894920949',type:'text',text:'hola'}),
+  e=>e.code==='CHANNEL_WA_TOKEN'&&!e.message.includes(creds.accessToken));
+ assert.equal(state.cfg.widget.lastError,'CHANNEL_WA_TOKEN');
+ const off=fakeRuntime();
+ await assert.rejects(()=>off.runtime.sendApiOfficial('7',{to:'59894920949',type:'text',text:'hola'}),
+  e=>e.code==='CHANNEL_INACTIVE');
 });
