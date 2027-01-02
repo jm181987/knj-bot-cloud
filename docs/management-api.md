@@ -106,6 +106,10 @@ Base: `https://TU-DOMINIO/api/v1/admin`. Cabecera: `Authorization: Bearer <TOKEN
 | GET/PATCH /instances/{id}/conversations/{phone}/ai | messages:read/write o settings:read/write | Estado y pausa de IA por conversación (atención humana); reactivar atiende el mensaje pendiente |
 | POST /instances/{id}/conversations/{phone}/ai/resume | messages:write o settings:write | Reactivar IA + atender pendiente, idempotente (timer 10 min del CRM) |
 | GET/PUT/DELETE /instances/{id}/webhook | webhooks:read / webhooks:write | Webhook de mensajería firmado |
+| GET /instances/{id}/whatsapp-channel | instances:read o settings:read | Estado del canal WhatsApp (provider, connected, número/nombre verificado, webhook_url, verify_token, has_credentials; nunca token ni app secret) |
+| POST /instances/{id}/whatsapp-channel/official | instances:write o settings:write | Configurar API oficial desde el CRM: prueba contra Meta antes de persistir, WABA autodetectada, `paste_all`; 422 `whatsapp_*` si Meta/credenciales rechazan |
+| POST /instances/{id}/whatsapp-channel/test | instances:write o settings:write | Probar credenciales oficiales guardadas; 409 `whatsapp_not_configured` sin credenciales |
+| POST /instances/{id}/whatsapp-channel/disconnect | instances:write o settings:write | Borrar credencial oficial y volver a Baileys (idempotente) |
 
 Los identificadores se devuelven como cadenas decimales para evitar pérdida de precisión. `PATCH` modifica únicamente los campos enviados; se rechazan campos desconocidos. Las listas usan `?limit=50&after=ID`, hasta 100 registros; cuentas usan correo como cursor. Responden con `pagination.next_after` (null al final). Los recursos borrados desde el panel se excluyen. No hay DELETE o borrado permanente mediante esta API. Para suspender, usa cambios de estado/habilitación y para finalizar una sesión usa stop. No se gestionan contenedores Docker por API: cada instancia es una sesión lógica de WhatsApp existente en la plataforma.
 

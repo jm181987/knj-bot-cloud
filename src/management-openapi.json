@@ -2736,7 +2736,209 @@
             }
           }
         }
+      },
+    "/instances/{id}/whatsapp-channel": {
+      "get": {
+        "summary": "Estado del canal WhatsApp (Baileys u oficial)",
+        "description": "Permiso: instances:read o settings:read. Misma clave Bearer y aislamiento por empresa que el envío (otra empresa = 404). Devuelve webhook_url y verify_token para pegar en Meta; nunca access token ni app secret. connected=true solo con proveedor oficial, credenciales guardadas y última operación real OK.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WhatsappChannel"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/422/429/502/503 según el caso; 422 con código whatsapp_* accionable cuando Meta o las credenciales rechazan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
+    },
+    "/instances/{id}/whatsapp-channel/official": {
+      "post": {
+        "summary": "Configurar WhatsApp API oficial desde el CRM",
+        "description": "Permiso: instances:write o settings:write. Prueba contra Meta antes de persistir (token inválido no guarda nada), WABA autodetectada desde el token si falta, paste_all acepta el texto completo de la pantalla de Meta («pegá todo junto») y los campos explícitos ganan. Campos secretos en blanco conservan los guardados. Credenciales cifradas en reposo, nunca devueltas. Respuesta: mismo shape que GET whatsapp-channel.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WhatsappChannelOfficial"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WhatsappChannel"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/422/429/502/503 según el caso; 422 con código whatsapp_* accionable cuando Meta o las credenciales rechazan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/instances/{id}/whatsapp-channel/test": {
+      "post": {
+        "summary": "Probar las credenciales oficiales guardadas",
+        "description": "Permiso: instances:write o settings:write. Sin cuerpo o {}. Prueba token + phone_number_id contra Graph API y actualiza last_test_at/last_error. 409 whatsapp_not_configured si el bot no tiene credenciales oficiales. Respuesta: mismo shape que GET whatsapp-channel.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WhatsappChannel"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/422/429/502/503 según el caso; 422 con código whatsapp_* accionable cuando Meta o las credenciales rechazan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/instances/{id}/whatsapp-channel/disconnect": {
+      "post": {
+        "summary": "Desconectar la API oficial y volver a Baileys",
+        "description": "Permiso: instances:write o settings:write. Sin cuerpo o {}. Borra la credencial oficial cifrada y vuelve el proveedor a baileys; el historial queda. Idempotente: si ya estaba en Baileys responde 200 con el mismo shape que GET whatsapp-channel.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Correcto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WhatsappChannel"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. 400/401/403/404/405/409/413/415/422/429/502/503 según el caso; 422 con código whatsapp_* accionable cuando Meta o las credenciales rechazan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   },
   "components": {
     "securitySchemes": {
@@ -4712,6 +4914,108 @@
                 "cancelled"
               ],
               "default": "scheduled"
+            }
+          }
+        },
+        "WhatsappChannel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "connected",
+            "verified_number",
+            "verified_name",
+            "last_test_at",
+            "last_error",
+            "webhook_url",
+            "verify_token",
+            "has_credentials"
+          ],
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": [
+                "baileys",
+                "official"
+              ]
+            },
+            "connected": {
+              "type": "boolean"
+            },
+            "verified_number": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "verified_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "last_test_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "last_error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "webhook_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "verify_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "has_credentials": {
+              "type": "boolean"
+            }
+          }
+        },
+        "WhatsappChannelOfficial": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "access_token": {
+              "type": "string",
+              "maxLength": 1024,
+              "description": "Token de Meta; en blanco conserva el guardado. Nunca se devuelve."
+            },
+            "phone_number_id": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "description": "ID del número en Meta (string para no perder precisión)."
+            },
+            "waba_id": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "description": "Opcional: se autodetecta desde el token."
+            },
+            "app_secret": {
+              "type": "string",
+              "maxLength": 256,
+              "description": "Opcional recomendado; verifica la firma del webhook. Nunca se devuelve."
+            },
+            "paste_all": {
+              "type": "string",
+              "maxLength": 20000,
+              "description": "Texto completo de la pantalla de Meta; KNJ extrae token e IDs."
             }
           }
         }

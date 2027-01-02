@@ -62,6 +62,73 @@ const officialMessageError=e=>{
     return new ManagementError(502,'whatsapp_official_error','Meta rechazó el envío por la API oficial de WhatsApp.');
   return null;
 };
+// Official-channel configuration from a CRM (Zarko): same sealed
+// credentials and Meta test as the panel, exposed under the management
+// API so the client configures where they already work. Credential or
+// Meta rejections are 422 with a stable whatsapp_* code and the same
+// actionable message the panel shows (never a secret); a missing
+// platform key/domain is a 503, an unconfigured bot a 409.
+const channelConfigError=e=>{
+  if(e?.code==='CHANNEL_WA_RATE')return limited(60);
+  if(e?.code==='CHANNEL_WA_CONFIG'&&/^Falta (MASTER_ENCRYPTION_KEY|el dominio|configurar la plataforma)/.test(e.message||''))
+    return new ManagementError(503,'whatsapp_platform_not_configured',e.message);
+  const map={
+    CHANNEL_WA_TOKEN:[422,'whatsapp_token'],
+    CHANNEL_WA_PHONE_ID:[422,'whatsapp_phone_id'],
+    CHANNEL_WA_WABA_ID:[422,'whatsapp_waba_id'],
+    CHANNEL_WA_APP_SECRET:[422,'whatsapp_app_secret'],
+    CHANNEL_WA_PERMISSION:[422,'whatsapp_permission'],
+    CHANNEL_WA_TEMPLATE:[422,'whatsapp_template'],
+    CHANNEL_WA_REGISTRATION:[422,'whatsapp_registration'],
+    CHANNEL_WA_BLOCKED:[422,'whatsapp_blocked'],
+    CHANNEL_WA_CONFIG:[409,'whatsapp_not_configured']
+  };
+  const hit=map[e?.code];
+  if(hit)return new ManagementError(hit[0],hit[1],e.message);
+  if(typeof e?.code==='string'&&e.code.startsWith('CHANNEL_WA'))
+    return new ManagementError(502,'whatsapp_official_error','Meta rechazó la operación de WhatsApp oficial.');
+  return null;
+};
+// Contract shape for GET/POST whatsapp-channel. webhook_url and
+// verify_token are returned on purpose (they are pasted into Meta);
+// access token and app secret never leave the server. connected is
+// honest state: official provider, credentials present and the last
+// real operation (test or send) OK, not merely "saved".
+function whatsappChannelState(view){
+  const provider=view?.provider==='official'?'official':'baileys';
+  const hasCredentials=!!view?.hasCredentials;
+  return {provider,
+    connected:provider==='official'&&!!view?.configured&&view?.state==='ok',
+    verified_number:view?.displayPhone||view?.username||null,
+    verified_name:view?.verifiedName||null,
+    last_test_at:view?.lastTestAt||null,
+    last_error:view?.lastError||null,
+    webhook_url:hasCredentials?view?.webhookUrl||null:null,
+    verify_token:hasCredentials?view?.verifyToken||null:null,
+    has_credentials:hasCredentials};
+}
+// Snake-case contract fields -> panel input. Blank/absent secret
+// fields keep the saved ones (panel rule), so a CRM can re-test or
+// switch provider without re-pasting; paste_all is the panel's
+// "Pegá todo junto" text and explicit fields win over it.
+function whatsappChannelFields(v){
+  object(v,['access_token','phone_number_id','waba_id','app_secret','paste_all'],{empty:true});
+  const text=(key,max)=>{
+    if(!Object.hasOwn(v,key)||v[key]===null||v[key]==='')return '';
+    if(typeof v[key]!=='string'||v[key].length>max||v[key].includes('\0'))
+      throw invalid('Campo inválido: '+key+'.');
+    return v[key];
+  };
+  const idField=key=>{
+    const raw=v[key];
+    if(raw===undefined||raw===null||raw==='')return '';
+    if(typeof raw==='number'&&Number.isSafeInteger(raw))return String(raw);
+    return text(key,32).trim();
+  };
+  return {accessToken:text('access_token',1024).trim(),
+    phoneNumberId:idField('phone_number_id'),wabaId:idField('waba_id'),
+    appSecret:text('app_secret',256).trim(),pasteAll:text('paste_all',20000)};
+}
 // Rate limits per API key, by tier. A CRM syncing history (up to 50
 // conversations plus instance state/settings and sends) legitimately bursts
 // far past the admin limits, so keys holding a messages:* scope get a higher
@@ -281,7 +348,8 @@ export function managementRoute(path){
   if(/^\/(companies|bots|instances)\/\d{1,18}$/.test(tail))return '/'+tail.split('/')[1]+'/{id}';
   if(/^\/bots\/\d{1,18}\/(settings|accounts)$/.test(tail))return '/bots/{id}/'+tail.split('/')[3];
   if(/^\/bots\/\d{1,18}\/accounts\/[^/]+$/.test(tail))return '/bots/{id}/accounts/{email}';
-  if(/^\/instances\/\d{1,18}\/(actions|qr|messages|conversations|webhook|appointments)$/.test(tail))return '/instances/{id}/'+tail.split('/')[3];
+  if(/^\/instances\/\d{1,18}\/(actions|qr|messages|conversations|webhook|appointments|whatsapp-channel)$/.test(tail))return '/instances/{id}/'+tail.split('/')[3];
+  if(/^\/instances\/\d{1,18}\/whatsapp-channel\/(official|test|disconnect)$/.test(tail))return '/instances/{id}/whatsapp-channel/'+tail.split('/')[4];
   if(/^\/instances\/\d{1,18}\/appointments\/[^/]+$/.test(tail))return '/instances/{id}/appointments/{external_id}';
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+\/actions$/.test(tail))return '/instances/{id}/messages/{message_id}/actions';
   if(/^\/instances\/\d{1,18}\/messages\/[^/]+$/.test(tail))return '/instances/{id}/messages/{message_id}';
@@ -528,6 +596,57 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         }
         // Request was accepted; the socket state is asynchronous, so do not claim a connection.
         return result(202,{id,action:raw.action,accepted:true,status_url:prefix+'/instances/'+id});
+      }
+      if(resource==='instances'&&sub==='whatsapp-channel'&&parts.length===3){
+        // Official WhatsApp channel state for a CRM (Zarko): same
+        // Bearer key and company isolation as the send route (another
+        // company's bot is the generic 404), config scopes because
+        // verify_token is disclosed. No access token/app secret, ever.
+        method(req,res,['GET']);query(url);
+        requireAnyScope(key,['instances:read','settings:read']);
+        const bot=await limitBotDestination(id);
+        if(!bot.local_runtime)throw missing();
+        if(typeof runtime.whatsappOfficialView!=='function')throw unavailable();
+        const view=await runtime.whatsappOfficialView(id);
+        if(!view)throw unavailable();
+        return result(200,whatsappChannelState(view));
+      }
+      if(resource==='instances'&&sub==='whatsapp-channel'&&parts.length===4
+        &&['official','test','disconnect'].includes(extra)){
+        // Configure/test/disconnect the official provider from the
+        // CRM, reusing the panel logic exactly: Meta is tested before
+        // anything persists, WABA is autodetected, paste_all is
+        // parsed, credentials stay sealed in the vault. Disconnect is
+        // idempotent (already Baileys = same shape, 200) so a CRM
+        // retry after a timeout is safe.
+        method(req,res,['POST']);query(url);
+        requireAnyScope(key,['instances:write','settings:write']);
+        const bot=await limitBotDestination(id);
+        if(!bot.local_runtime)throw missing();
+        const fn={official:'saveWhatsappOfficial',test:'testWhatsappOfficial',
+          disconnect:'disconnectWhatsappOfficial'}[extra];
+        if(typeof runtime[fn]!=='function'||typeof runtime.whatsappOfficialView!=='function')
+          throw unavailable();
+        let fields=null;
+        if(extra==='official')fields=whatsappChannelFields(await readJson(req));
+        else{
+          const raw=Number(req.headers['content-length']||0)>0?await readJson(req):{};
+          object(raw,[],{empty:true});
+        }
+        await store.audit(actor,'whatsapp_channel.'+extra+'.requested',
+          'company:'+bot.company_id+'/bot:'+id);
+        try{
+          if(extra==='official')
+            await runtime.saveWhatsappOfficial(id,{provider:'official',...fields},actor);
+          else if(extra==='test')await runtime.testWhatsappOfficial(id);
+          else try{await runtime.disconnectWhatsappOfficial(id,actor)}
+          catch(e){if(e?.code!=='CHANNEL_WA_CONFIG')throw e}
+        }catch(e){
+          const mapped=channelConfigError(e);if(mapped)throw mapped;throw e;
+        }
+        const view=await runtime.whatsappOfficialView(id);
+        if(!view)throw unavailable();
+        return result(200,whatsappChannelState(view));
       }
       if(resource==='instances'&&sub==='messages'&&parts.length===3){
         method(req,res,['POST']);query(url);requireScope(key,'messages:write');
