@@ -267,14 +267,34 @@ export function createWhatsAppOfficialClient({request=fetch,graphVersion='v27.0'
     text:{body:String(text).slice(0,4096),preview_url:false},
     ...(contextId?{context:{message_id:contextId}}:{})});
   },
-  sendMedia(creds,peer,{type,link=null,mediaId=null,caption='',filename=null}={}){
-   if(!['image','audio','document','video'].includes(type))
+  sendMedia(creds,peer,{type,link=null,mediaId=null,caption='',filename=null,contextId=null}={}){
+   if(!['image','audio','document','video','sticker'].includes(type))
     throw error('CHANNEL_WA_UNSUPPORTED','Tipo de adjunto no admitido por la API oficial.');
    if(!link&&!mediaId)throw error('CHANNEL_WA_UNSUPPORTED','Falta el enlace o el media_id del adjunto.');
    const media={...(mediaId?{id:mediaId}:{link}),
-    ...(caption&&type!=='audio'?{caption:String(caption).slice(0,1024)}:{}),
+    ...(caption&&!['audio','sticker'].includes(type)?{caption:String(caption).slice(0,1024)}:{}),
     ...(filename&&type==='document'?{filename:String(filename).slice(0,160)}:{})};
-   return send(creds,{to:to(peer),type,[type]:media});
+   return send(creds,{to:to(peer),type,[type]:media,
+    ...(contextId?{context:{message_id:contextId}}:{})});
+  },
+  sendLocation(creds,peer,{latitude,longitude,name='',address=''}={},contextId=null){
+   const lat=Number(latitude),lng=Number(longitude);
+   if(!Number.isFinite(lat)||lat<-90||lat>90||!Number.isFinite(lng)||lng<-180||lng>180)
+    throw error('CHANNEL_WA_UNSUPPORTED','Ubicación inválida para la API oficial.');
+   return send(creds,{to:to(peer),type:'location',
+    location:{latitude:lat,longitude:lng,
+     ...(name?{name:String(name).slice(0,160)}:{}),
+     ...(address?{address:String(address).slice(0,300)}:{})},
+    ...(contextId?{context:{message_id:contextId}}:{})});
+  },
+  sendContact(creds,peer,{name='',phone=''}={},contextId=null){
+   const number=normalizeWhatsappPhone(phone);
+   if(!number)throw error('CHANNEL_WA_UNSUPPORTED','El contacto no tiene un teléfono válido con código de país.');
+   const formatted=String(name||'').trim().slice(0,160)||('+'+number);
+   return send(creds,{to:to(peer),type:'contacts',
+    contacts:[{name:{formatted_name:formatted,first_name:formatted.split(/\s+/)[0]},
+     phones:[{phone:'+'+number,type:'CELL',wa_id:number}]}],
+    ...(contextId?{context:{message_id:contextId}}:{})});
   },
   async uploadMedia(creds,bytes,mime,filename='archivo'){
    if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>whatsappMediaMaxBytes)

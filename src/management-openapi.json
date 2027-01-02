@@ -1195,7 +1195,7 @@
     "/instances/{id}/messages": {
       "post": {
         "summary": "Enviar mensaje de WhatsApp",
-        "description": "Permiso: messages:write. 409 si la instancia no está conectada o no está permitida. Por defecto no pausa la IA; pause_ai:true toma la conversación como humano antes de enviar. Ver docs/messaging-api.md.",
+        "description": "Permiso: messages:write. 409 si la instancia no está conectada o no está permitida. Si el bot usa la API oficial de Meta, el envío sale por Graph API (respuesta con provider: official); fuera de la ventana de 24 h el texto usa la plantilla por defecto o devuelve 409 WA_OFFICIAL_WINDOW. Por defecto no pausa la IA; pause_ai:true toma la conversación como humano antes de enviar. Ver docs/messaging-api.md.",
         "parameters": [
           {
             "name": "id",
@@ -3611,6 +3611,17 @@
               "human"
             ],
             "description": "Envíos por API son siempre humanos."
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "official"
+            ],
+            "description": "Solo presente si el bot usa la API oficial de Meta."
+          },
+          "template": {
+            "type": "string",
+            "description": "Plantilla usada fuera de la ventana de 24 h (solo API oficial)."
           },
           "ai_enabled": {
             "type": "boolean",

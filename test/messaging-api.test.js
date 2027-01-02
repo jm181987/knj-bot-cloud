@@ -97,7 +97,17 @@ function fixture(){
  };
  const runtime={
   ready:()=>true,
-  view:id=>({status:id==='30'?'pairing':'connected',qr:null,configured:true}),
+  view:id=>({status:id==='30'?'pairing':id==='20'?'stopped':'connected',qr:null,configured:true}),
+  whatsappProvider:async id=>id==='20'?'official':'baileys',
+  sendApiOfficial:async(id,fields)=>{
+   sent.push(['official',id,fields]);
+   if(fields.text==='fuera de ventana')
+    throw Object.assign(Error('Fuera de la ventana de 24 horas y sin plantilla por defecto configurada en Canales.'),{code:'WA_OFFICIAL_WINDOW'});
+   if(fields.text==='token vencido')
+    throw Object.assign(Error('token'),{code:'CHANNEL_WA_TOKEN'});
+   return {id:'wamid.official1',created_at:'2026-12-18T10:04:00.000Z',
+    ...(fields.text==='con plantilla'?{template:'aviso_knj'}:{})};
+  },
   sendApi:async(id,contactJid,payload)=>{sent.push([id,contactJid,payload]);return {id:'SENT1',created_at:'2026-12-18T10:04:00.000Z'}},
   profilePhoto:async(id,contactJid,size)=>{sent.push(['profile-photo',id,contactJid,size]);
    return contactJid==='59894920949@s.whatsapp.net'||contactJid==='123456@lid'
@@ -562,4 +572,31 @@ test('message attachment: audio/video/image bytes, Range seeking, HEAD, scope an
  const spec=await f.call(base+'/openapi.json');
  const path=spec.body.paths['/instances/{id}/conversations/{phone}/messages/{message_id}/attachment'];
  assert.ok(path?.get&&path?.head);
+});
+
+test('official bot sends through Graph API route, Baileys untouched, window/token errors stable',async t=>{
+ const f=await system(t);
+ // Bot 20 is official with no Baileys socket (status stopped): the
+ // send must not demand a Baileys connection.
+ const ok=await f.call(base+'/instances/20/messages',{method:'POST',body:{to:'59894920949',type:'text',text:'Hola oficial'}});
+ assert.equal(ok.status,201);
+ assert.equal(ok.body.data.id,'wamid.official1');
+ assert.equal(ok.body.data.provider,'official');
+ assert.deepEqual(f.sent.at(-1),['official','20',{to:'59894920949',type:'text',text:'Hola oficial'}]);
+ const tpl=await f.call(base+'/instances/20/messages',{method:'POST',body:{to:'59894920949',type:'text',text:'con plantilla'}});
+ assert.equal(tpl.body.data.template,'aviso_knj');
+ const window=await f.call(base+'/instances/20/messages',{method:'POST',body:{to:'59894920949',type:'text',text:'fuera de ventana'}});
+ assert.equal(window.status,409);
+ assert.equal(window.body.error.code,'WA_OFFICIAL_WINDOW');
+ const token=await f.call(base+'/instances/20/messages',{method:'POST',body:{to:'59894920949',type:'text',text:'token vencido'}});
+ assert.equal(token.status,409);
+ assert.equal(token.body.error.code,'whatsapp_token');
+ // Tenant isolation still first: company 1 key cannot send via
+ // company 2's official bot.
+ assert.equal((await f.call(base+'/instances/20/messages',{method:'POST',token:tenantToken,body:{to:'59894920949',type:'text',text:'x'}})).status,404);
+ // Baileys bot keeps the exact previous path and response shape.
+ const baileys=await f.call(base+'/instances/10/messages',{method:'POST',body:{to:'59894920949',type:'text',text:'Hola'}});
+ assert.equal(baileys.status,201);
+ assert.ok(!('provider' in baileys.body.data));
+ assert.deepEqual(f.sent.at(-1),['10','59894920949@s.whatsapp.net',{text:'Hola'}]);
 });

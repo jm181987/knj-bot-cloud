@@ -32,6 +32,36 @@ const runtimeMessageError=e=>{
   const hit=map[e?.message];
   return hit?new ManagementError(hit[0],hit[1],hit[2]):null;
 };
+// Official WhatsApp (Graph API) failures from the channel runtime:
+// stable, CRM-actionable codes, Meta layer named, no credential or
+// internal detail. WA_OFFICIAL_WINDOW keeps its exact code so a CRM
+// can tell "outside 24 h, needs template" from every other failure.
+const officialMessageError=e=>{
+  const code=e?.code;
+  if(code==='WA_OFFICIAL_WINDOW'||code==='CHANNEL_WA_WINDOW')
+    return new ManagementError(409,'WA_OFFICIAL_WINDOW',e.message);
+  if(code==='CHANNEL_WA_RATE')return limited(60);
+  const map={
+    CHANNEL_WA_TOKEN:[409,'whatsapp_token','El token de Meta venció o no es válido; el dueño debe renovarlo en Canales.'],
+    CHANNEL_WA_CONFIG:[409,'whatsapp_not_configured','La API oficial de WhatsApp no está configurada en este bot.'],
+    CHANNEL_WA_PHONE_ID:[409,'whatsapp_phone_id','Meta no reconoce el phone_number_id configurado en este bot.'],
+    CHANNEL_WA_PERMISSION:[409,'whatsapp_permission','Falta el permiso whatsapp_business_messaging para esta cuenta de Meta.'],
+    CHANNEL_WA_TEMPLATE:[409,'whatsapp_template','La plantilla por defecto no existe, no está aprobada o sus variables no coinciden en Meta.'],
+    CHANNEL_WA_REGISTRATION:[409,'whatsapp_registration','El número todavía no está registrado en la API oficial de Meta.'],
+    CHANNEL_WA_BLOCKED:[409,'whatsapp_blocked','Meta bloqueó temporalmente la cuenta por políticas.'],
+    CHANNEL_WA_UNDELIVERABLE:[422,'whatsapp_undeliverable','El número destinatario no puede recibir mensajes de WhatsApp.'],
+    CHANNEL_WA_UNSUPPORTED:[422,'whatsapp_unsupported',e.message],
+    CHANNEL_INACTIVE:[409,'conflict','El canal oficial o la suscripción están inactivos.'],
+    target_message_not_found:[404,'target_message_not_found','El mensaje destino no existe en esta instancia y conversación.'],
+    quoted_message_not_found:[404,'quoted_message_not_found','El mensaje citado no existe en esta instancia y conversación.'],
+    invalid_message:[400,'invalid_message','Mensaje inválido.']
+  };
+  const hit=map[code];
+  if(hit)return new ManagementError(hit[0],hit[1],hit[2]);
+  if(typeof code==='string'&&code.startsWith('CHANNEL_WA'))
+    return new ManagementError(502,'whatsapp_official_error','Meta rechazó el envío por la API oficial de WhatsApp.');
+  return null;
+};
 // Rate limits per API key, by tier. A CRM syncing history (up to 50
 // conversations plus instance state/settings and sends) legitimately bursts
 // far past the admin limits, so keys holding a messages:* scope get a higher
@@ -504,15 +534,24 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
         const fields=messageFields(await readJson(req));
         const {b,v}=await getInstance(store,id,scope,await limitBotDestination(id));
         if(!b.allowed)throw conflict('El bot está suspendido, vencido o su empresa no está activa.');
-        if(v.status!=='connected')throw conflict('La instancia no está conectada a WhatsApp.');
-        if(typeof runtime.sendApi!=='function')throw unavailable();
+        // Route by the bot's WhatsApp provider: official bots have no
+        // Baileys socket to be "connected", they send through Graph
+        // API with their sealed credentials. Baileys bots keep the
+        // exact previous gate and path.
+        const provider=typeof runtime.whatsappProvider==='function'
+          ?await runtime.whatsappProvider(id).catch(()=>'baileys'):'baileys';
+        const official=provider==='official';
+        if(!official&&v.status!=='connected')throw conflict('La instancia no está conectada a WhatsApp.');
+        if(official?typeof runtime.sendApiOfficial!=='function':typeof runtime.sendApi!=='function')throw unavailable();
         // Human takeover in one call: pause first so an in-flight AI reply
         // aborts at its pre-send manual check instead of double-answering.
-        if(fields.pause_ai)await store.setConversationAi(id,scope,fields.to,{ai_enabled:false,paused_until:fields.paused_until??null},actor);
+        // Official pause happens on the channel thread inside the send.
+        if(fields.pause_ai&&!official)await store.setConversationAi(id,scope,fields.to,{ai_enabled:false,paused_until:fields.paused_until??null},actor);
         await store.audit(actor,'message.send.requested','company:'+b.company_id+'/bot:'+id);
         let sent;
-        try{sent=await runtime.sendApi(id,phoneToJid(fields.to),baileysPayload(fields),fields)}catch(e){
-          const mapped=runtimeMessageError(e);if(mapped)throw mapped;
+        try{sent=official?await runtime.sendApiOfficial(id,fields)
+          :await runtime.sendApi(id,phoneToJid(fields.to),baileysPayload(fields),fields)}catch(e){
+          const mapped=official?officialMessageError(e):runtimeMessageError(e);if(mapped)throw mapped;
           // Per-instance WhatsApp send queue full: shed with a real
           // Retry-After instead of queueing unboundedly or hammering
           // WhatsApp. The message was NOT sent; retrying is safe.
@@ -520,6 +559,8 @@ export function createManagementApi({env=process.env,ready,getStore,getKeyStore,
           throw unavailable();
         }
         return result(201,{id:sent.id,instance_id:id,to:fields.to,phone:fields.to,type:fields.type,...senderIdentityFields({direction:'out',origin:'human'}),status:'sent',created_at:sent.created_at||new Date().toISOString(),
+          ...(official?{provider:'official'}:{}),
+          ...(sent.template?{template:sent.template}:{}),
           ...(fields.quoted_message_id?{quoted_message_id:fields.quoted_message_id}:{}),
           ...(fields.type==='reaction'?{target_message_id:fields.target_message_id,reaction:{emoji:fields.reaction,target_message_id:fields.target_message_id,from_me:true}}:{}),
           ...(fields.type==='location'?{location:fields.location}:{}),

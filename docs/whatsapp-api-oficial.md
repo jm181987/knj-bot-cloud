@@ -97,8 +97,15 @@ producción · ⏳ pendiente · ❌ no lo permite la API oficial.
 - [x] ✅ Cuota de respuestas y suscripción aplican igual.
 - [x] ✅ Cliente / bot / humano visibles en cada mensaje de la bandeja.
 
+### API de envío CRM (Zarko)
+- [x] ✅ La API de gestión (`POST /api/v1/admin/instances/{id}/messages`) rutea por el proveedor del bot: Baileys sin cambios, oficial por Graph API con las credenciales cifradas del bot. Mismo payload y misma respuesta, con `provider: "official"` agregado.
+- [x] ✅ Tipos por oficial: texto, imagen, video, documento, audio, sticker, ubicación, contacto y reacción, con citado (`quoted_message_id`) como contexto de Meta. `pause_ai` pausa la IA en el hilo oficial.
+- [x] ✅ Fuera de la ventana de 24 h: el texto usa la plantilla por defecto (texto como `{{1}}`, respuesta con `template`) o devuelve error 409 `WA_OFFICIAL_WINDOW`; media/ubicación/contacto fuera de ventana devuelven ese mismo error explícito. Nunca se finge enviado.
+- [x] ✅ Errores de Meta con código estable para el CRM (`whatsapp_token`, `whatsapp_template`, `whatsapp_undeliverable`, 429 si Meta limita), sin credenciales en la respuesta.
+- [x] ✅ El envío queda en la bandeja multicanal como saliente y los statuses del webhook lo actualizan.
+
 ### Pendientes declarados (no simulados)
-- ⏳ API de gestión/CRM (`sendApi`): hoy sale por el socket Baileys; en un bot oficial devuelve desconectado. Rutearla por Graph API es el paso siguiente si un cliente oficial usa el CRM externo.
+- ⏳ Acciones sobre mensajes por API (editar/borrar/reenviar/typing) en bot oficial: la API oficial de Meta no permite editar ni borrar; siguen siendo Baileys.
 - ⏳ Alta asistida (Embedded Signup): hoy las credenciales se pegan a mano en el panel; el flujo OAuth para que el cliente conecte su WABA solo depende del acceso avanzado.
 - ⏳ Coexistencia (mismo número en app + API): requiere el flujo de alta de Meta para coexistencia, no incluido.
 - ⏳ Adjuntos salientes desde la bandeja: por enlace HTTPS público o media_id en el cliente; subir un archivo desde el panel todavía no.

@@ -602,6 +602,84 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
     throw e;
    }
   },
+  // CRM/management API send (Zarko) for an official bot: same payload
+  // contract as Baileys sendApi, routed through Graph API with this
+  // bot's sealed credentials. Inside the 24 h window free send;
+  // outside, text goes through the default template or fails with
+  // WA_OFFICIAL_WINDOW, other types fail with that same explicit
+  // error. Never claims sent without a wamid from Meta. The outgoing
+  // row lands in the multichannel inbox (source 'api') so webhook
+  // statuses update it and no duplicate contact is created.
+  async sendApiOfficial(bot,fields={}){
+   bot=String(bot);
+   const cfg=await store.config(bot,'whatsapp_official');
+   if(!cfg?.enabled||!cfg.allowed)throw error('CHANNEL_INACTIVE','Canal o suscripción inactivos.');
+   const creds=waCreds(bot,cfg);
+   const peer=normalizeWhatsappPhone(fields.to);
+   if(!peer)throw error('CHANNEL_WA_UNDELIVERABLE','Número destinatario inválido: debe llevar código de país.');
+   const type=fields.type||'text';
+   const thread=await store.threadByPeer?.(bot,'whatsapp_official',peer).catch(()=>null);
+   const inWindow=whatsappWindowOpen(thread?.last_inbound_at);
+   const findTarget=async externalId=>{
+    const raw=String(externalId||'').replace(/^whatsapp:/,'');
+    if(!raw||!store.messageByExternal)return null;
+    const found=await store.messageByExternal(bot,'whatsapp_official',peer,'whatsapp:'+raw).catch(()=>null);
+    return found?raw:null;
+   };
+   try{
+    if(type==='reaction'){
+     const target=await findTarget(fields.target_message_id);
+     if(!target)throw error('target_message_not_found','El mensaje destino no existe en esta instancia y conversación.');
+     const wamid=await wa.sendReaction(creds,peer,target,fields.reaction||'');
+     void waStatus(bot,{lastOkAt:new Date().toISOString(),lastError:null});
+     return {id:target,created_at:new Date().toISOString(),reaction_wamid:wamid};
+    }
+    let contextId=null;
+    if(fields.quoted_message_id){
+     contextId=await findTarget(fields.quoted_message_id);
+     if(!contextId)throw error('quoted_message_not_found','El mensaje citado no existe en esta instancia y conversación.');
+    }
+    if(fields.pause_ai){
+     const ensured=await store.ensureThread?.(bot,'whatsapp_official',peer,'+'+peer).catch(()=>null);
+     if(ensured?.id)await store.setThread(bot,ensured.id,{manual:true},'api:pause_ai').catch(()=>{});
+    }
+    let wamid,body,templateUsed=null;
+    if(type==='text'){
+     const text=String(fields.text||'');
+     if(!text.trim())throw error('invalid_message','Mensaje de texto vacío.');
+     if(inWindow){wamid=await wa.sendText(creds,peer,text.slice(0,4096),contextId);body=text.slice(0,4000)}
+     else if(creds.templateName&&!contextId){
+      wamid=await wa.sendTemplate(creds,peer,{name:creds.templateName,
+       lang:creds.templateLang||'es',params:[text.slice(0,1024)]});
+      templateUsed=creds.templateName;body='[Plantilla '+templateUsed+'] '+text.slice(0,3500);
+     }else throw error('WA_OFFICIAL_WINDOW','Fuera de la ventana de 24 horas y sin plantilla por defecto configurada en Canales: Meta solo acepta una plantilla aprobada.');
+    }else if(['image','video','document','audio','sticker'].includes(type)){
+     if(!inWindow)throw error('WA_OFFICIAL_WINDOW','Fuera de la ventana de 24 horas: Meta solo acepta una plantilla aprobada, no adjuntos libres.');
+     wamid=await wa.sendMedia(creds,peer,{type,link:fields.media_url,
+      caption:fields.caption||'',filename:fields.filename||null,contextId});
+     body=fields.caption||'['+type+']';
+    }else if(type==='location'){
+     if(!inWindow)throw error('WA_OFFICIAL_WINDOW','Fuera de la ventana de 24 horas: Meta solo acepta una plantilla aprobada, no ubicaciones libres.');
+     wamid=await wa.sendLocation(creds,peer,fields.location||{},contextId);
+     body='[Ubicación]'+(fields.location?.name?' '+fields.location.name:'')
+      +' ('+fields.location?.latitude+','+fields.location?.longitude+')';
+    }else if(type==='contact'){
+     if(!inWindow)throw error('WA_OFFICIAL_WINDOW','Fuera de la ventana de 24 horas: Meta solo acepta una plantilla aprobada, no contactos libres.');
+     const card=fields.contact_card||{};
+     wamid=await wa.sendContact(creds,peer,{name:card.name||'',phone:card.phone||''},contextId);
+     body='[Contacto] '+(card.name||card.phone||'');
+    }else throw error('CHANNEL_WA_UNSUPPORTED','Tipo de mensaje no admitido por la API oficial: '+type+'.');
+    void waStatus(bot,{lastOkAt:new Date().toISOString(),lastError:null});
+    const ensured=await store.ensureThread?.(bot,'whatsapp_official',peer,'+'+peer).catch(()=>null);
+    if(ensured?.id)await store.manualMessage(bot,ensured.id,'whatsapp:'+wamid,String(body).slice(0,4000),'api').catch(()=>{});
+    return {id:wamid,created_at:new Date().toISOString(),
+     ...(templateUsed?{template:templateUsed}:{})};
+   }catch(e){
+    if(e?.code&&String(e.code).startsWith('CHANNEL_WA'))
+     void waStatus(bot,{lastErrorAt:new Date().toISOString(),lastError:String(e.code)});
+    throw e;
+   }
+  },
   async pause(bot,kind,actor){if(!channelKinds.includes(kind)||!await store.disable(bot,kind,actor))throw error('CHANNEL_INACTIVE','Canal no disponible.')},
   async receiveWeb(cfg,token,external,body){
    if(!visitorToken(token)||typeof external!=='string'||!/^[a-zA-Z0-9_-]{12,80}$/.test(external))throw error('CHANNEL_MESSAGE','Sesión o identificador inválidos.');

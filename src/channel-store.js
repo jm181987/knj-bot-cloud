@@ -260,6 +260,12 @@ export function createChannelStore(pool){
   async finish(id,status,source=null,answer=null,external=null){
    return one(pool,"WITH changed AS (UPDATE public.knj_channel_messages SET status=$2,source=$3 WHERE id=$1 AND status='processing' RETURNING thread_id), outgoing AS (INSERT INTO public.knj_channel_messages(thread_id,external_id,direction,body,status,source) SELECT thread_id,$5,'out',$4,'sent',$3 FROM changed WHERE $4::text IS NOT NULL ON CONFLICT DO NOTHING) SELECT thread_id FROM changed",[id,status,source,answer,external]);
   },
+  // Lookup for CRM API sends (reaction/quoted targets) inside one
+  // bot+channel+peer thread: isolation is in the WHERE, a wamid from
+  // another company or conversation simply does not exist here.
+  async messageByExternal(bot,kind,peer,external){
+   return one(pool,"SELECT m.id::text,m.direction,m.external_id FROM public.knj_channel_messages m JOIN public.knj_channel_threads t ON t.id=m.thread_id WHERE t.bot_id=$1 AND t.kind=$2 AND t.peer=$3 AND m.external_id=$4",[bot,kind,peer,external]);
+  },
   async manualMessage(bot,id,external,body,source='manual'){
    return one(pool,"INSERT INTO public.knj_channel_messages(thread_id,external_id,direction,body,status,source) SELECT t.id,$3,'out',$4,'sent',$5 FROM public.knj_channel_threads t WHERE t.bot_id=$1 AND t.id=$2 ON CONFLICT DO NOTHING RETURNING id",[bot,id,external,body,source]);
   }
