@@ -7,7 +7,7 @@ const count=v=>Number.isFinite(Number(v))&&v!==null&&v!==undefined?Number(v).toL
 const arr=v=>Array.isArray(v)?v:[];
 const roleNames={owner:'Administrador',agent:'Agente',viewer:'Consulta'};
 const matchNames={contains:'Contiene la frase',exact:'Coincidencia exacta',starts:'Comienza con la frase'};
-const moduleNames={dashboard:'Panel general',contacts:'Contactos',tasks:'Agenda',knowledge:'Conocimientos',rules:'Automatizaciones',simulator:'Simulador IA',team:'Equipo',subscription:'Suscripción',audit:'Auditoría'};
+const moduleNames={dashboard:'Panel general',contacts:'Contactos',tasks:'Agenda',knowledge:'Conocimientos',rules:'Automatizaciones',simulator:'Simulador IA',team:'Equipo',subscription:'Suscripción',audit:'Auditoría',data:'Datos y baja'};
 const actionNames={'contacts:save':'Contacto actualizado','tasks:create':'Tarea creada','tasks:done':'Tarea completada','tasks:reopen':'Tarea reabierta','knowledge:save':'Conocimientos guardados','rules:create':'Regla creada','rules:pause':'Regla pausada','rules:enable':'Regla activada','rules:delete':'Regla eliminada','team:save':'Usuario guardado','team:edit':'Usuario actualizado','team:disable':'Usuario desactivado','simulator:test':'Prueba de IA'};
 const statuses={connected:['Conectado','good'],pairing:['Pendiente de QR','warn'],starting:['Iniciando','warn'],stopped:['Detenido','neutral'],disconnected:['Reconectando','warn'],logged_out:['Sesión cerrada','warn'],error:['Error de conexión','bad'],capacity_wait:['Esperando capacidad','warn']};
 const dateFormat=new Intl.DateTimeFormat('es-UY',{dateStyle:'medium',timeZone:'UTC'});
@@ -99,7 +99,7 @@ function subscription(d,ctx){
  const [status,tone]=!ctx.allowed?['No autorizada o vencida','bad']:companyState[v.company_status]||[String(v.company_status||'Sin estado'),'neutral'];
  const hero='<section class="card ws-dashboard-hero ws-plan-hero"><div><span class="ws-muted">Plan contratado</span><h2>'+esc(v.plan||'—')+'</h2><div class="ws-row-meta">'+pill(status,tone)+'<span>Vencimiento: '+esc(v.expires?shortDate(v.expires):'Sin vencimiento registrado')+'</span></div></div><div class="ws-plan-capacity"><span>Usuarios adicionales incluidos</span><strong>'+esc(count(v.user_limit))+'</strong></div></section>';
  const usage='<div class="ws-usage"><div class="ws-usage-head"><strong>'+esc(u.percent)+'%</strong>'+pill(u.level==='exhausted'?'Límite alcanzado':u.level==='critical'?'Consumo crítico':u.level==='warning'?'Cerca del límite':'Consumo normal',u.level==='exhausted'?'bad':u.level==='critical'||u.level==='warning'?'warn':'good')+'</div><progress max="100" value="'+u.percent+'" aria-label="Consumo mensual del plan" class="ws-usage-progress ws-usage-'+u.level+'"></progress><div class="ws-usage-values"><div><small>Utilizadas</small><strong>'+esc(count(u.used))+'</strong></div><div><small>Disponibles</small><strong>'+esc(count(u.remaining))+'</strong></div><div><small>Límite mensual</small><strong>'+esc(count(u.limit))+'</strong></div></div><p>El contador se reinicia el primer día del mes a las 00:00 UTC.</p>'+(u.level==='exhausted'?'<div class="ws-note"><strong>Respuestas automáticas pausadas</strong><p>La atención manual sigue disponible si el bot está conectado y la suscripción activa.</p></div>':'')+'</div>';
- return hero+'<div class="ws-split ws-plan-grid">'+card('Consumo mensual',usage)+card('Gestión del plan','<div class="ws-info-stack"><div><h3>Renovación o cambio de plan</h3><p>Contacta con KNJ BOT CLOUD para actualizar la suscripción. Cuando el consumo se acerca al límite, el monitor del plan permite solicitar una ampliación.</p></div><div class="ws-note"><strong>Qué consume la cuota</strong><p>Las respuestas automáticas reservadas y las pruebas del simulador se incluyen en el consumo mensual.</p></div>'+actionLink(link(ctx.bot,'dashboard'),'Volver al panel')+'</div>')+'</div>';
+ return hero+'<div class="ws-split ws-plan-grid">'+card('Consumo mensual',usage)+card('Gestión del plan','<div class="ws-info-stack"><div><h3>Renovación o cambio de plan</h3><p>El cobro es manual: no hay renovación automática ni débitos sin tu pago. Contacta con KNJ BOT CLOUD para renovar o actualizar la suscripción; al vencimiento sin renovación acordada, el servicio se pausa.</p><p><a href="/customer-workspace?bot='+encodeURIComponent(ctx.bot)+'&module=data">Exportar tus datos o dar de baja</a></p></div><div class="ws-note"><strong>Qué consume la cuota</strong><p>Las respuestas automáticas reservadas y las pruebas del simulador se incluyen en el consumo mensual.</p></div>'+actionLink(link(ctx.bot,'dashboard'),'Volver al panel')+'</div>')+'</div>';
 }
 function audit(d,ctx){
  const rows=arr(d);
@@ -107,7 +107,18 @@ function audit(d,ctx){
  const options=[['','Todos'],...Array.from(new Set(rows.map(a=>String(a.action||'').split(':')[0]).filter(Boolean))).map(m=>[m,Object.hasOwn(moduleNames,m)?moduleNames[m]:m])];
  return card('Actividad reciente',list(rows,render,'Usuario o acción',[['module','Módulo',options]],'No hay actividad registrada','Los cambios realizados en el espacio de trabajo aparecerán aquí.'),'<small>Hasta 200 registros</small>');
 }
-const views={dashboard,tasks,knowledge,rules,simulator,team,subscription,audit};
+
+function dataPanel(d,ctx){
+ const v=d||{};
+ const exportCard=card('Exportar tus datos','<div class="ws-info-stack"><p>Descargá un archivo JSON con contactos, agenda, conocimientos, reglas y conversaciones de este bot (sin contraseñas ni credenciales; adjuntos binarios se conservan 30 días y se descargan desde la bandeja).</p>'
+  +actionLink('/customer-export?bot='+encodeURIComponent(ctx.bot),'Descargar exportación JSON')+'</div>');
+ const baja=card('Dar de baja este bot','<div class="ws-info-stack"><p>La baja detiene el bot y bloquea el acceso de todo el equipo. Los datos pasan a papelera y se <strong>borran de forma permanente a los 30 días</strong>, incluidas conversaciones, adjuntos y credenciales. Exportá antes si querés conservarlos. El cobro es manual: no hay renovación automática ni débitos sin tu pago.</p>'
+  +'<p>Plan actual: '+esc(v.plan||'—')+' · Vencimiento: '+esc(v.expires?shortDate(v.expires):'sin vencimiento registrado')+'</p>'
+  +ctx.form(field('Escribe BAJA para confirmar','confirm','','text','required maxlength="10" autocomplete="off"'),'baja','Dar de baja ahora')
+  +'<small>También podés pedir la baja o la eliminación de datos por correo a jorgitom18@gmail.com. Ver <a href="/privacidad">Política de privacidad</a> y <a href="/eliminacion-de-datos">Eliminación de datos</a>.</small></div>');
+ return '<div class="ws-split">'+exportCard+baja+'</div>';
+}
+const views={dashboard,tasks,knowledge,rules,simulator,team,subscription,audit,data:dataPanel};
 export function workspacePanel({mod,bot,role,csrf,data,edit,allowed,extras={},draft={},now}){
  if(!Object.hasOwn(views,mod))return '';
  return '<div class="workspace-suite" data-workspace-suite>'+views[mod](data,{bot,role,edit,allowed,extras,draft,today:workspaceToday(now),form:formFactory(csrf)})+'</div><script src="/assets/workspace-panels.js?v=1" defer></script>';

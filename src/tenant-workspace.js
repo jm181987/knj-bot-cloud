@@ -4,7 +4,7 @@ import {esc} from './central-accounts.js';
 import {crmInput,ruleInput,matchRule} from './workspace.js';
 import {retrieveKnowledge} from './retrieval.js';
 import {validContact} from './customer-inbox.js';
-export const modules=[['dashboard','Panel general','grid'],['contacts','Contactos y CRM','users'],['tasks','Agenda y tareas','chart'],['knowledge','Base de conocimientos','book'],['rules','Automatizaciones','flow'],['simulator','Simulador IA','spark'],['team','Usuarios y agentes','users'],['subscription','Suscripción y consumo','shield'],['audit','Auditoría','shield']];
+export const modules=[['dashboard','Panel general','grid'],['contacts','Contactos y CRM','users'],['tasks','Agenda y tareas','chart'],['knowledge','Base de conocimientos','book'],['rules','Automatizaciones','flow'],['simulator','Simulador IA','spark'],['team','Usuarios y agentes','users'],['subscription','Suscripción y consumo','shield'],['audit','Auditoría','shield'],['data','Datos y baja','shield']];
 export function accessModule(role,mod,write=false){if(!modules.some(x=>x[0]===mod))return false;if(role==='owner')return !write||!['dashboard','subscription','audit'].includes(mod);if(role==='agent')return ['dashboard','contacts','tasks'].includes(mod)&&(!write||mod!=='dashboard');return role==='viewer'&&!write&&['dashboard','contacts','tasks'].includes(mod)}
 export function textField(form,key,max,required=false){const v=String(form.get(key)||'').trim();if(v.length>max||required&&!v)throw Error('Invalid field');return v}
 export function entityId(v){if(!/^[1-9]\d{0,17}$/.test(String(v||'')))throw Error('Invalid id');return String(v)}
