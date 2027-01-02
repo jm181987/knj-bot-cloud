@@ -61,6 +61,7 @@ producción · ⏳ pendiente · ❌ no lo permite la API oficial.
 - [x] ✅ Estado honesto derivado de la última operación real: sin configurar / configurado sin probar / OK con hora / error con código y hora.
 - [x] ✅ Errores accionables por capa: token inválido (190), phone_number_id incorrecto (100), permisos (10/200), ventana vencida (131047), plantilla inexistente (132001), parámetros de plantilla (132000), destinatario no alcanzable (131026), límite de velocidad (130429/131056).
 - [x] ✅ Desconectar borra la credencial y vuelve el bot a Baileys; el historial queda.
+- [x] ✅ La misma configuración (guardar/probar/desconectar) está disponible desde Zarko por API, sin entrar al panel (ver «Configuración desde Zarko»).
 
 ### Recepción (webhook)
 - [x] ✅ GET de verificación `hub.mode`/`hub.verify_token`/`hub.challenge` por bot.
@@ -103,6 +104,60 @@ producción · ⏳ pendiente · ❌ no lo permite la API oficial.
 - [x] ✅ Fuera de la ventana de 24 h: el texto usa la plantilla por defecto (texto como `{{1}}`, respuesta con `template`) o devuelve error 409 `WA_OFFICIAL_WINDOW`; media/ubicación/contacto fuera de ventana devuelven ese mismo error explícito. Nunca se finge enviado.
 - [x] ✅ Errores de Meta con código estable para el CRM (`whatsapp_token`, `whatsapp_template`, `whatsapp_undeliverable`, 429 si Meta limita), sin credenciales en la respuesta.
 - [x] ✅ El envío queda en la bandeja multicanal como saliente y los statuses del webhook lo actualizan.
+
+### Configuración desde Zarko (CRM) por API
+
+El oficial también se configura **desde Zarko**, sin entrar al panel
+KNJ, con la misma clave Bearer de la API de gestión que ya usa el CRM
+para enviar (sin credencial nueva) y el mismo aislamiento por empresa:
+una clave limitada a una empresa solo configura los bots de su empresa
+(otra empresa = `404`, igual que si no existiera; sin clave válida =
+`401`). Como la respuesta incluye el verify token, los scopes son de
+configuración, no de mensajería: lectura `instances:read` o
+`settings:read`, escritura `instances:write` o `settings:write` (una
+clave solo `messages:*` recibe `403`; si la clave de Zarko no los
+tiene, se agregan en el panel, sin emitir una clave nueva).
+
+| Ruta | Qué hace |
+|---|---|
+| `GET /api/v1/admin/instances/{id}/whatsapp-channel` | Estado del canal |
+| `POST /api/v1/admin/instances/{id}/whatsapp-channel/official` | Guardar oficial: prueba contra Meta **antes** de persistir |
+| `POST /api/v1/admin/instances/{id}/whatsapp-channel/test` | Probar las credenciales guardadas |
+| `POST /api/v1/admin/instances/{id}/whatsapp-channel/disconnect` | Borrar la credencial oficial y volver a Baileys (idempotente) |
+
+Las cuatro responden el mismo shape (dentro de `data`):
+
+```json
+{"provider":"baileys|official","connected":true,"verified_number":"+598 94 000 000",
+ "verified_name":"Negocio","last_test_at":"2027-01-01T12:00:00.000Z","last_error":null,
+ "webhook_url":"https://…/channels/whatsapp/…/webhook","verify_token":"knj-…",
+ "has_credentials":true}
+```
+
+`connected` es estado honesto: proveedor oficial + credenciales
+guardadas + última operación real (prueba o envío) OK; guardado pero
+sin probar o con error da `false` y `last_error` trae el código
+(`CHANNEL_WA_*`). Sin credenciales, `webhook_url`/`verify_token` van
+`null`. El `access_token` y el `app_secret` **nunca** se devuelven ni
+se loguean; quedan cifrados con el vault existente, igual que desde
+el panel.
+
+`POST …/official` acepta `{access_token, phone_number_id, waba_id?,
+app_secret?, paste_all?}` con las mismas reglas del panel: solo token
++ ID del número obligatorios, WABA autodetectada desde el token si
+falta, `paste_all` es el «pegá todo junto» (los campos explícitos
+ganan), campos secretos en blanco conservan los guardados, cambiar de
+`phone_number_id` exige desconectar primero, y un token inválido **no
+persiste nada** (si ya había credenciales buenas, quedan esas).
+Errores accionables con código estable: `422` `whatsapp_token` /
+`whatsapp_phone_id` / `whatsapp_waba_id` / `whatsapp_app_secret` /
+`whatsapp_permission` / `whatsapp_template` / `whatsapp_registration`
+/ `whatsapp_blocked`, `409` `whatsapp_not_configured` (probar sin
+credenciales), `429` si Meta limita, `502` `whatsapp_official_error`.
+Tras guardar desde Zarko falta el paso 3 de siempre: copiar
+`webhook_url` + `verify_token` en Meta y suscribir `messages`.
+
+- [x] ✅ Configuración oficial desde Zarko por API (estado, guardar con prueba previa, probar, desconectar) reusando la lógica del panel, con aislamiento por empresa y scopes de configuración.
 
 ### Pendientes declarados (no simulados)
 - ⏳ Acciones sobre mensajes por API (editar/borrar/reenviar/typing) en bot oficial: la API oficial de Meta no permite editar ni borrar; siguen siendo Baileys.

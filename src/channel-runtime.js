@@ -391,6 +391,7 @@ export function createChannels({db,store=db.channels,studio,key,baseUrl='',teleg
    if(!origin)missing.push('dominio HTTPS público (CHANNEL_PUBLIC_BASE_URL)');
    if(!keyReady)missing.push('MASTER_ENCRYPTION_KEY');
    return {provider,configured:!missing.length,missing,
+    hasCredentials:!!(cfg?.provider_id&&creds?.accessToken),
     enabled:!!cfg?.enabled,phoneNumberId:cfg?.provider_id||'',wabaId:cfg?.client_business_id||'',
     username:cfg?.username||'',templateName:creds?.templateName||'',templateLang:creds?.templateLang||'es',
     verifyToken:creds?.verifyToken||'',
